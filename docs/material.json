@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "frosted": false,
+  "refraction": 0.8,
+  "depth": 48.0,
+  "frost": 0.6,
+  "dispersion": 0.32,
+  "specular": 0.86
+}

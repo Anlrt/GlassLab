@@ -1,0 +1,54 @@
+// Instanced quads. Distances are in device pixels. Text is rasterised once
+// per glyph and size. A reveal can bend each glyph's mesh in the fragment stage.
+struct Vary {
+ @builtin(position) pos: vec4f,
+ @location(0) dp: vec2f,
+ @location(1) size: vec2f,
+ @location(2) tint: vec4f,
+ @location(3) atlas: vec4f,
+ @location(4) param: vec4f,
+};
+@group(0) @binding(0) var glyphs: texture_2d<f32>;
+@group(0) @binding(1) var linear_samp: sampler;
+@group(0) @binding(2) var<uniform> viewport: vec4f;
+
+@vertex fn vertex(@builtin(vertex_index) n:u32, @location(0) rect:vec4f, @location(1) tint:vec4f,
+                  @location(2) atlas:vec4f, @location(3) param:vec4f)->Vary {
+ var out: Vary;
+ let unit=vec2f(f32(n&1u),f32(n>>1u))-0.5;
+ let q=unit*(rect.zw + select(vec2f(3.),vec2f(0.),param.w>0.5));
+ let axis=vec2f(cos(param.z),sin(param.z));
+ let p=rect.xy+q.x*axis+q.y*vec2f(-axis.y,axis.x);
+ out.pos=vec4f((p/viewport.xy-0.5)*vec2f(2,-2),0,1);
+ out.dp=q; out.size=rect.zw; out.tint=tint;out.atlas=atlas;out.param=param;
+ return out;
+}
+@fragment fn fragment(v:Vary)->@location(0) vec4f{
+ var a=1.;
+ if(v.param.w>1.5){
+    // Local analytic refraction of a horizontal two-colour rail under a thumb.
+    let p=v.dp*2.0/v.size;
+    let l=length(p);
+    let cover=1.-smoothstep(1.-2./v.size.y,1.,l);
+    let bevel=smoothstep(.35,1.,l);
+    let glass=p*(1.-.48*bevel);
+    let rail=1.-smoothstep(.15,.23,abs(glass.y));
+    let n=p/max(l,.01);
+    let sun=pow(abs(dot(n,normalize(vec2f(.65,.8)))),4.);
+    let rim=(.25+.7*sun)*smoothstep(.72,1.,l);
+    let glint=exp(-19.*dot(p-vec2f(-.32,-.43),p-vec2f(-.32,-.43)));
+    let env=vec3f(.43,.64,.83)*(.5+0.25*(-p.y));
+    let base=mix(env,mix(v.tint.rgb,vec3f(.52,.72,.82),smoothstep(-.07,.07,glass.x)),rail);
+    return vec4f(mix(base,vec3f(1.),min(1.,rim+glint*.49)),cover*(.45+.53*max(rail,rim)+.36*glint));
+ }else if(v.param.w>0.5){
+    let uv=v.atlas.xy+(v.dp/v.size+0.5)*v.atlas.zw;
+    a=textureSampleLevel(glyphs,linear_samp,uv,0.).r;
+ }else{
+    let r=v.param.x;
+    let q=abs(v.dp)-v.size*.5+r;
+    let d=length(max(q,vec2f(0)))+min(max(q.x,q.y),0.)-r;
+    let edge=select(d,abs(d+0.5*v.param.y)-v.param.y*.5,v.param.y>0.);
+    a=clamp(0.5-edge,0.,1.);
+ }
+ return vec4f(v.tint.rgb,v.tint.a*a);
+}
