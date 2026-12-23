@@ -314,7 +314,7 @@ impl Lab {
         let switch = self.switch.value;
         // The entire track is ordinary vector ink. Glass samples its real colors
         // after it has been painted, including the two state symbols.
-        let track = box_at(x, y, 414., 148.);
+        let track = l.track();
         let s = if slide > 0.001 {
             let rail = &mut f.underlay;
             let opacity = slide * slide;
@@ -346,11 +346,10 @@ impl Lab {
         let dest = Vec2::new(x + (switch * 2. - 1.) * TRAVEL, y);
         let u = (p + (menu.center() - l.center) * morph).lerp(dest, slide);
         let mix = |from: f32, to: f32| from + (to - from) * morph;
-        let pull = self.switch.velocity.abs().min(9.) * 6.5 + 15. * self.held.value;
+        let pull = 10. * self.held.value;
         let width = mix(d, menu.width) * (1. - slide) + (228. + pull) * slide;
         let height = mix(d, menu.height) * (1. - slide) + (198. - pull * 0.3) * slide;
         let r = box_at(u.x, u.y, width, height);
-        let radius = mix(width.min(height) * 0.5, 40.);
         let m = self.material();
         let base = Material {
             dim: m.dim.max(0.39 * k * morph),
@@ -359,25 +358,12 @@ impl Lab {
         };
         let cluster = s.add_container(super::fluid::SPACING, 0);
         if merge > 0.01 {
-            for (offset, radius, strain) in self.fluid.satellites(merge) {
-                let part = Rect::centered(l.center + offset, Vec2::splat(2. * radius));
-                s.add(
-                    Glass::new(part)
-                        .deform(strain)
-                        .material(base)
-                        .container(cluster),
-                );
+            for part in self.fluid.satellites(merge, l.center) {
+                s.add(part.material(base).container(cluster));
             }
         }
-        s.add(
-            Glass::new(r)
-                .shape(Shape::Rounded(radius))
-                .deform(self.lens_strain())
-                .material(base)
-                .container(cluster),
-        );
+        s.add(self.surface(r).material(base).container(cluster));
         if self.active == 3 {
-            self.targets.push((track, Hit::Switch));
             self.targets.push((r, Hit::Switch));
         } else {
             self.targets.push((

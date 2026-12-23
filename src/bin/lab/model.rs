@@ -1,7 +1,7 @@
 use super::{fluid::Fluid, pad::Action};
 use glass_lab::{
     Profile, Reveal,
-    optics::{Animated, Glass, Rect, Spring, Vec2},
+    optics::{Animated, Glass, Rect, Shape, Spring, Vec2},
     view::Size,
 };
 use std::io;
@@ -51,6 +51,9 @@ impl Layout {
     }
     fn slider(&self, p: Vec2) -> f32 {
         ((p.x - self.panel.x - 28.) / (self.panel.width - 56.)).clamp(0., 1.)
+    }
+    pub fn track(&self) -> Rect {
+        Rect::centered(self.center, Vec2::new(414., 148.))
     }
     fn clamp(&self, p: Vec2, hidden: bool) -> Vec2 {
         let right = if hidden {
@@ -248,10 +251,13 @@ impl Lab {
     pub fn position(&self) -> Vec2 {
         Vec2::new(self.lens[0].value, self.lens[1].value)
     }
-    pub fn lens_strain(&self) -> Vec2 {
-        self.fluid.strain()
-            * (1. - 0.70 * self.morph.value.clamp(0., 1.))
-            * (1. - self.switch_mix.value.clamp(0., 1.))
+    pub fn surface(&self, rect: Rect) -> Glass {
+        let menu = self.morph.value.clamp(0., 1.);
+        let slide = self.switch_mix.value.clamp(0., 1.);
+        let radius = rect.width.min(rect.height) * 0.5;
+        let corner = radius + (40. - radius) * menu;
+        self.fluid
+            .surface(Glass::new(rect).shape(Shape::Rounded(corner)), menu, slide)
     }
     pub fn playing(&self) -> bool {
         self.auto && !self.frozen
@@ -261,14 +267,9 @@ impl Lab {
             .iter()
             .rev()
             .find(|(r, h)| {
-                if matches!(h, Hit::Lens | Hit::Menu) {
-                    let strain = self.lens_strain();
-                    let local = Glass::new(*r).deform(strain).local_offset(p - r.center());
-                    if *h == Hit::Menu {
-                        let q = local.abs() - 0.5 * Vec2::new(r.width, r.height) + Vec2::splat(40.);
-                        return q.max(Vec2::ZERO).length() <= 40.;
-                    }
-                    return (local / Vec2::new(r.width, r.height)).length() <= 0.52;
+                if matches!(h, Hit::Lens | Hit::Menu | Hit::Switch) {
+                    return self.surface(*r).contains(p)
+                        || (*h == Hit::Switch && Glass::new(self.layout.track()).contains(p));
                 }
                 p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height
             })
@@ -577,12 +578,15 @@ impl Lab {
         self.held
             .animate_to(held as u8 as f32, Spring::new(0.23, 0.24));
         let mut moving = self.auto
-            | self
-                .fluid
-                .advance(dt, &mut self.lens, &mut self.merge, self.layout.center)
+            | self.fluid.advance(
+                dt,
+                &mut self.lens,
+                &mut self.merge,
+                &mut self.switch,
+                self.layout.center,
+            )
             | self.morph.step(dt)
             | self.switch_mix.step(dt)
-            | self.switch.step(dt)
             | self.held.step(dt)
             | self.menu.advance(dt)
             | self.tab.step(dt)
@@ -637,27 +641,34 @@ mod tests {
         for _ in 0..6 {
             lab.update(1. / 60.);
         }
-        let strain = lab.lens_strain();
-        assert!(strain.x.abs() < 0.001 && strain.y > 0.12);
+        let rect = Rect::centered(lab.position(), Vec2::splat(302.));
+        let strain = lab.surface(rect).strain();
+        assert!(strain.x.abs() < 0.001 && (0.055..0.12).contains(&strain.y));
         lab.draw("DX12");
         let axis = Vec2::ONE.normalize();
-        assert_eq!(lab.hit(lab.position() + axis * 165.), Some(Hit::Lens));
+        assert_eq!(lab.hit(lab.position() + axis * 154.), Some(Hit::Lens));
+        assert_ne!(lab.hit(lab.position() + axis * 165.), Some(Hit::Lens));
+        assert_eq!(lab.hit(lab.position() - axis * 165.), Some(Hit::Lens));
         assert_ne!(
             lab.hit(lab.position() + axis.perp() * 148.),
             Some(Hit::Lens)
         );
         lab.command(Action::Freeze);
         assert!(!lab.update(1.));
-        assert_eq!(lab.lens_strain(), strain);
-        for _ in 0..8 {
+        assert_eq!(lab.surface(rect).strain(), strain);
+        for _ in 0..4 {
             lab.command(Action::Step);
         }
-        assert!(lab.lens_strain().y < -0.01);
+        assert!(lab.surface(rect).strain().y < -0.01);
+        for _ in 0..5 {
+            lab.command(Action::Step);
+        }
+        assert!((0.003..0.01).contains(&lab.surface(rect).strain().y));
         lab.command(Action::Freeze);
         for _ in 0..90 {
             lab.update(1. / 60.);
         }
-        assert_eq!(lab.lens_strain(), Vec2::ZERO);
+        assert_eq!(lab.surface(rect).strain(), Vec2::ZERO);
         assert!(!lab.update(1. / 60.));
     }
 
@@ -671,12 +682,14 @@ mod tests {
                 lab.update(dt);
             }
             assert!(!lab.update(dt));
-            let origin = lab.fluid.satellites(1.)[0].0;
+            let origin = lab.fluid.satellites(1., Vec2::ZERO)[0].rect.center();
             lab.aim(lab.layout.center + Vec2::new(-125., 32.));
             for _ in 0..hz / 10 {
                 lab.update(dt);
             }
-            let (at, _, strain) = lab.fluid.satellites(1.)[0];
+            let side = lab.fluid.satellites(1., Vec2::ZERO)[0];
+            let at = side.rect.center();
+            let strain = side.strain();
             assert!(at.x < origin.x - 4. && lab.fluid.offset().x > 1.);
             assert!(strain.length() > 0.01);
             lab.aim(lab.layout.center + Vec2::new(0., -260.));

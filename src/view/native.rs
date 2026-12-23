@@ -1,7 +1,7 @@
 //! Glass Lab rasterizer. One background instance and one cropped quad per optical
 //! layer. The optical field of a fused cluster is evaluated only within its bounds.
 use super::{Ink, Size, attachment, frost::Frost};
-use crate::optics::{Scene, Shape, Vec2};
+use crate::optics::{Scene, Vec2};
 use bytemuck::{Pod, Zeroable};
 use wgpu::*;
 
@@ -31,6 +31,7 @@ struct SurfaceData {
 struct Part {
     rect: [f32; 4],
     corner: [f32; 4],
+    flow: [f32; 4],
 }
 
 #[derive(Default)]
@@ -54,19 +55,24 @@ impl Batch {
                 let r = glass.rect;
                 let half = Vec2::new(r.width, r.height) * (0.5 * scale);
                 let center = r.center() * scale;
-                let radius = match glass.shape {
-                    Shape::Rounded(pt) => (pt * scale).max(0.).min(half.min_element()),
-                    Shape::Capsule => half.min_element(),
-                };
+                let radius = glass.corner_radius() * scale;
+                let (shift, across) = glass.flow_map();
+                let shift = shift * scale;
+                let across = across / scale;
                 let [a, b, d] = glass.stretch_matrix();
-                let extent =
-                    Vec2::new(a * half.x + b.abs() * half.y, b.abs() * half.x + d * half.y);
+                // |t| <= 1 on the contour, hence |t² - 1/4| <= 3/4.
+                let swept = half + shift.abs() * 0.75;
+                let extent = Vec2::new(
+                    a * swept.x + b.abs() * swept.y,
+                    b.abs() * swept.x + d * swept.y,
+                );
                 min = min.min(center - extent);
                 max = max.max(center + extent);
                 smallest = smallest.min(half.min_element());
                 self.parts.push(Part {
                     rect: [center.x, center.y, half.x, half.y],
                     corner: [radius, d, -b, a],
+                    flow: [shift.x, shift.y, across.x, across.y],
                 });
             }
             // Do not inflate a group while its smallest member is appearing.

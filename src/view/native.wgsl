@@ -10,6 +10,7 @@ struct Sheet {
 struct Part {
     rect: vec4f,
     corner: vec4f,
+    flow: vec4f, // displacement in pixels, transverse projection in inverse pixels
 }
 struct Vertex {
     @builtin(position) position: vec4f,
@@ -33,11 +34,13 @@ fn placement(@builtin(vertex_index) n: u32, @builtin(instance_index) index: u32)
     return Vertex(vec4f(p * vec2f(2,-2) + vec2f(-1,1), 0, 1), index);
 }
 
-// The same inverse stretch maps points and transforms the gradient (it is
-// symmetric). Distance is corrected in screen pixels for coverage and optics.
+// Undo the stretch, then the signed shear. Use the transpose of the full
+// inverse Jacobian for the normal so the meniscus follows the moving rim.
 fn contour(p: vec2f, part: Part) -> vec4f {
     let inv = mat2x2f(part.corner.yz, part.corner.zw);
-    let delta = inv * (p - part.rect.xy);
+    let unscaled = inv * (p - part.rect.xy);
+    let t = dot(unscaled, part.flow.zw);
+    let delta = unscaled - part.flow.xy * (t*t - 0.25);
     let r = part.corner.x;
     let corner = abs(delta) - part.rect.zw + r;
     let outer = max(corner, vec2f(0));
@@ -45,8 +48,9 @@ fn contour(p: vec2f, part: Part) -> vec4f {
     let axial = select(vec2f(0,1), vec2f(1,0), corner.x > corner.y);
     let local = select(axial, outer / max(radial, 0.0001), radial > 0.0001);
     let d = radial + min(0., max(corner.x, corner.y)) - r;
-    let normal = inv * (local * sign(delta));
-    let metric = inverseSqrt(max(0.5, dot(normal,normal)));
+    let gradient = local * sign(delta);
+    let normal = inv * (gradient - part.flow.zw * (2.*t*dot(gradient, part.flow.xy)));
+    let metric = inverseSqrt(max(0.25, dot(normal,normal)));
     return vec4f(d * metric, normal * metric, max(1., r * metric));
 }
 

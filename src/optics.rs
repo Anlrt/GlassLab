@@ -97,6 +97,7 @@ pub struct Glass {
     pub shape: Shape,
     pub material: Material,
     strain: Vec2,
+    flow: Vec2,
     group: Option<ContainerId>,
     z: i32,
 }
@@ -107,6 +108,7 @@ impl Glass {
             shape: Shape::Capsule,
             material: Material::clear(),
             strain: Vec2::ZERO,
+            flow: Vec2::ZERO,
             group: None,
             z: 0,
         }
@@ -132,6 +134,37 @@ impl Glass {
     pub fn strain(&self) -> Vec2 {
         self.strain
     }
+    /// Round the leading edge and taper the trailing edge along a signed
+    /// direction. Magnitude is a fraction of the transverse radius (max 0.22).
+    /// The area-preserving shear is applied before the stretch from `deform`.
+    pub fn flow(mut self, flow: Vec2) -> Self {
+        self.flow = if flow.is_finite() {
+            flow.clamp_length_max(0.22)
+        } else {
+            Vec2::ZERO
+        };
+        self
+    }
+    pub(crate) fn corner_radius(&self) -> f32 {
+        let half = 0.5 * self.rect.width.min(self.rect.height);
+        match self.shape {
+            Shape::Rounded(pt) => pt.max(0.).min(half),
+            Shape::Capsule => half,
+        }
+    }
+    // Slide each chord along the direction of travel by A * (t² - 1/4).
+    // The transverse coordinate t is unchanged, so the inverse is exact.
+    // A disk has mean t² = 1/4, keeping its centroid at the pointer.
+    pub(crate) fn flow_map(&self) -> (Vec2, Vec2) {
+        if self.flow == Vec2::ZERO {
+            return (Vec2::ZERO, Vec2::ZERO);
+        }
+        let across = self.flow.perp().normalize_or_zero();
+        let half = Vec2::new(self.rect.width, self.rect.height) * 0.5;
+        let r = self.corner_radius();
+        let span = (r + across.abs().dot(half - Vec2::splat(r))).max(0.001);
+        (self.flow * span, across / span)
+    }
     // Exponential of a traceless symmetric 2x2 matrix. The inverse uses the
     // same diagonals swapped and the opposite off-diagonal (determinant 1).
     pub(crate) fn stretch_matrix(&self) -> [f32; 3] {
@@ -146,7 +179,18 @@ impl Glass {
     /// Convert a displacement from the shape's center back to its rest frame.
     pub fn local_offset(&self, delta: Vec2) -> Vec2 {
         let [a, b, d] = self.stretch_matrix();
-        Vec2::new(d * delta.x - b * delta.y, a * delta.y - b * delta.x)
+        let unscaled = Vec2::new(d * delta.x - b * delta.y, a * delta.y - b * delta.x);
+        let (shift, across) = self.flow_map();
+        let t = across.dot(unscaled);
+        unscaled - shift * (t * t - 0.25)
+    }
+    /// Hit test the same deformed contour used by the renderer.
+    pub fn contains(&self, point: Vec2) -> bool {
+        let half = Vec2::new(self.rect.width, self.rect.height) * 0.5;
+        let r = self.corner_radius();
+        let local = self.local_offset(point - self.rect.center());
+        let q = local.abs() - half + Vec2::splat(r);
+        q.max(Vec2::ZERO).length_squared() <= r * r
     }
     pub fn container(mut self, id: ContainerId) -> Self {
         self.group = Some(id);
@@ -241,6 +285,41 @@ mod tests {
             );
         }
         assert_eq!(unit.deform(Vec2::NAN).local_offset(Vec2::ONE), Vec2::ONE);
+    }
+    #[test]
+    fn signed_flow_broadens_the_front_with_fixed_area_and_centroid() {
+        let disk = Glass::new(Rect::new(-1., -1., 2., 2.));
+        assert_eq!(disk.flow(Vec2::NAN).local_offset(Vec2::X), Vec2::X);
+        for angle in [0., 0.3, 0.78, 2.5, std::f32::consts::PI, 4.7, 5.2] {
+            let n = Vec2::from_angle(angle);
+            let across = n.perp();
+            let g = disk
+                .flow(n * 0.18)
+                .deform(Vec2::from_angle(2. * angle) * 0.09);
+            // Same transverse chord, just outside the original leading
+            // shoulder and just inside the original trailing shoulder.
+            let point =
+                |x: f32, y: f32| n * (x * 0.09_f32.exp()) + across * (y * (-0.09_f32).exp());
+            assert!(g.contains(point(0.65, 0.8)));
+            assert!(!g.contains(point(-0.56, 0.8)));
+            let mut centroid = Vec2::ZERO;
+            let mut area = 0.;
+            for i in 0..256 {
+                let t = (i as f32 + 0.5) / 128. - 1.;
+                let half = (1. - t * t).sqrt();
+                let shift = 0.18 * (t * t - 0.25);
+                let start = point(shift - half, t);
+                let end = point(shift + half, t);
+                for p in [start, end] {
+                    assert!((g.local_offset(p).length() - 1.).abs() < 1e-5);
+                }
+                let slice = start.distance(end) * (-0.09_f32).exp() / 128.;
+                centroid += (start + end) * (slice * 0.5);
+                area += slice;
+            }
+            assert!((area - std::f32::consts::PI).abs() < 0.001);
+            assert!(centroid.length() < 0.0002);
+        }
     }
     #[test]
     fn paint_order_and_collapsed_parts() {

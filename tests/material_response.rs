@@ -155,5 +155,28 @@ fn native_material_response() -> io::Result<()> {
     let shape = render(&diagonal)?;
     assert!(shape[(255, 197)][1] > 230);
     assert!(shape[(197, 80)][1] < 50);
+
+    // Sample the shoulders and both tips after reversing the direction of
+    // a diagonal flick. Check the same logical shape at non-integer DPI.
+    for sign in [-1., 1.] {
+        let mut scene = backdrop();
+        scene.scale = 1.25;
+        let center = Vec2::splat(128.);
+        let drop = Glass::new(Rect::centered(center, Vec2::splat(150.)))
+            .material(white)
+            .deform(Vec2::new(0., 0.1))
+            .flow(Vec2::ONE.normalize() * (sign * 0.19));
+        scene.accents.add(drop);
+        let image = render(&scene)?;
+        for y in (40..280).step_by(2) {
+            for x in (40..280).step_by(2) {
+                let p = (Vec2::new(x as f32, y as f32) + Vec2::splat(0.5)) / scene.scale;
+                let d = drop.local_offset(p - center).length() - 75.;
+                if d.abs() > 1. {
+                    assert_eq!(image[(x, y)][1] > 128, drop.contains(p), "pixel {x},{y}");
+                }
+            }
+        }
+    }
     Ok(())
 }
