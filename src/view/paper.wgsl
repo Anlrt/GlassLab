@@ -1,10 +1,19 @@
 
 @group(0) @binding(0) var<uniform> data:vec4f;
+@group(0) @binding(1) var photo: texture_2d<f32>;
+@group(0) @binding(2) var linear_filter: sampler;
 @vertex fn vs(@builtin(vertex_index) n:u32)->@builtin(position) vec4f{
     return vec4f(vec2f(f32((n<<1u)&2u),f32(n&2u))*2.-1.,0.,1.);
 }
 @fragment fn fs(@builtin(position) pos:vec4f)->@location(0) vec4f{
     let uv=pos.xy/data.xy;
+    if data.z == 3. && data.w > 0. {
+        // Fit and crop in UV space. Never allocate a panorama-sized intermediate.
+        let extent = data.xy / vec2f(textureDimensions(photo));
+        let crop = extent / max(extent.x, extent.y);
+        let source = textureSampleLevel(photo, linear_filter, (uv - 0.5) * crop + 0.5, 0.);
+        return vec4f(mix(vec3f(0.005,0.012,0.038), source.rgb, source.a), 1.);
+    }
     var c=vec3f(0.);
     if data.z<1.5{
         c=wallpaper(uv,data.x/data.y,u32(data.z));

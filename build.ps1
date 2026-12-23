@@ -9,10 +9,14 @@ try {
     if ($Offline) { $options += '--offline' }
     & $cargo @options
     if ($LASTEXITCODE) { throw 'Build failed' }
-    $out = New-Item -ItemType Directory -Force -Path dist
-    Copy-Item -LiteralPath 'target/release/glass-lab.exe' -Destination 'dist/GlassLab.exe' -Force
-    Copy-Item -LiteralPath 'vendor/sdl3/SDL3.dll','vendor/sdl3/SDL3-LICENSE.txt','vendor/liquid-rust/LICENSE-MIT','vendor/liquid-rust/LICENSE-APACHE','THIRD_PARTY.md','GUIDE.md' -Destination $out.FullName -Force
-    Get-FileHash -LiteralPath 'dist/GlassLab.exe' -Algorithm SHA256
+    $out = New-Item -ItemType Directory -Force -Path 'dist'
+    $executable = Join-Path $out.FullName 'GlassLab.exe'
+    Copy-Item -LiteralPath 'target/release/glass-lab.exe' -Destination $executable -Force
+    Copy-Item -LiteralPath 'vendor/sdl3/SDL3.dll','vendor/sdl3/SDL3-LICENSE.txt','THIRD_PARTY.md','GUIDE.md' -Destination $out.FullName -Force
+    foreach ($license in 'LICENSE-MIT','LICENSE-APACHE') {
+        Copy-Item -LiteralPath $license -Destination (Join-Path $out.FullName "GlassLab-$license") -Force
+    }
+    Get-FileHash -LiteralPath $executable -Algorithm SHA256
 } finally {
     Pop-Location
 }

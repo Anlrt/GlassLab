@@ -14,15 +14,21 @@ pub enum Action {
     Next,
     Reset,
     Toggle,
+    Freeze,
+    Step,
+    ToggleLayers,
     Move(f32, f32),
 }
 
 // SDL_GamepadButton index, XINPUT_GAMEPAD_* mask, and lab command.
-const BUTTONS: [(u8, u16, Action); 10] = [
+const BUTTONS: &[(u8, u16, Action)] = &[
     (11, 1, Action::Up),
     (12, 2, Action::Down),
     (13, 4, Action::Left),
     (14, 8, Action::Right),
+    (4, 0x20, Action::ToggleLayers), // View / Create
+    (7, 0x40, Action::Step),         // Left stick click
+    (8, 0x80, Action::Freeze),       // Right stick click
     (9, 0x100, Action::Prev),
     (10, 0x200, Action::Next),
     (0, 0x1000, Action::Confirm),
@@ -71,7 +77,7 @@ impl Keys {
             taps |= directions;
             self.repeat = Some(now + Duration::from_millis(90));
         }
-        for (_, mask, action) in BUTTONS {
+        for &(_, mask, action) in BUTTONS {
             if taps & mask != 0 {
                 out.push(action);
             }
@@ -296,6 +302,7 @@ mod windows {
                 }
             } else {
                 // XInput queries for unused slots are relatively costly.
+                let button_mask = BUTTONS.iter().fold(0, |mask, b| mask | b.1);
                 for id in 0..4 {
                     let slot = self.devices.iter().position(|dev| dev.0 == id);
                     if slot.is_none() && now < self.scan {
@@ -309,7 +316,7 @@ mod windows {
                             self.devices.len() - 1
                         });
                         let keys = &mut self.devices[i].2;
-                        keys.set(s.buttons & 0xf30f);
+                        keys.set(s.buttons & button_mask);
                         keys.axes = [s.lx, s.ly.saturating_neg(), s.rx, s.ry.saturating_neg()];
                     } else if let Some(i) = slot {
                         self.devices.swap_remove(i);
@@ -372,6 +379,9 @@ mod tests {
         assert!(poll(0x4000, true, 480).is_empty());
         assert!(poll(0, true, 490).is_empty());
         assert_eq!(poll(0x4000, true, 500), [Action::Reset]);
+        assert_eq!(poll(0x80, true, 1010), [Action::Freeze]);
+        assert_eq!(poll(0x40, true, 1020), [Action::Step]);
+        assert!(poll(0x40, true, 1470).is_empty());
     }
 
     #[test]

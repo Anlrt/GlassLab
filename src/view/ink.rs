@@ -21,7 +21,7 @@ struct Glyph {
 #[derive(Clone, Copy)]
 pub struct Ink(pub u32, pub f32);
 impl Ink {
-    fn linear(self) -> [f32; 4] {
+    pub(super) fn linear(self) -> [f32; 4] {
         let at = |s: u32| {
             let v = ((self.0 >> s) & 255) as f32 / 255.;
             if v <= 0.04045 {
@@ -147,7 +147,7 @@ impl Brush {
                 mapped_at_creation: false,
             })
         };
-        let buffer = alloc(64 * 8192, BufferUsages::VERTEX);
+        let buffer = alloc(64 * 1024, BufferUsages::VERTEX);
         let viewport = alloc(16, BufferUsages::UNIFORM);
         let group = device.create_bind_group(&BindGroupDescriptor {
             label: None,
@@ -263,7 +263,7 @@ impl Brush {
                 g
             };
             let [dx, dy, w, h] = g.pos;
-            let phase = (old / width + align) * std::f32::consts::PI;
+            let phase = (old / width.max(0.001) + align) * std::f32::consts::PI;
             let deform = bend * phase.sin();
             let top = (y + dy) * zoom + deform * px as f32;
             let left = (old + dx) * zoom;
@@ -281,20 +281,7 @@ impl Brush {
             });
         }
     }
-    pub fn paint(
-        &mut self,
-        queue: &Queue,
-        encoder: &mut CommandEncoder,
-        output: &TextureView,
-        layout: (u32, u32),
-        k: f32,
-        canvas: &Canvas,
-    ) {
-        self.instances.clear();
-        if self.pen[1] > ATLAS - 500 {
-            self.cache.clear();
-            self.pen = [0; 3];
-        }
+    fn append(&mut self, queue: &Queue, k: f32, canvas: &Canvas) {
         for item in &canvas.0 {
             match item {
                 Item::Thumb(r, color) => {
@@ -319,16 +306,53 @@ impl Brush {
                 _ => self.label(queue, item, k),
             }
         }
-        if self.instances.is_empty() {
-            return;
+    }
+    pub fn prepare(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        layout: (u32, u32),
+        k: f32,
+        below: &Canvas,
+        above: &Canvas,
+    ) -> (std::ops::Range<u32>, std::ops::Range<u32>) {
+        self.instances.clear();
+        if self.pen[1] > ATLAS - 500 {
+            self.cache.clear();
+            self.pen = [0; 3];
         }
-        assert!(self.instances.len() <= 8192);
+        self.append(queue, k, below);
+        let split = self.instances.len() as u32;
+        self.append(queue, k, above);
+        if self.instances.is_empty() {
+            return (0..0, 0..0);
+        }
+        let bytes = bytemuck::cast_slice::<Quad, u8>(&self.instances);
+        if bytes.len() as u64 > self.buffer.size() {
+            self.buffer = device.create_buffer(&BufferDescriptor {
+                label: Some("Glass Lab ink instances"),
+                size: (bytes.len() as u64).next_power_of_two(),
+                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
         queue.write_buffer(
             &self.viewport,
             0,
             bytemuck::cast_slice(&[layout.0 as f32, layout.1 as f32, 0., 0.]),
         );
-        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&self.instances));
+        queue.write_buffer(&self.buffer, 0, bytes);
+        (0..split, split..self.instances.len() as u32)
+    }
+    pub fn paint(
+        &self,
+        encoder: &mut CommandEncoder,
+        output: &TextureView,
+        range: std::ops::Range<u32>,
+    ) {
+        if range.is_empty() {
+            return;
+        }
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("Foreground"),
             color_attachments: &[Some(attachment(output, LoadOp::Load))],
@@ -340,6 +364,6 @@ impl Brush {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.group, &[]);
         pass.set_vertex_buffer(0, self.buffer.slice(..));
-        pass.draw(0..4, 0..self.instances.len() as u32);
+        pass.draw(0..4, range);
     }
 }

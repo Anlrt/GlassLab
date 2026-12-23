@@ -487,18 +487,15 @@ name = "glam"
 version = "0.34.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b93da4f759d49f7398a60c73c09a2a417115ca8056950037a3a7a8fa236ae73c"
-dependencies = [
- "bytemuck",
-]
 
 [[package]]
 name = "glass-lab"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "ab_glyph",
  "bytemuck",
+ "glam",
  "image",
- "liquid-rust",
  "pollster",
  "serde",
  "serde_json",
@@ -713,16 +710,6 @@ name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
-
-[[package]]
-name = "liquid-rust"
-version = "0.2.6"
-dependencies = [
- "bytemuck",
- "glam",
- "slotmap",
- "wgpu",
-]
 
 [[package]]
 name = "litrs"
@@ -1567,15 +1554,6 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
-
-[[package]]
-name = "slotmap"
-version = "1.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bdd58c3c93c3d278ca835519292445cb4b0d4dc59ccfdf7ceadaab3f8aeb4038"
-dependencies = [
- "version_check",
-]
 
 [[package]]
 name = "smallvec"

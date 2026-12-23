@@ -1,8 +1,11 @@
 //! Small renderer shared by the standalone lab and offscreen integration tests.
 //! No window, controller or event loop is created here.
+mod frost;
 mod ink;
-use crate::optics::{Frame, Renderer, Scene};
+mod native;
+use crate::optics::Scene;
 pub use ink::{Canvas, Ink};
+pub use native::{Frame, Renderer};
 use std::io;
 use std::path::Path;
 use wgpu::*;
@@ -98,13 +101,15 @@ fn attachment(view: &TextureView, load: LoadOp<Color>) -> RenderPassColorAttachm
 
 pub struct Studio {
     renderer: Renderer,
+    overlay: Option<(ImageTarget, Renderer)>,
     ink: ink::Brush,
     backdrop: ImageTarget,
     paper: RenderPipeline,
     params: Buffer,
     group: BindGroup,
     cache: Option<u32>,
-    photo: Option<image::RgbaImage>,
+    pending_photo: Option<image::RgbaImage>,
+    has_photo: bool,
 }
 impl Studio {
     pub fn new(device: &Device, format: TextureFormat) -> Self {
@@ -141,24 +146,50 @@ impl Studio {
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let group = device.create_bind_group(&BindGroupDescriptor {
-            label: None,
-            layout: &paper.get_bind_group_layout(0),
-            entries: &[BindGroupEntry {
-                binding: 0,
-                resource: params.as_entire_binding(),
-            }],
-        });
+        let group =
+            Self::wallpaper_group(device, &paper, &params, &Self::blank(device, (1, 1)).view);
         Self {
             ink: ink::Brush::new(device, format),
             renderer: Renderer::new(device, format),
+            overlay: None,
             backdrop: Self::blank(device, (1, 1)),
             paper,
             params,
             group,
             cache: None,
-            photo: None,
+            pending_photo: None,
+            has_photo: false,
         }
+    }
+    fn wallpaper_group(
+        device: &Device,
+        paper: &RenderPipeline,
+        params: &Buffer,
+        photo: &TextureView,
+    ) -> BindGroup {
+        let sampler = device.create_sampler(&SamplerDescriptor {
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            ..Default::default()
+        });
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Background and optional photo"),
+            layout: &paper.get_bind_group_layout(0),
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: params.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(photo),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Sampler(&sampler),
+                },
+            ],
+        })
     }
     fn blank(device: &Device, size: Size) -> ImageTarget {
         texture(
@@ -177,7 +208,7 @@ impl Studio {
         limits.max_image_height = Some(8192);
         limits.max_alloc = Some(256 << 20);
         reader.limits(limits);
-        self.photo = Some(reader.decode()?.into_rgba8());
+        self.pending_photo = Some(reader.decode()?.into_rgba8());
         self.cache = None;
         Ok(())
     }
@@ -192,60 +223,114 @@ impl Studio {
         }
         let dirty = self.cache != Some(key);
         if dirty {
-            if let Some(photo) = self.photo.as_ref().filter(|_| key == 3) {
-                let scaled = image::DynamicImage::ImageRgba8(photo.clone()).resize_to_fill(
-                    size.0,
-                    size.1,
-                    image::imageops::FilterType::Triangle,
+            if key == 3
+                && let Some(photo) = self.pending_photo.take()
+            {
+                let source = texture(
+                    device,
+                    photo.dimensions(),
+                    RGBA,
+                    TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
                 );
                 queue.write_texture(
-                    self.backdrop.texture.as_image_copy(),
-                    scaled.as_bytes(),
+                    source.texture.as_image_copy(),
+                    photo.as_raw(),
                     TexelCopyBufferLayout {
                         offset: 0,
-                        bytes_per_row: Some(4 * size.0),
+                        bytes_per_row: Some(4 * photo.width()),
                         rows_per_image: None,
                     },
-                    self.backdrop.texture.size(),
+                    source.texture.size(),
                 );
-            } else {
-                queue.write_buffer(
-                    &self.params,
-                    0,
-                    bytemuck::cast_slice(&[size.0 as f32, size.1 as f32, key as f32, 0.]),
-                );
-                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                    label: Some("Static background"),
-                    color_attachments: &[Some(attachment(
-                        &self.backdrop.view,
-                        LoadOp::Clear(Color::BLACK),
-                    ))],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&self.paper);
-                pass.set_bind_group(0, &self.group, &[]);
-                pass.draw(0..3, 0..1);
+                self.group = Self::wallpaper_group(device, &self.paper, &self.params, &source.view);
+                self.has_photo = true;
             }
+            queue.write_buffer(
+                &self.params,
+                0,
+                bytemuck::cast_slice(&[
+                    size.0 as f32,
+                    size.1 as f32,
+                    key as f32,
+                    self.has_photo as u8 as f32,
+                ]),
+            );
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("Static background"),
+                color_attachments: &[Some(attachment(
+                    &self.backdrop.view,
+                    LoadOp::Clear(Color::BLACK),
+                ))],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.paper);
+            pass.set_bind_group(0, &self.group, &[]);
+            pass.draw(0..3, 0..1);
             self.cache = Some(key);
         }
-        self.renderer.render(
+        let overlay = if frame.accents.is_empty() {
+            self.overlay = None;
+            None
+        } else {
+            let (base, top) = self.overlay.get_or_insert_with(|| {
+                (
+                    texture(
+                        device,
+                        size,
+                        self.renderer.format,
+                        TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                    ),
+                    self.renderer.clear_layer(device),
+                )
+            });
+            if (base.texture.width(), base.texture.height()) != size {
+                *base = texture(
+                    device,
+                    size,
+                    self.renderer.format,
+                    TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                );
+            }
+            Some((&base.view, top))
+        };
+        let base_target = overlay.as_ref().map_or(target, |(view, _)| *view);
+        let surface = Frame {
+            content: &self.backdrop.view,
+            target: base_target,
+            size,
+            scale: frame.scale,
+            content_changed: dirty,
+        };
+        self.renderer
+            .render(device, queue, &mut encoder, &surface, &frame.scene);
+        let (below, above) = self.ink.prepare(
             device,
             queue,
-            &mut encoder,
-            &Frame {
-                content: &self.backdrop.view,
-                target,
-                size,
-                scale: frame.scale,
-                content_changed: dirty,
-            },
-            &frame.scene,
+            size,
+            frame.scale,
+            &frame.underlay,
+            &frame.ink,
         );
-        self.ink
-            .paint(queue, &mut encoder, target, size, frame.scale, &frame.ink);
+        self.ink.paint(&mut encoder, base_target, below);
+        if let Some((content, renderer)) = overlay {
+            renderer.render(
+                device,
+                queue,
+                &mut encoder,
+                &Frame {
+                    content,
+                    target,
+                    size,
+                    scale: frame.scale,
+                    content_changed: true,
+                },
+                &frame.accents,
+            );
+        }
+        self.ink.paint(&mut encoder, target, above);
         queue.submit([encoder.finish()]);
     }
 }
@@ -254,26 +339,27 @@ pub struct Drawing {
     pub size: Size,
     pub scale: f32,
     pub scene: Scene,
+    /// Flat color and controls painted over the base glass, before the next refraction.
+    pub underlay: Canvas,
+    /// Optional second optical pass over painted controls, e.g. a thumb over a rail.
+    pub accents: Scene,
     pub ink: Canvas,
     pub backdrop: u32,
 }
 impl Drawing {
     pub fn new(size: Size, scale: f32, backdrop: u32) -> Self {
-        let mut scene = Scene::new();
-        scene.appearance.dark = true;
-        scene.appearance.adapt_to_content = false;
-        scene.physics = false;
         Self {
             size,
             scale,
-            scene,
+            scene: Scene::new(),
+            underlay: Canvas::default(),
+            accents: Scene::new(),
             ink: Canvas::default(),
             backdrop,
         }
     }
-    /// The caller animates the geometry. Settle the engine's initial materialisation.
-    pub fn finish(mut self) -> Self {
-        self.scene.update(0.);
+    /// Scene geometry is already resolved. Kept for consumers of the 0.1 drawing API.
+    pub fn finish(self) -> Self {
         self
     }
 }
@@ -295,7 +381,8 @@ impl Capture {
     pub fn target(&self) -> &TextureView {
         &self.output.view
     }
-    pub fn save(&self, gpu: &Gpu, path: impl AsRef<Path>) -> io::Result<()> {
+    /// Copy the most recent frame to CPU memory. Use outside interactive rendering.
+    pub fn read(&self, gpu: &Gpu) -> io::Result<image::RgbaImage> {
         let tex = &self.output.texture;
         let row = (4 * tex.width()).next_multiple_of(256);
         let staging = gpu.device.create_buffer(&BufferDescriptor {
@@ -325,14 +412,12 @@ impl Capture {
         for line in bytes.chunks_exact(row as usize) {
             data.extend_from_slice(&line[..tex.width() as usize * 4]);
         }
-        image::save_buffer_with_format(
-            path,
-            &data,
-            tex.width(),
-            tex.height(),
-            image::ColorType::Rgba8,
-            image::ImageFormat::Png,
-        )
-        .map_err(io::Error::other)
+        image::RgbaImage::from_raw(tex.width(), tex.height(), data)
+            .ok_or_else(|| io::Error::other("Incomplete GPU readback"))
+    }
+    pub fn save(&self, gpu: &Gpu, path: impl AsRef<Path>) -> io::Result<()> {
+        self.read(gpu)?
+            .save_with_format(path, image::ImageFormat::Png)
+            .map_err(io::Error::other)
     }
 }

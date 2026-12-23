@@ -1,4 +1,4 @@
-use super::model::{Hit, Lab};
+use super::model::{Hit, Lab, TRAVEL};
 use glass_lab::{
     Profile,
     optics::{Glass, Material, Rect, Scene, Shape, Vec2},
@@ -20,8 +20,18 @@ fn panel(scene: &mut Scene, r: Rect, radius: f32) {
     m.frost = 24.;
     m.dim = 0.56;
     m.depth = 20.;
-    m.specular = 0.8;
+    m.specular = 0.55;
     scene.add(Glass::new(r).shape(Shape::Rounded(radius)).material(m));
+}
+fn accent(scene: &mut Scene, rect: Rect, depth: f32) {
+    let mut m = Material::clear();
+    m.depth = depth;
+    m.specular = 0.54;
+    m.refraction = 0.68;
+    m.shadow.offset_y = 2.;
+    m.shadow.blur = 6.;
+    m.shadow.opacity = 0.30;
+    scene.add(Glass::new(rect).material(m));
 }
 fn icon(c: &mut Canvas, name: &str, x: f32, y: f32, s: f32, ink: Ink) {
     let xy = |a: f32, b: f32| [x + a * s / 24., y + b * s / 24.];
@@ -53,6 +63,10 @@ fn icon(c: &mut Canvas, name: &str, x: f32, y: f32, s: f32, ink: Ink) {
             c.outline(box_at(x, y, s * 0.84, s * 0.76), s * 0.17, s * 0.08, ink);
             path(c, &[[-5., -2.], [5., -2.]]);
             path(c, &[[-5., 2.], [1., 2.]]);
+        }
+        "switch" => {
+            c.outline(box_at(x, y, s * 0.98, s * 0.62), s * 0.31, s * 0.08, ink);
+            c.dot(x + s * 0.18, y, s * 0.16, ink);
         }
         "reset" => {
             let mut p = vec![];
@@ -134,37 +148,35 @@ impl Lab {
         let (w, h) = (l.w, l.h);
         let mut f = Drawing::new(l.size, l.scale, self.backdrop);
         self.targets.clear();
-        // One optical pass over the wallpaper. Only the demo itself needs a transparency stack.
-        f.scene.glass_on_glass = false;
         f.scene.set_light_angle(self.light.value);
+        f.accents.set_light_angle(self.light.value);
         self.sample(&mut f);
         let (s, c) = (&mut f.scene, &mut f.ink);
         if !self.hidden {
             icon(c, "brand", 62., 59., 44., MINT);
             c.text("Glass Lab", [96., 57.], 29., WHITE, true, 0.);
             let cx = w * 0.5;
-            let bar = box_at(cx, 59., 450., 62.);
+            let bar = box_at(cx, 59., 596., 62.);
             panel(s, bar, 31.);
-            let sx = cx - 146. + 146. * self.tab.value;
+            let sx = cx - 219. + 146. * self.tab.value;
             let stretch = self.tab.velocity.abs().min(9.) * 3.;
-            c.fill(
-                box_at(sx, 59., 144. + stretch, 48. - stretch * 0.17),
-                24.,
-                Ink(0x74dcea, 0.27),
-            );
-            c.outline(
-                box_at(sx, 59., 144. + stretch, 48. - stretch * 0.17),
-                24.,
-                1.,
-                Ink(0xe4ffff, 0.29),
-            );
-            for (i, (glyph, label)) in [("lens", "Линза"), ("union", "Слияние"), ("menu", "Меню")]
-                .into_iter()
-                .enumerate()
+            let tab = box_at(sx, 59., 144. + stretch, 48. - stretch * 0.17);
+            f.underlay.fill(tab, 24., Ink(0x74dcea, 0.19));
+            if self.layered {
+                accent(&mut f.accents, tab, 10.);
+            }
+            for (i, (glyph, label)) in [
+                ("lens", "Линза"),
+                ("union", "Слияние"),
+                ("menu", "Меню"),
+                ("switch", "Тумблер"),
+            ]
+            .into_iter()
+            .enumerate()
             {
-                let x = cx - 146. + i as f32 * 146.;
+                let x = cx - 219. + i as f32 * 146.;
                 let color = if i == self.active { MINT } else { SOFT };
-                let start = x - if i == 1 { 48. } else { 38. };
+                let start = x - if i == 1 || i == 3 { 48. } else { 38. };
                 icon(c, glyph, start, 59., 21., color);
                 c.text(label, [start + 19., 58.], 18., color, true, 0.);
                 self.targets.push((box_at(x, 59., 146., 55.), Hit::Tab(i)));
@@ -188,19 +200,21 @@ impl Lab {
                 }
                 self.targets.push((rect, hit));
             }
-            self.inspector(s, c);
+            self.inspector(s, c, &mut f.underlay, &mut f.accents);
             let play = b(42., h - 87., 165., 50.);
             panel(s, play, 25.);
             icon(
                 c,
-                if self.auto { "pause" } else { "play" },
+                if self.playing() { "pause" } else { "play" },
                 71.,
                 h - 62.,
                 20.,
                 MINT,
             );
             c.text(
-                if self.auto {
+                if self.frozen {
+                    "Дальше"
+                } else if self.auto {
                     "Пауза"
                 } else {
                     "Анимация"
@@ -212,13 +226,24 @@ impl Lab {
                 0.,
             );
             self.targets.push((play, Hit::Auto));
-            let caption = if self.auto {
-                "Пробел, чтобы остановить"
+            let caption = if self.frozen {
+                if self.pad {
+                    "L3 — шаг    R3 — продолжить"
+                } else {
+                    "Точка — шаг    P — продолжить"
+                }
+            } else if self.auto {
+                if self.pad {
+                    "Треугольник / Y — пауза"
+                } else {
+                    "Пробел — пауза"
+                }
             } else {
                 match self.active {
                     0 => "Перетащите линзу по фону",
                     1 => "Соедините капли и разведите их",
-                    2 if self.menu.open() => "Выберите фон или сверните меню",
+                    2 if self.menu.open() => "Перетащите меню за заголовок",
+                    3 => "Нажмите или потяните за тумблер",
                     _ => "Нажмите на стекло, чтобы раскрыть меню",
                 }
             };
@@ -244,10 +269,14 @@ impl Lab {
             c.fill(b(x, y, 554., 506.), 38., Ink(0x101f38, 0.98));
             c.text("Управление", [x + 38., y + 44.], 29., WHITE, true, 0.);
             icon(c, "close", x + 503., y + 45., 25., SOFT);
-            for (j, (a, d)) in [
-                ("1  /  2  /  3", "Сменить сцену"),
+            let shortcuts = [
+                ("1  /  2  /  3  /  4", "Сменить сцену"),
+                ("Enter  /  A", "Переключить тумблер"),
                 ("Пробел", "Анимация"),
+                ("P  /  R3", "Пауза или продолжение"),
+                ("Точка  /  L3", "Шаг на 1/60 секунды"),
                 ("M  /  F", "Материал  /  фон"),
+                ("L  /  View, Create", "Стекло на элементах управления"),
                 ("Tab  /  F11", "Скрыть панели  /  полный экран"),
                 ("S  /  R", "Сохранить профиль  /  сбросить"),
                 ("Перетащить в окно", "PNG, JPEG или профиль JSON"),
@@ -255,11 +284,10 @@ impl Lab {
                 ("Крестовина", "Выбор и настройка параметра"),
                 ("A  /  B", "Действие  /  назад"),
                 ("X  /  Y", "Сброс  /  анимация"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let row = y + 106. + j as f32 * 39.;
+            ];
+            let step = 390. / shortcuts.len() as f32;
+            for (j, (a, d)) in shortcuts.into_iter().enumerate() {
+                let row = y + 106. + j as f32 * step;
                 c.text(a, [x + 38., row], 16., MINT, true, 0.);
                 c.text(d, [x + 230., row], 17., WHITE, false, 0.);
             }
@@ -276,37 +304,113 @@ impl Lab {
     }
 
     fn sample(&mut self, f: &mut Drawing) {
-        let s = &mut f.scene;
         let c = &mut f.ink;
         let l = self.layout;
         let (x, y) = (l.center.x, l.center.y);
-        let p = self.position();
+        let p = self.position() + self.fluid.offset();
+        // A single contour survives every tab change, including mid-flight reversals.
+        let morph = self.morph.value.clamp(0., 1.);
+        let slide = self.switch_mix.value.clamp(0., 1.);
+        let switch = self.switch.value;
+        // The entire track is ordinary vector ink. Glass samples its real colors
+        // after it has been painted, including the two state symbols.
+        let track = box_at(x, y, 414., 148.);
+        let s = if slide > 0.001 {
+            let rail = &mut f.underlay;
+            let opacity = slide * slide;
+            let on = switch.clamp(0., 1.);
+            rail.fill(track, 74., Ink(0x071832, 0.93 * opacity));
+            rail.fill(track, 74., Ink(0x12d6ae, opacity * on));
+            rail.line(
+                [x - TRAVEL, y - 18.],
+                [x - TRAVEL, y + 18.],
+                7.,
+                Ink(0xf3ffff, opacity * 0.88 * on),
+            );
+            rail.outline(
+                box_at(x + TRAVEL, y, 40., 40.),
+                20.,
+                6.,
+                Ink(0xf3ffff, opacity * 0.86 * (1. - on)),
+            );
+            &mut f.accents
+        } else {
+            &mut f.scene
+        };
+        let k = self.menu.progress();
+        let merge = self.merge.value.max(0.);
+        let d = self.fluid.diameter(merge, p - l.center) * (1. + 0.035 * self.held.value);
+        let menu = self
+            .menu
+            .frame(box_at(x, y + 100., 82., 82.), box_at(x, y, 366., 292.));
+        let dest = Vec2::new(x + (switch * 2. - 1.) * TRAVEL, y);
+        let u = (p + (menu.center() - l.center) * morph).lerp(dest, slide);
+        let mix = |from: f32, to: f32| from + (to - from) * morph;
+        let pull = self.switch.velocity.abs().min(9.) * 6.5 + 15. * self.held.value;
+        let width = mix(d, menu.width) * (1. - slide) + (228. + pull) * slide;
+        let height = mix(d, menu.height) * (1. - slide) + (198. - pull * 0.3) * slide;
+        let r = box_at(u.x, u.y, width, height);
+        let radius = mix(width.min(height) * 0.5, 40.);
         let m = self.material();
-        if self.active == 2 {
-            let k = self.menu.progress();
-            let a = self.menu.opacity();
-            let r = self
-                .menu
-                .frame(box_at(x, y + 100., 82., 82.), box_at(x, y, 366., 292.));
-            let base = Material {
-                dim: m.dim.max(0.48 * k),
-                frost: m.frost.max(10. * k),
-                ..m
-            };
-            s.add(Glass::new(r).shape(Shape::Rounded(40.)).material(base));
-            self.targets.push((r, Hit::Menu));
-            let u = r.center();
-            if a < 1. {
+        let base = Material {
+            dim: m.dim.max(0.39 * k * morph),
+            frost: m.frost.max(10. * k * morph),
+            ..m
+        };
+        let cluster = s.add_container(super::fluid::SPACING, 0);
+        if merge > 0.01 {
+            for (offset, radius, strain) in self.fluid.satellites(merge) {
+                let part = Rect::centered(l.center + offset, Vec2::splat(2. * radius));
+                s.add(
+                    Glass::new(part)
+                        .deform(strain)
+                        .material(base)
+                        .container(cluster),
+                );
+            }
+        }
+        s.add(
+            Glass::new(r)
+                .shape(Shape::Rounded(radius))
+                .deform(self.lens_strain())
+                .material(base)
+                .container(cluster),
+        );
+        if self.active == 3 {
+            self.targets.push((track, Hit::Switch));
+            self.targets.push((r, Hit::Switch));
+        } else {
+            self.targets.push((
+                r,
+                if self.active == 2 {
+                    Hit::Menu
+                } else {
+                    Hit::Lens
+                },
+            ));
+        }
+        if !self.hidden && !self.auto && morph + slide < 1. {
+            let opacity = (1. - morph - slide).powi(5);
+            icon(c, "move", u.x, u.y + 1., 34., Ink(0x07192f, 0.55 * opacity));
+            icon(c, "move", u.x, u.y, 34., Ink(0xffffff, 0.96 * opacity));
+        }
+        if morph > 0. {
+            let a = self.menu.opacity() * morph;
+            if a < morph {
                 for dx in [-12., 0., 12.] {
-                    c.dot(u.x + dx, u.y, 3.3, Ink(0xffffff, 1. - a));
+                    c.dot(u.x + dx, u.y, 3.3, Ink(0xffffff, morph - a));
                 }
             }
             if a > 0.001 {
-                let t = r.width / 366.;
+                let t = (r.width / 366.).min(r.height / 292.);
                 let lag = self.menu.lag();
-                let bend = lag * 1.6;
+                let drift = Vec2::new(self.lens[0].velocity, self.lens[1].velocity)
+                    .clamp_length_max(1050.)
+                    * (0.008 * t);
+                let u = u - drift;
+                let bend = lag * 1.35 - drift.y * 0.015;
                 let origin = u.x - 147. * t;
-                let line = |v: f32| u.y + v * t + lag * (v * 0.26 + 21.);
+                let line = |v: f32| u.y + v * t + lag * (v * 0.19 + 17.) * t - drift.y * v * 0.002;
                 c.reveal_text(
                     "Выберите фон",
                     [origin, line(-100.)],
@@ -341,51 +445,24 @@ impl Lab {
                         Ink([0x83ddff, 0xff9b82, 0x7b88ae][j], a),
                     );
                     c.reveal_text(name, [origin + 46. * t, cy], 18., Ink(0xffffff, a), t, bend);
-                    if self.menu.open() && k > 0.7 {
+                    if self.active == 2 && self.menu.open() && k * morph > 0.7 {
                         self.targets.push((row, Hit::Paper(j as u32)));
                     }
                 }
             }
-        } else {
-            let merge = self.merge.value.max(0.);
-            let d = 302. - 86. * merge;
-            let v = Vec2::new(self.lens[0].velocity, self.lens[1].velocity);
-            let scale = 1. + if self.drag.is_some() { 0.025 } else { 0. };
-            let stretch = (v.x.abs() - v.y.abs()).clamp(-1600., 1600.) * 0.000115;
-            let r = box_at(
-                p.x,
-                p.y,
-                d * scale * (1. + stretch),
-                d * scale * (1. - stretch),
-            );
-            let cluster = s.add_container(54., 0);
-            if merge > 0.01 {
-                for (dx, dy, side) in [(-204., 34., 168.), (198., -47., 150.)] {
-                    s.add(
-                        Glass::new(box_at(
-                            x + dx * merge,
-                            y + dy * merge,
-                            side * merge,
-                            side * merge,
-                        ))
-                        .material(m)
-                        .container(cluster),
-                    );
-                }
-            }
-            s.add(Glass::new(r).material(m).container(cluster));
-            self.targets.push((r, Hit::Lens));
-            if !self.hidden && !self.auto {
-                icon(c, "move", p.x, p.y + 1., 34., Ink(0x07192f, 0.55));
-                icon(c, "move", p.x, p.y, 34., Ink(0xffffff, 0.96));
-            }
         }
     }
 
-    fn inspector(&mut self, s: &mut Scene, c: &mut Canvas) {
+    fn inspector(
+        &mut self,
+        s: &mut Scene,
+        c: &mut Canvas,
+        rails: &mut Canvas,
+        accents: &mut Scene,
+    ) {
         let r = self.layout.panel;
         panel(s, r, 38.);
-        c.fill(r, 37., Ink(0x071629, 0.18));
+        rails.fill(r, 37., Ink(0x071629, 0.18));
         let x = r.x + 28.;
         let y = r.y;
         let width = r.width - 56.;
@@ -394,18 +471,19 @@ impl Lab {
         self.targets
             .push((box_at(x + width - 10., y + 41., 46., 46.), Hit::Reset));
         let row = b(x, y + 77., width, 46.);
-        c.fill(row, 23., Ink(0x000b1d, 0.38));
+        rails.fill(row, 23., Ink(0x000b1d, 0.38));
         let amt = self.mode.value;
-        c.fill(
-            b(
-                x + 3. + amt * (width / 2. - 2.),
-                row.y + 3.,
-                width / 2. - 4.,
-                40.,
-            ),
-            20.,
-            Ink(0xb4e3ff, 0.23),
+        let stretch = self.mode.velocity.abs().min(7.) * 2.4;
+        let selected = box_at(
+            x + width * 0.25 + amt * (width / 2.),
+            row.y + 23.,
+            width / 2. - 5. + stretch,
+            40. - stretch * 0.12,
         );
+        rails.fill(selected, 20., Ink(0xb4e3ff, 0.16));
+        if self.layered {
+            accent(accents, selected, 8.);
+        }
         for (i, label) in ["Прозрачный", "Матовый"].iter().enumerate() {
             let cx = x + width * (0.25 + i as f32 * 0.5);
             c.text(
@@ -450,17 +528,17 @@ impl Lab {
             c.text(&value, [x + width, y], 16., MINT, true, 1.);
             let yy = y + 25.;
             let thumb = x + v * width;
-            c.fill(b(x, yy - 2.5, width, 5.), 2.5, Ink(0xcce1fd, 0.24));
+            rails.fill(b(x, yy - 2.5, width, 5.), 2.5, Ink(0xcce1fd, 0.24));
             if v > 0. {
-                c.fill(b(x, yy - 2.5, width * v, 5.), 2.5, MINT);
+                rails.fill(b(x, yy - 2.5, width * v, 5.), 2.5, MINT);
             }
-            let radius = if self.drag.is_some_and(|(h, _)| h == Hit::Slider(i)) || focus {
-                13.
+            let radius = 11. + 2.8 * self.grip[i].value;
+            let thumb_rect = box_at(thumb, yy, 2.88 * radius, 2.04 * radius);
+            if self.layered {
+                accent(accents, thumb_rect, 7.);
             } else {
-                10.
-            };
-            c.dot(thumb, yy + 2., radius + 2., Ink(0x010f25, 0.28));
-            c.thumb(box_at(thumb, yy, 2.7 * radius, 2.25 * radius), MINT);
+                c.thumb(thumb_rect, MINT);
+            }
             self.targets
                 .push((b(x - 13., yy - 17., width + 26., 36.), Hit::Slider(i)));
         }

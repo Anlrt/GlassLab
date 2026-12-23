@@ -1,7 +1,8 @@
 //! Shared, window-independent glass materials and interruption-safe transitions.
 //! Disable default features to use this crate with an existing wgpu renderer.
-pub use liquid_rust as optics;
-use optics::{Animated, Color, Material, Rect, Shadow, Spring, Tone};
+mod motion;
+pub mod optics;
+use optics::{Animated, Color, Material, Rect, Spring};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read};
 pub use wgpu;
@@ -78,29 +79,16 @@ impl Profile {
 
     /// The clear layer is colourless. The tinted base is intended for legible labels.
     pub fn material(&self) -> Material {
-        let mut m = Material::clear();
-        m.hairline = 0.;
-        m.edge = 0.;
-        m.rim = 0.105;
-        m.rim_shade = 0.075;
-        m.light_tone = Tone::NONE;
-        m.dark_tone = Tone::NONE;
-        m.shadow = Shadow {
-            offset_y: 10.,
-            blur: 19.,
-            opacity: 0.18,
-        };
-        m.splay = 0.34;
-        if self.frosted {
-            m.dim = 0.31;
-            m.tint = Some(Color::hex(0x162f52).with_alpha(0.36));
+        Material {
+            dim: if self.frosted { 0.31 } else { 0.0 },
+            tint: self.frosted.then(|| Color::hex(0x162f52).with_alpha(0.36)),
+            refraction: self.refraction,
+            specular: self.specular,
+            dispersion: self.dispersion,
+            depth: self.depth,
+            frost: self.frost,
+            ..Material::clear()
         }
-        m.refraction = self.refraction;
-        m.specular = self.specular;
-        m.dispersion = self.dispersion;
-        m.depth = self.depth;
-        m.frost = self.frost;
-        m
     }
 }
 
@@ -108,12 +96,14 @@ impl Profile {
 #[derive(Clone, Copy, Debug)]
 pub struct Reveal {
     body: Animated,
+    span: Animated,
     ink: Animated,
 }
 impl Default for Reveal {
     fn default() -> Self {
         Self {
             body: Animated::new(0., Spring::SNAPPY),
+            span: Animated::new(0., Spring::SNAPPY),
             ink: Animated::new(0., Spring::SNAPPY),
         }
     }
@@ -124,13 +114,17 @@ impl Reveal {
     }
     pub fn set(&mut self, open: bool) {
         let t = if open { 1. } else { 0. };
+        // The leading edge lifts first. Width catches up and relaxes after
+        // the body has stopped. On collapse the sides draw in first.
         self.body
-            .animate_to(t, Spring::new(if open { 0.42 } else { 0.32 }, 0.21));
+            .animate_to(t, Spring::new(if open { 0.49 } else { 0.43 }, 0.41));
+        self.span
+            .animate_to(t, Spring::new(if open { 0.65 } else { 0.34 }, 0.49));
         self.ink
-            .animate_to(t, Spring::new(if open { 0.54 } else { 0.27 }, 0.24));
+            .animate_to(t, Spring::new(if open { 0.69 } else { 0.31 }, 0.26));
     }
     pub fn advance(&mut self, dt: f32) -> bool {
-        self.body.step(dt) | self.ink.step(dt)
+        self.body.step(dt) | self.span.step(dt) | self.ink.step(dt)
     }
     pub fn progress(&self) -> f32 {
         self.body.value.max(0.)
@@ -143,14 +137,12 @@ impl Reveal {
         self.body.value - self.ink.value
     }
     pub fn frame(&self, from: Rect, to: Rect) -> Rect {
-        let k = self.progress();
-        let mix = |a: f32, b: f32| a + (b - a) * k;
-        Rect::new(
-            mix(from.x, to.x),
-            mix(from.y, to.y),
-            mix(from.width, to.width).max(1.),
-            mix(from.height, to.height).max(1.),
-        )
+        let k = self.body.value;
+        let width = from.width + (to.width - from.width) * self.span.value;
+        let height = from.height + (to.height - from.height) * k;
+        let travel = to.center() - from.center();
+        let center = from.center() + travel * (k + 0.32 * (k - self.span.value));
+        Rect::centered(center, optics::Vec2::new(width.max(1.), height.max(1.)))
     }
 }
 #[cfg(test)]
@@ -178,6 +170,23 @@ mod tests {
             assert!(p.to_json().is_err());
         }
         assert!(Profile::read(&[32u8; 8193][..]).is_err());
+    }
+    #[test]
+    fn reveal_has_independent_edges_and_preserves_a_reversal() {
+        let small = Rect::new(-40., 60., 80., 80.);
+        let big = Rect::new(-180., -140., 360., 280.);
+        let mut r = Reveal::default();
+        r.set(true);
+        r.advance(0.10);
+        let lifted = r.frame(small, big);
+        assert!((lifted.height - 80.) / 200. > (lifted.width - 80.) / 280. + 0.08);
+        assert_eq!(lifted.center().x, 0.);
+        r.set(false);
+        assert_eq!(lifted, r.frame(small, big));
+        r.advance(1. / 120.);
+        assert!(r.frame(small, big).height > lifted.height);
+        r.advance(3.);
+        assert_eq!(r.frame(small, big), small);
     }
     #[test]
     fn interruption_preserves_progress() {

@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod draw;
+mod fluid;
 mod model;
 mod pad;
 mod report;
@@ -42,12 +43,12 @@ struct View {
     occluded: bool,
     pad: Option<Pad>,
     last_poll: Instant,
-    last: Instant,
+    last: Option<Instant>,
     toast_clock: Instant,
     start: Instant,
     frames: u32,
     previous: bool,
-    timing: bool,
+    timing: Option<(bool, usize)>,
 }
 impl View {
     fn new(el: &ActiveEventLoop, smoke: bool) -> io::Result<Self> {
@@ -110,11 +111,11 @@ impl View {
             pad: (!smoke).then(Pad::new),
             last_poll: now,
             toast_clock: now,
-            last: now,
+            last: None,
             start: now,
             frames: 0,
             previous: false,
-            timing: false,
+            timing: None,
         })
     }
     fn repaint(&mut self) -> io::Result<bool> {
@@ -122,15 +123,21 @@ impl View {
             return Ok(false);
         }
         let now = Instant::now();
-        let dt = (now - self.last).as_secs_f32();
-        self.last = now;
-        if !self.lab.auto || !self.timing {
+        // The idle interval belongs to the preceding still frame. Charging
+        // it to a new gesture would skip the start of the spring response.
+        let dt = self.last.map_or(0., |time| (now - time).as_secs_f32());
+        let timing = self
+            .lab
+            .playing()
+            .then_some((self.lab.layered, self.lab.active));
+        if timing.is_none() || self.timing != timing {
             self.start = now;
             self.frames = 0;
             self.lab.fps = 0;
         }
-        self.timing = self.lab.auto;
+        self.timing = timing;
         let moving = self.lab.update(dt.min(0.04));
+        self.last = moving.then_some(now);
         let frame = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(t) | CurrentSurfaceTexture::Suboptimal(t) => t,
             CurrentSurfaceTexture::Lost | CurrentSurfaceTexture::Outdated => {
@@ -158,7 +165,7 @@ impl View {
         self.gpu.queue.present(frame);
         self.frames += 1;
         if self.start.elapsed().as_secs_f32() >= 0.65 {
-            self.lab.fps = if self.lab.auto {
+            self.lab.fps = if self.lab.playing() {
                 (self.frames as f32 / self.start.elapsed().as_secs_f32()).round() as u32
             } else {
                 0
@@ -207,7 +214,11 @@ impl View {
                 2
             })),
             Space => l.activate(Hit::Auto),
+            KeyP => l.command(Action::Freeze),
+            Period => l.command(Action::Step),
+            Digit4 => l.activate(Hit::Tab(3)),
             KeyF => l.activate(Hit::Wallpaper),
+            KeyL => l.command(Action::ToggleLayers),
             KeyR => l.activate(Hit::Reset),
             KeyS => l.save(),
             KeyM => l.activate(Hit::Mode(!l.profile.frosted)),
@@ -231,7 +242,7 @@ impl View {
             CursorIcon::Grabbing
         } else {
             match self.lab.hit(pos) {
-                Some(Hit::Lens) => CursorIcon::Grab,
+                Some(Hit::Lens | Hit::Switch | Hit::Menu) => CursorIcon::Grab,
                 Some(_) => CursorIcon::Pointer,
                 None => CursorIcon::Default,
             }
@@ -239,12 +250,13 @@ impl View {
         self.window.set_cursor(icon);
     }
     fn refresh(&mut self) {
+        self.last.get_or_insert_with(Instant::now);
         if self.lab.fullscreen != self.previous {
             self.previous = self.lab.fullscreen;
             self.window
                 .set_fullscreen(self.lab.fullscreen.then_some(Fullscreen::Borderless(None)));
         }
-        if !self.lab.auto {
+        if !self.lab.playing() {
             self.lab.fps = 0;
         }
         self.window.request_redraw();
@@ -300,6 +312,7 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(sz) => {
                 if sz.width == 0 || sz.height == 0 {
                     v.occluded = true;
+                    v.last = None;
                     return;
                 }
                 v.occluded = false;
@@ -308,11 +321,14 @@ impl ApplicationHandler for App {
                 v.surface.configure(&v.gpu.device, &v.config);
                 v.lab.resize((sz.width, sz.height));
             }
-            WindowEvent::Occluded(hide) => v.occluded = hide,
+            WindowEvent::Occluded(hide) => {
+                v.occluded = hide;
+                v.last = None;
+            }
             WindowEvent::Focused(f) => {
                 v.focus = f;
                 if !f {
-                    v.lab.drag = None;
+                    v.lab.cancel_drag();
                     if let Some(pad) = v.pad.as_mut() {
                         pad.poll(false);
                     }
@@ -334,7 +350,7 @@ impl ApplicationHandler for App {
                 if state.is_pressed() {
                     v.lab.press()
                 } else {
-                    v.lab.drag = None;
+                    v.lab.release();
                     v.window.set_cursor(CursorIcon::Default);
                 }
             }
@@ -342,7 +358,8 @@ impl ApplicationHandler for App {
                 v.pointer(t.location.x, t.location.y);
                 match t.phase {
                     TouchPhase::Started => v.lab.press(),
-                    TouchPhase::Ended | TouchPhase::Cancelled => v.lab.drag = None,
+                    TouchPhase::Ended => v.lab.release(),
+                    TouchPhase::Cancelled => v.lab.cancel_drag(),
                     _ => {}
                 }
             }
@@ -376,8 +393,9 @@ impl ApplicationHandler for App {
         if now >= v.last_poll + gap {
             if let Some(p) = v.pad.as_mut() {
                 let keys = p.poll(v.focus);
+                let connection_changed = v.lab.pad != p.connected();
                 v.lab.pad = p.connected();
-                if !keys.is_empty() {
+                if connection_changed || !keys.is_empty() {
                     for action in keys {
                         v.lab.command(action);
                     }
@@ -405,6 +423,12 @@ fn run() -> io::Result<()> {
             .next()
             .ok_or_else(|| io::Error::other("Expected output folder"))?;
         return report::run(mode, Path::new(&path));
+    }
+    if mode.starts_with("--") && mode != "--smoke" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Unknown option {mode}. Expected --preview, --sequence, --bench or --smoke"),
+        ));
     }
     let mut app = App {
         smoke: mode == "--smoke",
