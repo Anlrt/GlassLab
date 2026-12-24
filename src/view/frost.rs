@@ -15,6 +15,8 @@ struct Chain {
     size: Size,
     blurred: TextureView,
     steps: Vec<(BindGroup, TextureView)>,
+    // Consecutive levels built for the current pixels of the source.
+    valid: usize,
 }
 
 fn layout((width, height): Size) -> (Extent3d, u32) {
@@ -27,6 +29,25 @@ fn layout((width, height): Size) -> (Extent3d, u32) {
 }
 
 impl Frost {
+    // Both layers use the same GPU program, but their cached pixels differ.
+    pub(super) fn separate_cache(&self) -> Self {
+        Self {
+            pipeline: self.pipeline.clone(),
+            sampler: self.sampler.clone(),
+            cache: None,
+        }
+    }
+
+    pub(super) fn release(&mut self) {
+        self.cache = None;
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        if let Some(chain) = &mut self.cache {
+            chain.valid = 0;
+        }
+    }
+
     pub(super) fn new(device: &Device) -> Self {
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Frost"),
@@ -110,6 +131,7 @@ impl Frost {
             size,
             blurred: texture.create_view(&Default::default()),
             steps,
+            valid: 0,
         }
     }
 
@@ -121,6 +143,7 @@ impl Frost {
         backdrop: &TextureView,
         size: Size,
         dirty: bool,
+        max_frost_px: f32,
     ) -> &TextureView {
         let rebuild = self
             .cache
@@ -129,9 +152,19 @@ impl Frost {
         if rebuild {
             self.cache = Some(self.allocate(device, backdrop, size));
         }
-        let chain = self.cache.as_ref().expect("frost chain allocated");
-        if dirty || rebuild {
-            for (level, (group, output)) in chain.steps.iter().enumerate() {
+        if dirty {
+            self.invalidate();
+        }
+        let chain = self.cache.as_mut().expect("frost chain allocated");
+        let needed = levels_needed(max_frost_px).min(chain.steps.len());
+        if chain.valid < needed {
+            for (level, (group, output)) in chain
+                .steps
+                .iter()
+                .enumerate()
+                .take(needed)
+                .skip(chain.valid)
+            {
                 let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                     label: Some("Frost downsample"),
                     color_attachments: &[Some(attachment(output, LoadOp::Clear(Color::BLACK)))],
@@ -143,14 +176,42 @@ impl Frost {
                 let level = level as u32;
                 pass.draw(0..3, level..level + 1);
             }
+            chain.valid = needed;
         }
         &chain.blurred
     }
 }
 
+// Upper bound on the LOD in native.wgsl::through, including the footprint
+// of a clear edge. Round up at each power-of-four threshold, with a small
+// safety margin for differences between the driver and CPU math.
+fn levels_needed(frost: f32) -> usize {
+    let sigma = (0.64 * frost).max(1.95);
+    let variance = (sigma * sigma + 1.58) * 1.001;
+    let mut levels = 2;
+    let mut threshold = 3.68 * 4.;
+    while levels < 8 && variance >= threshold {
+        levels += 1;
+        threshold *= 4.;
+    }
+    levels
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fractional_lod_never_reads_an_unbuilt_level() {
+        assert_eq!(levels_needed(0.), 2);
+        assert_eq!(levels_needed(24.), 5);
+        for i in 0..=8192 {
+            let frost = i as f32 / 16.;
+            let sigma = (0.64 * frost).max(1.95);
+            let lod = (0.5 * ((sigma * sigma + 1.58) / 3.68).log2()).clamp(0., 7.);
+            assert!(levels_needed(frost) > lod.ceil() as usize);
+        }
+    }
 
     #[test]
     #[ignore = "requires a graphics adapter"]
@@ -186,7 +247,7 @@ mod tests {
         chain.steps[1].1 = capture.target().clone();
         frost.cache = Some(chain);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        frost.prepare(&gpu.device, &mut encoder, &src.view, size, true);
+        frost.prepare(&gpu.device, &mut encoder, &src.view, size, true, 0.);
         gpu.queue.submit([encoder.finish()]);
         // A 50% linear signal encodes to sRGB 188. Skip the clamp-to-edge zone.
         let output = capture.read(&gpu)?;

@@ -249,10 +249,15 @@ impl Scene {
         if r.width <= 0. || r.height <= 0. || !r.center().is_finite() {
             return;
         }
-        let id = glass
-            .group
-            .unwrap_or_else(|| self.add_container(0., glass.z));
-        self.layers[id.0].parts.push(glass);
+        if let Some(id) = glass.group {
+            self.layers[id.0].parts.push(glass);
+        } else {
+            self.layers.push(Layer {
+                z: glass.z,
+                spacing: 0.,
+                parts: vec![glass],
+            });
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -263,6 +268,16 @@ impl Scene {
         let mut order: Vec<_> = self.layers.iter().filter(|l| !l.parts.is_empty()).collect();
         order.sort_by_key(|layer| layer.z);
         order
+    }
+
+    // Most frames are built in paint order. Avoid allocating an index or
+    // sorting it in that case, without changing the order of equal-Z peers.
+    #[cfg(feature = "drawing")]
+    pub(crate) fn paint_order(&self) -> impl Iterator<Item = &Layer> {
+        let sorted = self.layers.is_sorted_by_key(|layer| layer.z);
+        let ordered = if sorted { Vec::new() } else { self.layers() };
+        let direct = if sorted { self.layers.as_slice() } else { &[] };
+        direct.iter().filter(|l| !l.parts.is_empty()).chain(ordered)
     }
 }
 

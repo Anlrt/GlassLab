@@ -23,14 +23,24 @@ struct Vertex {
 @group(0) @binding(4) var diffuse: texture_2d<f32>;
 @group(0) @binding(5) var filtering: sampler;
 
+// The opaque copy touches every display pixel. Keep it independent of the
+// optical shader's register footprint and of premultiplied-alpha blending.
+@vertex
+fn fullscreen(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {
+    let uv = vec2f(f32(n & 1u), f32(n >> 1u));
+    return vec4f(uv * 4. - 1., 0, 1);
+}
+
+@fragment
+fn copy_pixel(@builtin(position) p: vec4f) -> @location(0) vec4f {
+    return vec4f(textureLoad(background, vec2i(p.xy), 0).rgb, 1.);
+}
+
 @vertex
 fn placement(@builtin(vertex_index) n: u32, @builtin(instance_index) index: u32) -> Vertex {
     let uv = vec2f(f32(n & 1u), f32(n >> 1u));
-    var p = uv;
-    if index != 0u {
-        let bounds = sheets[index - 1u].bounds;
-        p = mix(bounds.xy, bounds.zw, uv) / viewport.xy;
-    }
+    let bounds = sheets[index].bounds;
+    let p = mix(bounds.xy, bounds.zw, uv) / viewport.xy;
     return Vertex(vec4f(p * vec2f(2,-2) + vec2f(-1,1), 0, 1), index);
 }
 
@@ -130,11 +140,7 @@ fn bell(v: f32) -> f32 { return exp2(-1.4427 * v * v); }
 @fragment
 fn optics(v: Vertex) -> @location(0) vec4f {
     let p = v.position.xy;
-    if v.index == 0u {
-        return vec4f(textureLoad(background, vec2i(p), 0).rgb, 1.);
-    }
-
-    let layer = sheets[v.index - 1u];
+    let layer = sheets[v.index];
     let f = field(p, layer);
     let pt = viewport.z;
     let n = f.normal;

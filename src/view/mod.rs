@@ -28,6 +28,19 @@ pub struct Gpu {
 }
 impl Gpu {
     pub fn new(inst: &Instance, surface: Option<&Surface>) -> io::Result<Self> {
+        Self::request(inst, surface, Features::empty())
+    }
+
+    /// Request optional timestamp support for offscreen diagnostics only.
+    pub fn for_profiling(inst: &Instance) -> io::Result<Self> {
+        Self::request(
+            inst,
+            None,
+            Features::TIMESTAMP_QUERY | Features::TIMESTAMP_QUERY_INSIDE_ENCODERS,
+        )
+    }
+
+    fn request(inst: &Instance, surface: Option<&Surface>, optional: Features) -> io::Result<Self> {
         let dx = pollster::block_on(inst.enumerate_adapters(Backends::DX12))
             .into_iter()
             .find(|a| {
@@ -43,9 +56,19 @@ impl Gpu {
             .map_err(io::Error::other)?,
         };
         let name = format!("{:?}", adapter.get_info().backend).to_uppercase();
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))
-                .map_err(io::Error::other)?;
+        let request = |features| {
+            pollster::block_on(adapter.request_device(&DeviceDescriptor {
+                memory_hints: MemoryHints::MemoryUsage,
+                required_features: features,
+                ..Default::default()
+            }))
+        };
+        let (device, queue) = if !optional.is_empty() && adapter.features().contains(optional) {
+            request(optional).or_else(|_| request(Features::empty()))
+        } else {
+            request(Features::empty())
+        }
+        .map_err(io::Error::other)?;
         Ok(Self {
             device,
             queue,
@@ -103,7 +126,8 @@ pub struct Studio {
     renderer: Renderer,
     overlay: Option<(ImageTarget, Renderer)>,
     ink: ink::Brush,
-    backdrop: ImageTarget,
+    backdrop: Option<ImageTarget>,
+    retained: bool,
     paper: RenderPipeline,
     params: Buffer,
     group: BindGroup,
@@ -152,7 +176,8 @@ impl Studio {
             ink: ink::Brush::new(device, format),
             renderer: Renderer::new(device, format),
             overlay: None,
-            backdrop: Self::blank(device, (1, 1)),
+            backdrop: None,
+            retained: false,
             paper,
             params,
             group,
@@ -212,15 +237,47 @@ impl Studio {
         self.cache = None;
         Ok(())
     }
+    /// Free the optional intermediate texture and its dependent GPU resources.
+    /// A later frame with accents recreates them on demand.
+    pub fn release_overlay(&mut self) {
+        self.overlay = None;
+        self.retained = false;
+    }
+    /// Release all resolution-dependent targets. Keep the imported photo,
+    /// font atlas and pipelines so a visible frame can be rebuilt on demand.
+    pub fn release_targets(&mut self) {
+        self.release_overlay();
+        self.renderer.release_targets();
+        self.backdrop = None;
+        self.cache = None;
+    }
     pub fn draw(&mut self, gpu: &Gpu, target: &TextureView, frame: &Drawing) {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        self.encode(gpu, &mut encoder, target, frame);
+        gpu.queue.submit([encoder.finish()]);
+    }
+    /// Record the scene into a caller-owned encoder. Submit it before using
+    /// this Studio again, as the next frame may reuse its GPU buffers.
+    pub fn encode(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut CommandEncoder,
+        target: &TextureView,
+        frame: &Drawing,
+    ) {
         let Gpu { device, queue, .. } = gpu;
         let size = frame.size;
-        let mut encoder = device.create_command_encoder(&Default::default());
         let key = frame.backdrop;
-        if self.backdrop.texture.width() != size.0 || self.backdrop.texture.height() != size.1 {
-            self.backdrop = Self::blank(device, size);
-            self.cache = None;
+        if self
+            .backdrop
+            .as_ref()
+            .is_some_and(|img| (img.texture.width(), img.texture.height()) != size)
+        {
+            self.release_targets();
         }
+        let backdrop = self
+            .backdrop
+            .get_or_insert_with(|| Self::blank(device, size));
         let dirty = self.cache != Some(key);
         if dirty {
             if key == 3
@@ -258,7 +315,7 @@ impl Studio {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("Static background"),
                 color_attachments: &[Some(attachment(
-                    &self.backdrop.view,
+                    &backdrop.view,
                     LoadOp::Clear(Color::BLACK),
                 ))],
                 depth_stencil_attachment: None,
@@ -272,7 +329,8 @@ impl Studio {
             self.cache = Some(key);
         }
         let overlay = if frame.accents.is_empty() {
-            self.overlay = None;
+            // Tab and the lightweight mode may suppress accents for just a
+            // frame. Keep one scratch target and its bindings for reuse.
             None
         } else {
             let (base, top) = self.overlay.get_or_insert_with(|| {
@@ -286,27 +344,17 @@ impl Studio {
                     self.renderer.clear_layer(device),
                 )
             });
-            if (base.texture.width(), base.texture.height()) != size {
-                *base = texture(
-                    device,
-                    size,
-                    self.renderer.format,
-                    TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-                );
-            }
             Some((&base.view, top))
         };
         let base_target = overlay.as_ref().map_or(target, |(view, _)| *view);
         let surface = Frame {
-            content: &self.backdrop.view,
+            content: &backdrop.view,
             target: base_target,
             size,
             scale: frame.scale,
             content_changed: dirty,
         };
-        self.renderer
-            .render(device, queue, &mut encoder, &surface, &frame.scene);
-        let (below, above) = self.ink.prepare(
+        let (below, above, same_below) = self.ink.prepare(
             device,
             queue,
             size,
@@ -314,24 +362,42 @@ impl Studio {
             &frame.underlay,
             &frame.ink,
         );
-        self.ink.paint(&mut encoder, base_target, below);
+        let retain = self.retained && overlay.is_some() && same_below;
+        self.retained = overlay.is_some();
         if let Some((content, renderer)) = overlay {
-            renderer.render(
-                device,
-                queue,
-                &mut encoder,
-                &Frame {
-                    content,
-                    target,
-                    size,
-                    scale: frame.scale,
-                    content_changed: true,
-                },
-                &frame.accents,
-            );
+            let base_changed = if let Some(mut pass) =
+                self.renderer
+                    .encode(device, queue, encoder, &surface, &frame.scene, retain)
+            {
+                self.ink.paint(&mut pass, below);
+                true
+            } else {
+                false
+            };
+            let mut pass = renderer
+                .encode(
+                    device,
+                    queue,
+                    encoder,
+                    &Frame {
+                        content,
+                        target,
+                        size,
+                        scale: frame.scale,
+                        content_changed: base_changed,
+                    },
+                    &frame.accents,
+                    false,
+                )
+                .expect("the final target is always redrawn");
+            self.ink.paint(&mut pass, above);
+        } else {
+            let mut pass = self
+                .renderer
+                .encode(device, queue, encoder, &surface, &frame.scene, false)
+                .expect("the final target is always redrawn");
+            self.ink.paint(&mut pass, below.start..above.end);
         }
-        self.ink.paint(&mut encoder, target, above);
-        queue.submit([encoder.finish()]);
     }
 }
 /// One immutable snapshot of a simulated scene, plus a native-resolution foreground.

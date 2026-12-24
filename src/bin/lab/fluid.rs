@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn two_small_rebounds_after_a_stop_at_different_refresh_rates() {
-        for hz in [60, 120, 144, 240] {
+        for hz in [60, 120, 144, 165, 240] {
             let dt = 1. / hz as f32;
             let mut drop = Drop::default();
             for _ in 0..hz {

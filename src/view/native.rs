@@ -1,4 +1,4 @@
-//! Glass Lab rasterizer. One background instance and one cropped quad per optical
+//! Glass Lab rasterizer. One background triangle and one cropped quad per optical
 //! layer. The optical field of a fused cluster is evaluated only within its bounds.
 use super::{Ink, Size, attachment, frost::Frost};
 use crate::optics::{Scene, Vec2};
@@ -46,7 +46,7 @@ impl Batch {
         let limit = Vec2::new(size.0 as f32, size.1 as f32);
         let source = scene.light_degrees.to_radians();
         let (sin, cos) = source.sin_cos();
-        for layer in scene.layers() {
+        for layer in scene.paint_order() {
             let first = self.parts.len();
             let mut min = Vec2::splat(f32::INFINITY);
             let mut max = -min;
@@ -105,23 +105,63 @@ impl Batch {
     }
 }
 
+// A retained target always contains the previous complete base layer.
+// Include old and new bounds so a moving or deleted shape leaves no trail.
+// The bounds already include shadows, fusion and deformation.
+impl Batch {
+    fn damage(&self, old: &Self, size: Size) -> Option<[u32; 4]> {
+        let mut min = Vec2::new(size.0 as f32, size.1 as f32);
+        let mut max = Vec2::ZERO;
+        for i in 0..self.surfaces.len().max(old.surfaces.len()) {
+            let a = self.surfaces.get(i);
+            let b = old.surfaces.get(i);
+            if let (Some(a), Some(b)) = (a, b)
+                && bytemuck::bytes_of(a) == bytemuck::bytes_of(b)
+            {
+                let [start, count, ..] = a.parts;
+                let r = start as usize..(start + count) as usize;
+                if bytemuck::cast_slice::<_, u8>(&self.parts[r.clone()])
+                    == bytemuck::cast_slice::<_, u8>(&old.parts[r])
+                {
+                    continue;
+                }
+            }
+            for sheet in a.into_iter().chain(b) {
+                let [x, y, right, bottom] = sheet.bounds;
+                min = min.min(Vec2::new(x, y));
+                max = max.max(Vec2::new(right, bottom));
+            }
+        }
+        if min.x >= max.x || min.y >= max.y {
+            return None;
+        }
+        let [x, y] = (min - 1.).as_uvec2().to_array();
+        let [right, bottom] = (max.ceil() + 1.).as_uvec2().to_array();
+        Some([x, y, right.min(size.0) - x, bottom.min(size.1) - y])
+    }
+}
+
 struct Bindings {
     source: TextureView,
     blurred: TextureView,
+    backdrop: BindGroup,
     group: BindGroup,
 }
 
 pub struct Renderer {
     pub(super) format: TextureFormat,
     pipeline: RenderPipeline,
+    backdrop: RenderPipeline,
     sampler: Sampler,
-    frost: Option<Frost>,
+    frost: Frost,
     is_overlay: bool,
     viewport: Buffer,
+    last_viewport: Option<[f32; 4]>,
     surfaces: Buffer,
     parts: Buffer,
     bindings: Option<Bindings>,
     batch: Batch,
+    previous: Batch,
 }
 
 fn storage(device: &Device, name: &'static str, size: u64) -> Buffer {
@@ -139,34 +179,43 @@ impl Renderer {
             label: Some("Glass Lab optics"),
             source: ShaderSource::Wgsl(include_str!("native.wgsl").into()),
         });
-        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("Glass Lab surface composition"),
-            layout: None,
-            vertex: VertexState {
-                module: &module,
-                entry_point: Some("placement"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: PrimitiveState {
-                topology: PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            fragment: Some(FragmentState {
-                module: &module,
-                entry_point: Some("optics"),
-                compilation_options: Default::default(),
-                targets: &[Some(ColorTargetState {
-                    format,
-                    blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: ColorWrites::ALL,
-                })],
-            }),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let compile = |label, vertex, fragment, blend| {
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(label),
+                layout: None,
+                vertex: VertexState {
+                    module: &module,
+                    entry_point: Some(vertex),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: PrimitiveState {
+                    topology: PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                fragment: Some(FragmentState {
+                    module: &module,
+                    entry_point: Some(fragment),
+                    compilation_options: Default::default(),
+                    targets: &[Some(ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: ColorWrites::ALL,
+                    })],
+                }),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let backdrop = compile("Glass Lab backdrop", "fullscreen", "copy_pixel", None);
+        let pipeline = compile(
+            "Glass Lab surface composition",
+            "placement",
+            "optics",
+            Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        );
         let sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("Frost interpolation"),
             min_filter: FilterMode::Linear,
@@ -174,7 +223,15 @@ impl Renderer {
             mipmap_filter: MipmapFilterMode::Linear,
             ..Default::default()
         });
-        Self::with_resources(device, format, pipeline, sampler, Some(Frost::new(device)))
+        Self::with_resources(
+            device,
+            format,
+            pipeline,
+            backdrop,
+            sampler,
+            Frost::new(device),
+            false,
+        )
     }
 
     // The top layer starts with clear controls. Reuse compiled shader state,
@@ -184,8 +241,10 @@ impl Renderer {
             device,
             self.format,
             self.pipeline.clone(),
+            self.backdrop.clone(),
             self.sampler.clone(),
-            None,
+            self.frost.separate_cache(),
+            true,
         )
     }
 
@@ -193,8 +252,10 @@ impl Renderer {
         device: &Device,
         format: TextureFormat,
         pipeline: RenderPipeline,
+        backdrop: RenderPipeline,
         sampler: Sampler,
-        frost: Option<Frost>,
+        frost: Frost,
+        is_overlay: bool,
     ) -> Self {
         let viewport = device.create_buffer(&BufferDescriptor {
             label: Some("Glass Lab viewport"),
@@ -205,15 +266,24 @@ impl Renderer {
         Self {
             format,
             pipeline,
+            backdrop,
             sampler,
             viewport,
-            is_overlay: frost.is_none(),
+            last_viewport: None,
+            is_overlay,
             frost,
             surfaces: storage(device, "Glass layers", 4096),
             parts: storage(device, "Glass contours", 4096),
             batch: Batch::default(),
+            previous: Batch::default(),
             bindings: None,
         }
+    }
+
+    /// Drop references to the input view and its derived textures.
+    pub fn release_targets(&mut self) {
+        self.bindings = None;
+        self.frost.release();
     }
 
     /// Encode a frame. Submit commands before using this renderer for another frame.
@@ -225,21 +295,54 @@ impl Renderer {
         frame: &Frame<'_>,
         scene: &Scene,
     ) {
+        self.encode(device, queue, encoder, frame, scene, false);
+    }
+
+    // Only Studio's private intermediate texture may preserve old pixels.
+    // Leave the pass open so the caller can draw vector ink in the same pass.
+    pub(super) fn encode<'a>(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        encoder: &'a mut CommandEncoder,
+        frame: &Frame<'_>,
+        scene: &Scene,
+        retained: bool,
+    ) -> Option<RenderPass<'a>> {
         let scale = frame.scale.max(0.001);
+        std::mem::swap(&mut self.batch, &mut self.previous);
         self.batch.prepare(scene, scale, frame.size);
-        let sharp = self.is_overlay && self.batch.surfaces.iter().all(|s| s.optics[2] <= 0.);
+        let clip = if retained
+            && !frame.content_changed
+            && self.last_viewport.is_some_and(|v| v[2] == scale)
+        {
+            let area = self.batch.damage(&self.previous, frame.size)?;
+            // A full pass avoids the load when most of the layer changed.
+            (u64::from(area[2]) * u64::from(area[3]) * 4
+                < u64::from(frame.size.0) * u64::from(frame.size.1) * 3)
+                .then_some(area)
+        } else {
+            None
+        };
+        let max_frost = self
+            .batch
+            .surfaces
+            .iter()
+            .map(|s| s.optics[2])
+            .fold(0., f32::max);
+        let sharp = self.batch.surfaces.is_empty() || (self.is_overlay && max_frost == 0.);
         let blurred = if sharp {
+            self.frost.release();
             frame.content
         } else {
-            self.frost
-                .get_or_insert_with(|| Frost::new(device))
-                .prepare(
-                    device,
-                    encoder,
-                    frame.content,
-                    frame.size,
-                    frame.content_changed,
-                )
+            self.frost.prepare(
+                device,
+                encoder,
+                frame.content,
+                frame.size,
+                frame.content_changed,
+                max_frost,
+            )
         };
         let viewport = [
             frame.size.0 as f32,
@@ -247,16 +350,21 @@ impl Renderer {
             scale,
             sharp as u8 as f32,
         ];
-        queue.write_buffer(&self.viewport, 0, bytemuck::cast_slice(&viewport));
-        for (buffer, bytes, label) in [
+        if self.last_viewport != Some(viewport) {
+            queue.write_buffer(&self.viewport, 0, bytemuck::cast_slice(&viewport));
+            self.last_viewport = Some(viewport);
+        }
+        for (buffer, bytes, previous, label) in [
             (
                 &mut self.surfaces,
                 bytemuck::cast_slice::<_, u8>(&self.batch.surfaces),
+                bytemuck::cast_slice::<_, u8>(&self.previous.surfaces),
                 "Glass layers",
             ),
             (
                 &mut self.parts,
                 bytemuck::cast_slice(&self.batch.parts),
+                bytemuck::cast_slice(&self.previous.parts),
                 "Glass contours",
             ),
         ] {
@@ -264,7 +372,7 @@ impl Renderer {
                 *buffer = storage(device, label, bytes.len().next_power_of_two() as u64);
                 self.bindings = None;
             }
-            if !bytes.is_empty() {
+            if !bytes.is_empty() && bytes != previous {
                 queue.write_buffer(buffer, 0, bytes);
             }
         }
@@ -303,20 +411,44 @@ impl Renderer {
                     },
                 ],
             });
+            let backdrop = device.create_bind_group(&BindGroupDescriptor {
+                label: Some("Glass Lab opaque source"),
+                layout: &self.backdrop.get_bind_group_layout(0),
+                entries: &[BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(frame.content),
+                }],
+            });
             self.bindings = Some(Bindings {
                 source: frame.content.clone(),
                 blurred: blurred.clone(),
+                backdrop,
                 group,
             });
         }
+        let load = if clip.is_some() {
+            LoadOp::Load
+        } else {
+            LoadOp::Clear(Color::BLACK)
+        };
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("Glass Lab composite"),
-            color_attachments: &[Some(attachment(frame.target, LoadOp::Clear(Color::BLACK)))],
+            color_attachments: &[Some(attachment(frame.target, load))],
             ..Default::default()
         });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bindings.as_ref().unwrap().group, &[]);
-        pass.draw(0..4, 0..1 + self.batch.surfaces.len() as u32);
+        if let Some([x, y, w, h]) = clip {
+            pass.set_scissor_rect(x, y, w, h);
+        }
+        let bindings = self.bindings.as_ref().unwrap();
+        pass.set_pipeline(&self.backdrop);
+        pass.set_bind_group(0, &bindings.backdrop, &[]);
+        pass.draw(0..3, 0..1);
+        if !self.batch.surfaces.is_empty() {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &bindings.group, &[]);
+            pass.draw(0..4, 0..self.batch.surfaces.len() as u32);
+        }
+        Some(pass)
     }
 }
 
@@ -340,5 +472,23 @@ mod tests {
         assert_eq!(batch.parts[1].rect, [160., 20., 20., 20.]);
         batch.prepare(&Scene::new(), 1., (320, 180));
         assert!(batch.surfaces.is_empty() && batch.parts.is_empty());
+    }
+
+    #[test]
+    fn damage_covers_disappearing_parts_and_skips_identical_frames() {
+        let size = (1024, 768);
+        let make = |x| {
+            let mut s = Scene::new();
+            s.add(Glass::new(Rect::new(x, 10., 50., 50.)));
+            let mut b = Batch::default();
+            b.prepare(&s, 1., size);
+            b
+        };
+        let old = make(15.);
+        let new = make(180.);
+        assert_eq!(new.damage(&new, size), None);
+        assert_eq!(new.damage(&old, size), Some([0, 0, 300, 130]));
+        assert_eq!(Batch::default().damage(&old, size), Some([0, 0, 135, 130]));
+        assert_eq!(old.damage(&new, size), new.damage(&old, size));
     }
 }

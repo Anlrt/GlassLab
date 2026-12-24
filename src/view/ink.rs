@@ -1,7 +1,8 @@
-use super::{ImageTarget, attachment, texture};
+use super::{ImageTarget, texture};
 use crate::optics::{Rect, Vec2};
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont, point};
 use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
 use wgpu::*;
 
 const ATLAS: u32 = 2048;
@@ -17,39 +18,45 @@ struct Quad {
 struct Glyph {
     uv: [f32; 4],
     pos: [f32; 4],
+    advance: f32,
 }
 #[derive(Clone, Copy)]
 pub struct Ink(pub u32, pub f32);
 impl Ink {
     pub(super) fn linear(self) -> [f32; 4] {
-        let at = |s: u32| {
-            let v = ((self.0 >> s) & 255) as f32 / 255.;
-            if v <= 0.04045 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        };
+        static LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
+            std::array::from_fn(|i| {
+                let v = i as f32 / 255.;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            })
+        });
+        let table = &*LINEAR;
+        let at = |s: u32| table[((self.0 >> s) & 255) as usize];
         [at(16), at(8), at(0), self.1]
     }
 }
+#[derive(Clone, PartialEq)]
 enum Item {
-    Thumb(Rect, Ink),
-    Stroke(Rect, f32, f32, f32, Ink),
-    Label(String, Vec2, f32, Ink, bool, f32, f32, f32),
+    Thumb(Rect, [f32; 4]),
+    Stroke(Rect, f32, f32, f32, [f32; 4]),
+    Label(Arc<str>, Vec2, f32, [f32; 4], bool, f32, f32, f32),
 }
 /// Front layer. Coordinates are logical points. Alignment runs from 0 (left) to 1 (right).
 #[derive(Default)]
 pub struct Canvas(Vec<Item>);
 impl Canvas {
     pub fn fill(&mut self, rect: Rect, r: f32, c: Ink) {
-        self.0.push(Item::Stroke(rect, r, 0., 0., c));
+        self.0.push(Item::Stroke(rect, r, 0., 0., c.linear()));
     }
     pub fn thumb(&mut self, rect: Rect, c: Ink) {
-        self.0.push(Item::Thumb(rect, c));
+        self.0.push(Item::Thumb(rect, c.linear()));
     }
     pub fn outline(&mut self, rect: Rect, r: f32, width: f32, c: Ink) {
-        self.0.push(Item::Stroke(rect, r, width, 0., c));
+        self.0.push(Item::Stroke(rect, r, width, 0., c.linear()));
     }
     pub fn dot(&mut self, x: f32, y: f32, r: f32, c: Ink) {
         self.fill(Rect::new(x - r, y - r, 2. * r, 2. * r), r, c);
@@ -62,7 +69,7 @@ impl Canvas {
             w * 0.5,
             0.,
             v.y.atan2(v.x),
-            c,
+            c.linear(),
         ));
     }
     pub fn text(&mut self, s: &str, at: [f32; 2], size: f32, c: Ink, bold: bool, align: f32) {
@@ -70,7 +77,7 @@ impl Canvas {
             s.into(),
             at.into(),
             size,
-            c,
+            c.linear(),
             bold,
             align,
             1.,
@@ -83,7 +90,7 @@ impl Canvas {
             s.into(),
             at.into(),
             size,
-            c,
+            c.linear(),
             true,
             0.,
             scale,
@@ -92,12 +99,24 @@ impl Canvas {
     }
 }
 
+// The two lists share a GPU buffer. Keep the commands from just its last
+// upload, including the boundary between the two paint passes.
+#[derive(Default)]
+struct Prepared {
+    layout: Option<(u32, u32)>,
+    scale: f32,
+    below: Vec<Item>,
+    above: Vec<Item>,
+    split: u32,
+}
+
 pub(super) struct Brush {
     fonts: [FontArc; 2],
     atlas: ImageTarget,
     cache: HashMap<(char, u32, bool), Glyph>,
     pen: [u32; 3],
     instances: Vec<Quad>,
+    prepared: Prepared,
     buffer: Buffer,
     viewport: Buffer,
     pipeline: RenderPipeline,
@@ -177,6 +196,7 @@ impl Brush {
             cache: Default::default(),
             pen: [0; 3],
             instances: Vec::new(),
+            prepared: Prepared::default(),
         }
     }
     fn label(&mut self, queue: &Queue, item: &Item, scale: f32) {
@@ -189,26 +209,33 @@ impl Brush {
             font.pt_to_px_scale(px as f32 * 0.75)
                 .unwrap_or(PxScale::from(px as f32)),
         );
-        let width = text
-            .chars()
-            .map(|ch| f.h_advance(f.glyph_id(ch)))
-            .sum::<f32>();
+        let width = if *align == 0. && *bend == 0. {
+            0.
+        } else {
+            text.chars()
+                .map(|ch| {
+                    self.cache
+                        .get(&(ch, px, *bold))
+                        .map_or_else(|| f.h_advance(f.glyph_id(ch)), |g| g.advance)
+                })
+                .sum::<f32>()
+        };
         let mut x = -align * width;
         let y = (f.ascent() + f.descent()) * 0.5 - px as f32 * 0.04;
         let origin = *at * scale;
-        let ink = color.linear();
         for ch in text.chars() {
-            let id = f.glyph_id(ch);
-            let advance = f.h_advance(id);
             let old = x;
-            x += advance;
-            if ch == ' ' {
-                continue;
-            }
             let key = (ch, px, *bold);
             let g = if let Some(g) = self.cache.get(&key) {
+                x += g.advance;
                 *g
             } else {
+                let id = f.glyph_id(ch);
+                let advance = f.h_advance(id);
+                x += advance;
+                if ch == ' ' {
+                    continue;
+                }
                 let Some(outline) =
                     font.outline_glyph(id.with_scale_and_position(f.scale(), point(0., 0.)))
                 else {
@@ -258,13 +285,18 @@ impl Brush {
                 let g = Glyph {
                     uv: [left + 1, top + 1, w, h].map(|n| n as f32 / ATLAS as f32),
                     pos: [bounds.min.x, bounds.min.y, w as f32, h as f32],
+                    advance,
                 };
                 self.cache.insert(key, g);
                 g
             };
             let [dx, dy, w, h] = g.pos;
-            let phase = (old / width.max(0.001) + align) * std::f32::consts::PI;
-            let deform = bend * phase.sin();
+            let (deform, angle) = if *bend == 0. {
+                (0., 0.)
+            } else {
+                let phase = (old / width.max(0.001) + align) * std::f32::consts::PI;
+                (bend * phase.sin(), bend * phase.cos() * 0.22)
+            };
             let top = (y + dy) * zoom + deform * px as f32;
             let left = (old + dx) * zoom;
             let pos = origin + Vec2::new(left, top);
@@ -275,9 +307,9 @@ impl Brush {
             };
             self.instances.push(Quad {
                 rect: [p.x + w * zoom / 2., p.y + h * zoom / 2., w * zoom, h * zoom],
-                tint: ink,
+                tint: *color,
                 atlas: g.uv,
-                param: [0., 0., bend * phase.cos() * 0.22, 1.],
+                param: [0., 0., angle, 1.],
             });
         }
     }
@@ -288,7 +320,7 @@ impl Brush {
                     let p = r.center() * k;
                     self.instances.push(Quad {
                         rect: [p.x, p.y, r.width * k, r.height * k],
-                        tint: color.linear(),
+                        tint: *color,
                         atlas: [0.; 4],
                         param: [0., 0., 0., 2.],
                     });
@@ -298,7 +330,7 @@ impl Brush {
                     let radius = radius.min(r.width.min(r.height) * 0.5);
                     self.instances.push(Quad {
                         rect: [p.x, p.y, r.width * k, r.height * k],
-                        tint: color.linear(),
+                        tint: *color,
                         atlas: [0.; 4],
                         param: [k * radius, k * w, *angle, 0.],
                     });
@@ -315,17 +347,34 @@ impl Brush {
         k: f32,
         below: &Canvas,
         above: &Canvas,
-    ) -> (std::ops::Range<u32>, std::ops::Range<u32>) {
-        self.instances.clear();
+    ) -> (std::ops::Range<u32>, std::ops::Range<u32>, bool) {
+        if below.0.is_empty() && above.0.is_empty() {
+            // An empty layer also replaces any previously retained underlay.
+            let empty = self.prepared.below.is_empty();
+            if !empty {
+                self.prepared.below.clear();
+                self.prepared.layout = None;
+            }
+            return (0..0, 0..0, empty);
+        }
         if self.pen[1] > ATLAS - 500 {
             self.cache.clear();
             self.pen = [0; 3];
+            // Repacking can assign new UVs to the very same glyphs.
+            self.prepared.layout = None;
         }
+        let last = &self.prepared;
+        let same_below = last.layout == Some(layout) && last.scale == k && last.below == below.0;
+        if same_below && last.above == above.0 {
+            return (0..last.split, last.split..self.instances.len() as u32, true);
+        }
+        self.instances.clear();
         self.append(queue, k, below);
         let split = self.instances.len() as u32;
         self.append(queue, k, above);
         if self.instances.is_empty() {
-            return (0..0, 0..0);
+            self.prepared.layout = None;
+            return (0..0, 0..0, false);
         }
         let bytes = bytemuck::cast_slice::<Quad, u8>(&self.instances);
         if bytes.len() as u64 > self.buffer.size() {
@@ -336,31 +385,25 @@ impl Brush {
                 mapped_at_creation: false,
             });
         }
-        queue.write_buffer(
-            &self.viewport,
-            0,
-            bytemuck::cast_slice(&[layout.0 as f32, layout.1 as f32, 0., 0.]),
-        );
+        if self.prepared.layout != Some(layout) {
+            queue.write_buffer(
+                &self.viewport,
+                0,
+                bytemuck::cast_slice(&[layout.0 as f32, layout.1 as f32, 0., 0.]),
+            );
+        }
         queue.write_buffer(&self.buffer, 0, bytes);
-        (0..split, split..self.instances.len() as u32)
+        self.prepared.layout = Some(layout);
+        self.prepared.scale = k;
+        self.prepared.split = split;
+        self.prepared.below.clone_from(&below.0);
+        self.prepared.above.clone_from(&above.0);
+        (0..split, split..self.instances.len() as u32, same_below)
     }
-    pub fn paint(
-        &self,
-        encoder: &mut CommandEncoder,
-        output: &TextureView,
-        range: std::ops::Range<u32>,
-    ) {
+    pub fn paint(&self, pass: &mut RenderPass<'_>, range: std::ops::Range<u32>) {
         if range.is_empty() {
             return;
         }
-        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            label: Some("Foreground"),
-            color_attachments: &[Some(attachment(output, LoadOp::Load))],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.group, &[]);
         pass.set_vertex_buffer(0, self.buffer.slice(..));

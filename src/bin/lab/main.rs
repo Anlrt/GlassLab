@@ -4,15 +4,18 @@ mod draw;
 mod fluid;
 mod model;
 mod pad;
+mod recovery;
 mod report;
+mod timing;
 use glass_lab::{
     Profile,
     optics::Vec2,
-    view::{self, Gpu, Studio},
-    wgpu::{CurrentSurfaceTexture, PresentMode, Surface, SurfaceConfiguration},
+    view::{Gpu, Studio},
+    wgpu::CurrentSurfaceTexture,
 };
 use model::{Hit, Lab};
 use pad::{Action, Pad};
+use recovery::{Graphics, Retry};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -33,25 +36,25 @@ fn read_profile(path: &Path) -> io::Result<Profile> {
 }
 struct View {
     window: Arc<Window>,
-    instance: glass_lab::wgpu::Instance,
-    surface: Surface<'static>,
-    config: SurfaceConfiguration,
-    gpu: Gpu,
-    studio: Studio,
+    graphics: Option<Graphics>,
+    photo_path: Option<PathBuf>,
+    suspended: bool,
+    minimized: bool,
     lab: Lab,
     focus: bool,
     occluded: bool,
     pad: Option<Pad>,
     last_poll: Instant,
     last: Option<Instant>,
+    release_overlay_at: Option<Instant>,
+    retry: Retry,
     toast_clock: Instant,
-    start: Instant,
-    frames: u32,
     previous: bool,
-    timing: Option<(bool, usize)>,
+    fps: timing::Fps,
+    trace: Option<timing::FrameLog>,
 }
 impl View {
-    fn new(el: &ActiveEventLoop, smoke: bool) -> io::Result<Self> {
+    fn new(el: &ActiveEventLoop, hidden: bool, interactive: bool) -> io::Result<Self> {
         let mut initial = LogicalSize::new(1360., 800.);
         if let Some(monitor) = el.primary_monitor() {
             let size = monitor.size().to_logical::<f64>(monitor.scale_factor());
@@ -64,7 +67,7 @@ impl View {
             .with_title("Glass Lab")
             .with_inner_size(initial)
             .with_min_inner_size(LogicalSize::new(720., 450.))
-            .with_visible(!smoke);
+            .with_visible(!hidden);
         #[cfg(windows)]
         let attrs = {
             use winit::{
@@ -77,21 +80,11 @@ impl View {
                 .with_taskbar_icon(Icon::from_resource(1, Some(PhysicalSize::new(64, 64))).ok())
         };
         let window = Arc::new(el.create_window(attrs).map_err(io::Error::other)?);
-        let instance = view::instance();
-        let surface = instance
-            .create_surface(window.clone())
-            .map_err(io::Error::other)?;
-        let gpu = Gpu::new(&instance, Some(&surface))?;
-        let size = window.inner_size();
-        let mut config = surface
-            .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
-            .ok_or_else(|| io::Error::other("No compatible display format"))?;
-        config.format = config.format.add_srgb_suffix();
-        config.present_mode = PresentMode::AutoVsync;
-        surface.configure(&gpu.device, &config);
-        let studio = Studio::new(&gpu.device, config.format);
-        let mut lab = Lab::new((config.width, config.height));
-        if !smoke
+        let sz = window.inner_size();
+        let size = (sz.width.max(1), sz.height.max(1));
+        let graphics = Graphics::new(&window, size)?;
+        let mut lab = Lab::new(size);
+        if interactive
             && let Some(local) = std::env::var_os("LOCALAPPDATA")
             && let Ok(profile) = read_profile(&PathBuf::from(local).join("GlassLab/material.json"))
         {
@@ -100,78 +93,144 @@ impl View {
         let now = Instant::now();
         Ok(Self {
             window,
-            instance,
-            surface,
-            config,
-            gpu,
-            studio,
+            graphics: Some(graphics),
+            photo_path: None,
+            suspended: false,
+            minimized: false,
             lab,
             focus: false,
             occluded: false,
-            pad: (!smoke).then(Pad::new),
+            pad: interactive.then(Pad::new),
             last_poll: now,
             toast_clock: now,
             last: None,
-            start: now,
-            frames: 0,
+            release_overlay_at: None,
+            retry: Retry::default(),
             previous: false,
-            timing: None,
+            fps: Default::default(),
+            trace: None,
         })
     }
+    fn inactive(&self) -> bool {
+        self.suspended || self.minimized || self.occluded
+    }
+    fn stop_clock(&mut self) {
+        self.last = None;
+        if let Some(log) = self.trace.as_mut() {
+            log.interrupt();
+        }
+        self.fps = Default::default();
+        self.lab.fps = 0;
+    }
+    fn trim(&mut self) {
+        self.stop_clock();
+        self.release_overlay_at = None;
+        if let Some(g) = &mut self.graphics {
+            g.studio.release_targets();
+            g.reconfigure = true;
+        }
+    }
+    fn suspend(&mut self) {
+        self.suspended = true;
+        self.lab.cancel_drag();
+        self.stop_clock();
+        self.graphics = None;
+    }
+    fn resume(&mut self) {
+        self.suspended = false;
+        self.stop_clock();
+        self.refresh();
+    }
     fn repaint(&mut self) -> io::Result<bool> {
-        if self.occluded {
+        if self.inactive() || self.retry.waiting(Instant::now()) {
             return Ok(false);
         }
-        let now = Instant::now();
-        // The idle interval belongs to the preceding still frame. Charging
-        // it to a new gesture would skip the start of the spring response.
-        let dt = self.last.map_or(0., |time| (now - time).as_secs_f32());
-        let timing = self
-            .lab
-            .playing()
-            .then_some((self.lab.layered, self.lab.active));
-        if timing.is_none() || self.timing != timing {
-            self.start = now;
-            self.frames = 0;
-            self.lab.fps = 0;
+        match self.try_frame() {
+            Ok(presented) => {
+                if presented {
+                    self.retry = Retry::default();
+                }
+                Ok(presented)
+            }
+            Err(err) => {
+                // Release the old swap chain before opening another on the same HWND.
+                self.graphics = None;
+                self.stop_clock();
+                self.retry.failed(Instant::now(), err)?;
+                Ok(false)
+            }
         }
-        self.timing = timing;
-        let moving = self.lab.update(dt.min(0.04));
-        self.last = moving.then_some(now);
-        let frame = match self.surface.get_current_texture() {
-            CurrentSurfaceTexture::Success(t) | CurrentSurfaceTexture::Suboptimal(t) => t,
-            CurrentSurfaceTexture::Lost | CurrentSurfaceTexture::Outdated => {
-                self.surface = self
-                    .instance
-                    .create_surface(self.window.clone())
-                    .map_err(io::Error::other)?;
-                self.surface.configure(&self.gpu.device, &self.config);
-                self.window.request_redraw();
+    }
+    fn try_frame(&mut self) -> io::Result<bool> {
+        if self.graphics.is_none() {
+            let mut graphics = Graphics::new(&self.window, self.lab.layout.size)?;
+            if let Some(path) = self.photo_path.as_ref()
+                && graphics.studio.photo(path).is_err()
+            {
+                self.photo_path = None;
+                self.lab.photo = false;
+                if self.lab.backdrop == 3 {
+                    self.lab.backdrop = 0;
+                }
+                self.lab.message("Не удалось восстановить изображение");
+            }
+            self.graphics = Some(graphics);
+        }
+        let g = self.graphics.as_mut().unwrap();
+        g.prepare(self.lab.layout.size)?;
+        let now = Instant::now();
+        let acquire = self.trace.as_ref().map(|_| Instant::now());
+        let frame = match g.surface.get_current_texture() {
+            CurrentSurfaceTexture::Success(t) => t,
+            CurrentSurfaceTexture::Suboptimal(t) => {
+                g.reconfigure = true;
+                t
+            }
+            CurrentSurfaceTexture::Outdated => {
+                g.reconfigure = true;
+                self.retry.defer(Instant::now(), false);
                 return Ok(false);
             }
+            CurrentSurfaceTexture::Lost => return Err(io::Error::other("Surface lost")),
             CurrentSurfaceTexture::Timeout => {
-                self.window.request_redraw();
+                self.retry.defer(Instant::now(), false);
                 return Ok(false);
             }
-            CurrentSurfaceTexture::Occluded => return Ok(false),
+            CurrentSurfaceTexture::Occluded => {
+                self.stop_clock();
+                self.retry.defer(Instant::now(), true);
+                return Ok(false);
+            }
             CurrentSurfaceTexture::Validation => {
                 return Err(io::Error::other("Surface validation error"));
             }
         };
+        let acquired = acquire.map(|_| Instant::now());
+        // Do not advance an unseen frame on acquisition failure. Keep the
+        // original start-to-start clock for successfully presented frames.
+        let dt = self.last.map_or(0., |time| (now - time).as_secs_f32());
+        let moving = self.lab.update(dt.min(0.04));
+        self.last = moving.then_some(now);
         let target = frame.texture.create_view(&Default::default());
-        let snapshot = self.lab.draw(&self.gpu.name);
-        self.studio.draw(&self.gpu, &target, &snapshot);
+        let snapshot = self.lab.draw(&g.gpu.name);
+        if snapshot.accents.is_empty() {
+            self.release_overlay_at
+                .get_or_insert(now + Duration::from_secs(3));
+        } else {
+            self.release_overlay_at = None;
+        }
+        g.studio.draw(&g.gpu, &target, &snapshot);
+        g.check()?;
         self.window.pre_present_notify();
-        self.gpu.queue.present(frame);
-        self.frames += 1;
-        if self.start.elapsed().as_secs_f32() >= 0.65 {
-            self.lab.fps = if self.lab.playing() {
-                (self.frames as f32 / self.start.elapsed().as_secs_f32()).round() as u32
-            } else {
-                0
-            };
-            self.start = now;
-            self.frames = 0;
+        let submitted = acquired.map(|_| Instant::now());
+        g.gpu.queue.present(frame);
+        g.check()?;
+        let presented = Instant::now();
+        self.lab.fps = self.fps.presented(&self.lab, presented);
+        if let (Some(log), Some(a), Some(b), Some(c)) =
+            (&mut self.trace, acquire, acquired, submitted)
+        {
+            log.presented(a, b, c, presented);
         }
         if moving {
             self.window.request_redraw();
@@ -190,7 +249,12 @@ impl View {
                 }
                 Err(_) => self.lab.message("Не удалось прочитать профиль"),
             }
-        } else if self.studio.photo(file).is_ok() {
+        } else if self
+            .graphics
+            .as_mut()
+            .is_some_and(|g| g.studio.photo(file).is_ok())
+        {
+            self.photo_path = Some(file.to_owned());
             self.lab.photo = true;
             self.lab.backdrop = 3;
         } else {
@@ -198,12 +262,16 @@ impl View {
                 .message("Выберите изображение PNG, JPEG или профиль JSON");
         }
     }
-    fn keyboard(&mut self, code: KeyCode) {
+    // Returning false skips the entire refresh path, including any wakeup of
+    // the simulation. Only directional navigation supports typematic input.
+    fn keyboard(l: &mut Lab, code: KeyCode, repeat: bool) -> bool {
         use KeyCode::*;
-        let l = &mut self.lab;
+        if repeat && !matches!(code, ArrowLeft | ArrowRight | ArrowUp | ArrowDown) {
+            return false;
+        }
         if l.help {
             l.help = false;
-            return;
+            return true;
         }
         match code {
             Digit1 | Digit2 | Digit3 => l.activate(Hit::Tab(if code == Digit1 {
@@ -232,8 +300,9 @@ impl View {
             ArrowRight => l.command(Action::Right),
             ArrowUp => l.command(Action::Up),
             ArrowDown => l.command(Action::Down),
-            _ => {}
+            _ => return false,
         }
+        true
     }
     fn pointer(&mut self, x: f64, y: f64) {
         let pos = Vec2::new(x as f32, y as f32) / self.lab.layout.scale;
@@ -250,6 +319,9 @@ impl View {
         self.window.set_cursor(icon);
     }
     fn refresh(&mut self) {
+        if self.inactive() {
+            return;
+        }
         self.last.get_or_insert_with(Instant::now);
         if self.lab.fullscreen != self.previous {
             self.previous = self.lab.fullscreen;
@@ -267,39 +339,69 @@ impl View {
 struct App {
     view: Option<View>,
     smoke: bool,
+    smoke_recovery: bool,
+    display_test: Option<timing::DisplayTest>,
+    log: Option<PathBuf>,
     failure: Option<io::Error>,
 }
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.view.is_some() {
+        if let Some(v) = &mut self.view {
+            v.resume();
             return;
         }
-        let result = View::new(el, self.smoke).and_then(|mut v| {
-            if self.smoke {
-                v.lab.activate(Hit::Tab(1));
-                v.lab.update(1. / 60.);
-                if !v.repaint()? {
-                    return Err(io::Error::other("Hidden frame was skipped"));
-                }
-                v.gpu.wait();
-                // Optionally exercise the real drop and redraw path with a known test image.
-                if let Some(path) = std::env::args_os().nth(2) {
-                    v.drop_file(Path::new(&path));
-                    if !v.lab.photo || !v.repaint()? {
-                        return Err(io::Error::other("Photo test failed"));
+        let result = View::new(el, self.smoke, !self.smoke && self.display_test.is_none())
+            .and_then(|mut v| {
+                if self.smoke {
+                    v.lab.activate(Hit::Tab(1));
+                    v.lab.update(1. / 60.);
+                    if !v.repaint()? {
+                        return Err(io::Error::other("Hidden frame was skipped"));
                     }
-                    v.gpu.wait();
+                    v.graphics.as_ref().unwrap().gpu.wait();
+                    // Optionally exercise the real drop and redraw path with a known test image.
+                    if let Some(path) = std::env::args_os().nth(2) {
+                        v.drop_file(Path::new(&path));
+                        if !v.lab.photo || !v.repaint()? {
+                            return Err(io::Error::other("Photo test failed"));
+                        }
+                        v.graphics.as_ref().unwrap().gpu.wait();
+                    }
+                    if self.smoke_recovery {
+                        v.check_recovery()?;
+                    }
+                    el.exit();
+                } else {
+                    if self.display_test.is_some() {
+                        v.lab.activate(Hit::Fullscreen);
+                        v.lab.activate(Hit::Auto);
+                    }
+                    if let Some(path) = self.log.take() {
+                        v.trace = Some(timing::FrameLog::create(
+                            &path,
+                            &v.graphics.as_ref().unwrap().gpu,
+                            &v.window,
+                        )?);
+                    }
+                    v.refresh();
                 }
-                el.exit();
-            } else {
-                v.refresh();
-            }
-            self.view = Some(v);
-            Ok(())
-        });
+                self.view = Some(v);
+                Ok(())
+            });
         if let Err(e) = result {
             self.failure = Some(e);
             el.exit();
+        }
+    }
+    fn suspended(&mut self, el: &ActiveEventLoop) {
+        if let Some(v) = &mut self.view {
+            v.suspend();
+            el.set_control_flow(ControlFlow::Wait);
+        }
+    }
+    fn memory_warning(&mut self, _: &ActiveEventLoop) {
+        if let Some(v) = &mut self.view {
+            v.trim();
         }
     }
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -310,20 +412,28 @@ impl ApplicationHandler for App {
                 return;
             }
             WindowEvent::Resized(sz) => {
-                if sz.width == 0 || sz.height == 0 {
-                    v.occluded = true;
-                    v.last = None;
+                let minimized = sz.width == 0 || sz.height == 0;
+                let restoring = std::mem::replace(&mut v.minimized, minimized);
+                if minimized {
+                    v.trim();
                     return;
                 }
-                v.occluded = false;
-                v.config.width = sz.width;
-                v.config.height = sz.height;
-                v.surface.configure(&v.gpu.device, &v.config);
-                v.lab.resize((sz.width, sz.height));
+                if (sz.width, sz.height) != v.lab.layout.size {
+                    v.lab.resize((sz.width, sz.height));
+                    v.stop_clock();
+                } else if restoring {
+                    v.stop_clock();
+                } else {
+                    return;
+                }
             }
             WindowEvent::Occluded(hide) => {
                 v.occluded = hide;
-                v.last = None;
+                if hide {
+                    v.trim();
+                } else {
+                    v.stop_clock();
+                }
             }
             WindowEvent::Focused(f) => {
                 v.focus = f;
@@ -341,6 +451,13 @@ impl ApplicationHandler for App {
                 }
                 return;
             }
+            WindowEvent::KeyboardInput { event, .. }
+                if self.display_test.is_some() && event.physical_key == KeyCode::Escape =>
+            {
+                el.exit();
+                return;
+            }
+            _ if self.display_test.is_some() => return,
             WindowEvent::CursorMoved { position, .. } => v.pointer(position.x, position.y),
             WindowEvent::MouseInput {
                 button: MouseButton::Left,
@@ -364,18 +481,22 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::DroppedFile(path) => v.drop_file(&path),
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                if let PhysicalKey::Code(code) = event.physical_key
-                    && (!event.repeat
-                        || matches!(
-                            code,
-                            KeyCode::ArrowRight
-                                | KeyCode::ArrowLeft
-                                | KeyCode::ArrowUp
-                                | KeyCode::ArrowDown
-                        ))
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } if event.state == ElementState::Pressed => {
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return;
+                };
+                if code == KeyCode::Tab
+                    && event.repeat
+                    && let Some(log) = &mut v.trace
                 {
-                    v.keyboard(code);
+                    log.tab_repeat();
+                }
+                if !View::keyboard(&mut v.lab, code, event.repeat) {
+                    return;
                 }
             }
             _ => return,
@@ -384,11 +505,52 @@ impl ApplicationHandler for App {
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let Some(v) = &mut self.view else { return };
-        if v.occluded {
-            el.set_control_flow(ControlFlow::Wait);
+        let inactive = v.inactive();
+        if let Some(log) = &mut v.trace {
+            match log.sample(&v.lab, v.focus, inactive) {
+                Ok(true) if let Some(test) = &mut self.display_test => {
+                    if test.step(&mut v.lab) {
+                        v.refresh();
+                    }
+                    if test.complete() {
+                        el.exit();
+                        return;
+                    }
+                }
+                Err(e) if self.display_test.is_some() => {
+                    self.failure = Some(e);
+                    el.exit();
+                    return;
+                }
+                Err(_) => {
+                    v.trace = None;
+                    v.lab.message("Не удалось записать журнал кадров");
+                    v.refresh();
+                }
+                _ => {}
+            }
+        }
+        if inactive {
+            el.set_control_flow(if self.display_test.is_some() {
+                ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(1))
+            } else {
+                ControlFlow::Wait
+            });
             return;
         }
         let now = Instant::now();
+        if v.release_overlay_at.is_some_and(|at| now >= at) {
+            if let Some(g) = &mut v.graphics {
+                g.studio.release_overlay();
+            }
+            v.release_overlay_at = None;
+        }
+        if v.retry.deadline.is_some_and(|at| now >= at)
+            || v.graphics.as_ref().is_some_and(|g| g.check().is_err())
+        {
+            v.retry.deadline = None;
+            v.refresh();
+        }
         let gap = Duration::from_millis(if v.lab.pad && v.focus { 9 } else { 250 });
         if now >= v.last_poll + gap {
             if let Some(p) = v.pad.as_mut() {
@@ -411,27 +573,44 @@ impl ApplicationHandler for App {
             }
         }
         v.toast_clock = now;
-        el.set_control_flow(ControlFlow::WaitUntil(v.last_poll + gap));
+        let next_poll = v.last_poll + gap;
+        el.set_control_flow(ControlFlow::WaitUntil(
+            v.retry.deadline.map_or(next_poll, |at| at.min(next_poll)),
+        ));
     }
 }
 fn run() -> io::Result<()> {
     let mut args = std::env::args_os().skip(1);
     let flag = args.next().unwrap_or_default();
     let mode = flag.to_str().unwrap_or("");
-    if matches!(mode, "--preview" | "--sequence" | "--bench") {
+    if matches!(mode, "--preview" | "--sequence" | "--bench" | "--stress") {
         let path = args
             .next()
             .ok_or_else(|| io::Error::other("Expected output folder"))?;
         return report::run(mode, Path::new(&path));
     }
-    if mode.starts_with("--") && mode != "--smoke" {
+    let display = mode == "--display-test";
+    let log = if mode == "--frame-log" || display {
+        Some(PathBuf::from(
+            args.next()
+                .ok_or_else(|| io::Error::other("Expected CSV path"))?,
+        ))
+    } else {
+        None
+    };
+    if mode.starts_with("--") && !matches!(mode, "--smoke" | "--smoke-recovery") && log.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("Unknown option {mode}. Expected --preview, --sequence, --bench or --smoke"),
+            format!(
+                "Unknown option {mode}. Expected --preview, --sequence, --bench, --stress, --frame-log, --display-test, --smoke or --smoke-recovery"
+            ),
         ));
     }
     let mut app = App {
-        smoke: mode == "--smoke",
+        smoke: matches!(mode, "--smoke" | "--smoke-recovery"),
+        smoke_recovery: mode == "--smoke-recovery",
+        display_test: display.then(timing::DisplayTest::default),
+        log,
         ..Default::default()
     };
     EventLoop::new()

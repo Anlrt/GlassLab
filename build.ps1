@@ -13,6 +13,7 @@ try {
     $executable = Join-Path $out.FullName 'GlassLab.exe'
     Copy-Item -LiteralPath 'target/release/glass-lab.exe' -Destination $executable -Force
     Copy-Item -LiteralPath 'vendor/sdl3/SDL3.dll','vendor/sdl3/SDL3-LICENSE.txt','THIRD_PARTY.md','GUIDE.md' -Destination $out.FullName -Force
+    Get-Content -LiteralPath 'Test-GlassLab.cmd' | Set-Content -LiteralPath (Join-Path $out.FullName 'Test-GlassLab.cmd') -Encoding ascii
     foreach ($license in 'LICENSE-MIT','LICENSE-APACHE') {
         Copy-Item -LiteralPath $license -Destination (Join-Path $out.FullName "GlassLab-$license") -Force
     }

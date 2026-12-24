@@ -42,6 +42,27 @@ fn actual_pixels_and_cache_invalidation() -> io::Result<()> {
     let fresh = read(&mut Studio::new(&gpu.device, view::RGBA), &frame)?;
     assert!(changed == fresh, "stale frost from a prior backdrop");
 
+    // Hide the UI, switch the wallpaper with only a lightly frosted
+    // surface visible, then ask for deeper mips on the same backdrop.
+    frame.backdrop = 2;
+    frame.scene = Default::default();
+    frame.scene.add(lens.material(Material {
+        frost: 3.,
+        ..Material::clear()
+    }));
+    let shallow = read(&mut studio, &frame)?;
+    frame.scene = Default::default();
+    frame.scene.add(lens.material(Material {
+        frost: 18.,
+        ..Material::clear()
+    }));
+    let restored = read(&mut studio, &frame)?;
+    assert!(shallow != restored);
+    assert!(
+        matte == restored,
+        "stale lower levels after restoring the UI"
+    );
+
     frame.backdrop = 2;
     frame
         .underlay
@@ -54,6 +75,21 @@ fn actual_pixels_and_cache_invalidation() -> io::Result<()> {
         "top layer should magnify the painted rail"
     );
     assert_eq!(rail[(20, 94)], curved[(20, 94)]);
+    // An empty frame must neither draw cached ink nor corrupt the cached
+    // paint order when an identical set of controls comes back.
+    let mut hidden = Drawing::new(size, 1., 2);
+    hidden.scene = std::mem::take(&mut frame.scene);
+    assert!(read(&mut studio, &hidden)? == matte);
+    frame.scene = hidden.scene;
+    assert!(read(&mut studio, &frame)? == curved);
+    std::mem::swap(&mut frame.underlay, &mut frame.ink);
+    let front = read(&mut studio, &frame)?;
+    assert!(
+        front != curved,
+        "foreground must not refract under the lens"
+    );
+    std::mem::swap(&mut frame.underlay, &mut frame.ink);
+    assert!(read(&mut studio, &frame)? == curved);
     frame.size = (313, 205);
     let resized = read(&mut studio, &frame)?;
     assert_eq!(resized.dimensions(), frame.size);
@@ -78,5 +114,79 @@ fn actual_pixels_and_cache_invalidation() -> io::Result<()> {
     }
     frame.ink.dot(300., 190., 4., Ink(0x00ff00, 1.));
     assert_eq!(read(&mut studio, &frame)?[(300, 190)].0, [0, 255, 0, 255]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and Windows fonts"]
+fn retained_pixels_match_full_repaint_after_edits() -> io::Result<()> {
+    let gpu = Gpu::new(&view::instance(), None)?;
+    let mut cached = Studio::new(&gpu.device, view::RGBA);
+    let mut reference = Studio::new(&gpu.device, view::RGBA);
+    let size = (613, 375);
+    let a = Capture::new(&gpu, size);
+    let b = Capture::new(&gpu, size);
+    let small = Material {
+        frost: 7.,
+        shadow: glass_lab::optics::Shadow {
+            offset_y: 4.,
+            blur: 5.,
+            opacity: 0.3,
+        },
+        ..Material::clear()
+    };
+    for i in 0..28 {
+        let mut frame = Drawing::new(size, if i == 19 { 1.25 } else { 1. }, u32::from(i == 18));
+        if i != 4 {
+            frame
+                .scene
+                .add(Glass::new(Rect::new(72., 64., 184., 84.)).material(small));
+        }
+        let x = match i {
+            0..=1 => 4.,
+            2 => -28.,
+            3 => -250.,
+            5 => 537.,
+            _ => 104.,
+        };
+        let mut tile = Glass::new(Rect::new(x, 82., 70., 70.)).material(small);
+        if i == 7 {
+            tile = tile.flow(glass_lab::optics::Vec2::new(0.1, 0.04));
+        }
+        if i == 8 {
+            frame.scene.set_light_angle(45.);
+        }
+        if i == 9 {
+            tile = tile.z(-1);
+        }
+        frame.scene.add(tile);
+        if !matches!(i, 12..=14) {
+            frame
+                .underlay
+                .fill(Rect::new(13., 122., 442., 9.), 4., Ink(0xc84331, 0.7));
+        }
+        if i != 14 && i != 15 {
+            frame.accents.add(
+                Glass::new(Rect::new(92., 35., 230., 132.)).material(Material {
+                    frost: if i == 16 { 0. } else { 12. },
+                    ..small
+                }),
+            );
+        }
+        if !matches!(i, 12..=14) {
+            frame.ink.dot(94. + i as f32, 67., 8., Ink(0x33ff99, 1.));
+        }
+        match i {
+            21 => cached.release_overlay(),
+            23 => cached.release_targets(),
+            _ => {}
+        }
+        cached.draw(&gpu, a.target(), &frame);
+        reference.release_targets();
+        reference.draw(&gpu, b.target(), &frame);
+        let left = a.read(&gpu)?;
+        let right = b.read(&gpu)?;
+        assert!(left == right, "retained layer differs at step {i}");
+    }
     Ok(())
 }

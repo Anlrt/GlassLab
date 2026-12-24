@@ -1,3 +1,6 @@
+mod gpu;
+mod stress;
+
 use super::model::{Hit, Lab, SCENES};
 use glass_lab::optics::Vec2;
 use glass_lab::view::{self, Capture, Gpu, Studio};
@@ -7,17 +10,44 @@ use std::time::Instant;
 
 pub fn run(mode: &str, out: &Path) -> io::Result<()> {
     std::fs::create_dir_all(out)?;
-    let gpu = Gpu::new(&view::instance(), None)?;
     let mut report = std::fs::File::create(out.join("results.txt"))?;
+    let gpu = if mode == "--stress" {
+        Gpu::for_profiling(&view::instance())
+    } else {
+        Gpu::new(&view::instance(), None)
+    }
+    .inspect_err(|err| {
+        let _ = writeln!(report, "GPU initialization failed: {err}");
+    })?;
+    let info = gpu.adapter.get_info();
     writeln!(
         report,
         "{}   {:?}   {}",
-        gpu.name,
-        gpu.adapter.get_info().device_type,
-        gpu.adapter.get_info().name
+        gpu.name, info.device_type, info.name
     )?;
+    if matches!(mode, "--bench" | "--stress") {
+        writeln!(report, "Glass Lab {}", env!("CARGO_PKG_VERSION"))?;
+        writeln!(report, "Driver {} {}", info.driver, info.driver_info)?;
+        if info.device_type == glass_lab::wgpu::DeviceType::Cpu {
+            writeln!(
+                report,
+                "Skipped the hardware benchmark on a software adapter."
+            )?;
+            return Err(io::Error::other("No hardware adapter available"));
+        }
+    }
     let mut stage = Studio::new(&gpu.device, view::RGBA);
+    if mode == "--stress" {
+        stress::run(&gpu, &mut stage, out, &mut report)?;
+        gpu::profile(&gpu, &mut stage, out, &mut report)?;
+        return writeln!(report, "Completed --stress");
+    }
     if mode == "--bench" {
+        let mut csv = std::fs::File::create(out.join("bench.csv"))?;
+        writeln!(
+            csv,
+            "backend,width,height,scene,layered,mean_ms,slowest_batch_ms"
+        )?;
         for size in [(1280, 720), (1920, 1080), (3840, 2160)] {
             let image = Capture::new(&gpu, size);
             for layered in [true, false] {
@@ -34,19 +64,33 @@ pub fn run(mode: &str, out: &Path) -> io::Result<()> {
                             app.update(1. / 120.);
                             stage.draw(&gpu, image.target(), &app.draw(&gpu.name));
                         }
-                        gpu.wait();
+                        gpu.device
+                            .poll(glass_lab::wgpu::PollType::Wait {
+                                submission_index: None,
+                                timeout: Some(std::time::Duration::from_secs(10)),
+                            })
+                            .map_err(io::Error::other)?;
                         if i != 0 {
                             times.push(start.elapsed().as_secs_f64() * 1000. / 24.);
                         }
                     }
                     let slow = times.iter().copied().fold(0., f64::max);
+                    let mean = times.iter().sum::<f64>() / times.len() as f64;
+                    writeln!(
+                        csv,
+                        "{},{},{},{},{layered},{mean:.6},{slow:.6}",
+                        gpu.name,
+                        size.0,
+                        size.1,
+                        scene + 1
+                    )?;
                     writeln!(
                         report,
                         "{}x{} scene={} ms/frame mean={:.3} slowest batch={:.3}",
                         size.0,
                         size.1,
                         scene + 1,
-                        times.iter().sum::<f64>() / 8.,
+                        mean,
                         slow
                     )?;
                 }

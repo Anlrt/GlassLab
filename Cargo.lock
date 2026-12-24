@@ -490,7 +490,7 @@ checksum = "b93da4f759d49f7398a60c73c09a2a417115ca8056950037a3a7a8fa236ae73c"
 
 [[package]]
 name = "glass-lab"
-version = "0.2.2"
+version = "0.2.4"
 dependencies = [
  "ab_glyph",
  "bytemuck",
