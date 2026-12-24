@@ -1,9 +1,10 @@
+mod comparison;
 mod gpu;
 mod stress;
 
 use super::model::{Hit, Lab, SCENES};
 use glass_lab::optics::Vec2;
-use glass_lab::view::{self, Capture, Gpu, Studio};
+use glass_lab::view::{self, Capture, Gpu, OpticalModel, Studio};
 use std::io::{self, Write};
 use std::path::Path;
 use std::time::Instant;
@@ -30,7 +31,7 @@ fn prepare_scene(app: &mut Lab, scene: usize, ticks: u32) {
     }
 }
 
-pub fn run(mode: &str, out: &Path) -> io::Result<()> {
+pub fn run(mode: &str, out: &Path, model: OpticalModel) -> io::Result<()> {
     std::fs::create_dir_all(out)?;
     let mut report = std::fs::File::create(out.join("results.txt"))?;
     let gpu = if mode == "--stress" {
@@ -58,7 +59,9 @@ pub fn run(mode: &str, out: &Path) -> io::Result<()> {
             return Err(io::Error::other("No hardware adapter available"));
         }
     }
+    writeln!(report, "Optical model {model:?}")?;
     let mut stage = Studio::new(&gpu.device, view::RGBA);
+    stage.set_optical_model(model);
     if mode == "--stress" {
         stress::run(&gpu, &mut stage, out, &mut report)?;
         gpu::profile(&gpu, &mut stage, out, &mut report)?;
@@ -68,13 +71,14 @@ pub fn run(mode: &str, out: &Path) -> io::Result<()> {
         let mut csv = std::fs::File::create(out.join("bench.csv"))?;
         writeln!(
             csv,
-            "backend,width,height,scene,layered,mean_ms,slowest_batch_ms,variant"
+            "backend,width,height,scene,layered,mean_ms,slowest_batch_ms,variant,optics"
         )?;
         for size in [(1280, 720), (1920, 1080), (3840, 2160)] {
             let image = Capture::new(&gpu, size);
             for layered in [true, false] {
                 let mut app = Lab::new(size);
                 app.layered = layered;
+                app.optical_model = model;
                 writeln!(report, "Glass Lab   layered={layered}")?;
                 app.activate(Hit::Auto);
                 for (scene, variant, ticks) in BENCHMARKS {
@@ -100,7 +104,7 @@ pub fn run(mode: &str, out: &Path) -> io::Result<()> {
                     let mean = times.iter().sum::<f64>() / times.len() as f64;
                     writeln!(
                         csv,
-                        "{},{},{},{},{layered},{mean:.6},{slow:.6},{variant}",
+                        "{},{},{},{},{layered},{mean:.6},{slow:.6},{variant},{model:?}",
                         gpu.name,
                         size.0,
                         size.1,
@@ -127,6 +131,7 @@ pub fn run(mode: &str, out: &Path) -> io::Result<()> {
     };
     let image = Capture::new(&gpu, size);
     let mut app = Lab::new(size);
+    app.optical_model = model;
     // Export historical compositions for regression checks. Benchmark and
     // display modes above use the complete five-tab interface.
     app.reference_layout = true;
@@ -215,6 +220,10 @@ pub fn run(mode: &str, out: &Path) -> io::Result<()> {
             stage.draw(&gpu, image.target(), &app.draw(&gpu.name));
             image.save(&gpu, out.join(format!("{key}.png")))?;
         }
+        app.reference_layout = false;
+        stage.draw(&gpu, image.target(), &app.draw(&gpu.name));
+        image.save(&gpu, out.join("Controls.png"))?;
+        comparison::render(&gpu, &mut stage, &out.join("Optics.png"))?;
         app.profile.specular = 0.86;
         std::fs::write(out.join("material.json"), app.profile.to_json()?)?;
     }

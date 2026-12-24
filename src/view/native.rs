@@ -45,9 +45,10 @@ impl Batch {
         let mut max = -min;
         for surface in &self.surfaces {
             let [x, y, r, b] = surface.bounds;
-            // In native.wgsl tangent <= 1/eta <= 1.61. Including the
-            // interior lens and both colour offsets gives a maximum
-            // shift of (1.61 * 1.265 + 0.105 + 0.228) * depth.
+            // Classic bounds its displaced rays by 2.37 * depth.
+            // Enhanced bounds the blue index by 1.96 and adds at most
+            // 0.105 * depth for the shallow interior lens. The extra two
+            // pixels include the directional reconstruction taps.
             let pad = 2.5 * surface.optics[1] + 2.;
             min = min.min(Vec2::new(x, y) - pad);
             max = max.max(Vec2::new(r, b) + pad);
@@ -175,10 +176,37 @@ pub(super) enum PassKind<'a> {
     },
 }
 
+/// Optical response of a complete drawing. Independent of profile schema 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OpticalModel {
+    /// Per-channel transmission, angle-dependent reflection and soft contact.
+    #[default]
+    Enhanced,
+    /// Reference response from Glass Lab 0.3.0.
+    Classic,
+}
+
+// Separate pipelines keep the comparison out of the hot pixel path.
+// Only the selected one runs. All optical planes share compiled programs.
+#[derive(Clone)]
+struct Programs {
+    model: OpticalModel,
+    enhanced: RenderPipeline,
+    classic: RenderPipeline,
+    backdrop: RenderPipeline,
+}
+impl Programs {
+    fn glass(&self) -> &RenderPipeline {
+        match self.model {
+            OpticalModel::Enhanced => &self.enhanced,
+            OpticalModel::Classic => &self.classic,
+        }
+    }
+}
+
 pub struct Renderer {
     pub(super) format: TextureFormat,
-    pipeline: RenderPipeline,
-    backdrop: RenderPipeline,
+    programs: Programs,
     sampler: Sampler,
     frost: Frost,
     viewport: Buffer,
@@ -203,7 +231,14 @@ impl Renderer {
     pub fn new(device: &Device, format: TextureFormat) -> Self {
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Glass Lab optics"),
-            source: ShaderSource::Wgsl(include_str!("native.wgsl").into()),
+            source: ShaderSource::Wgsl(
+                concat!(
+                    include_str!("native.wgsl"),
+                    "\n",
+                    include_str!("enhanced.wgsl")
+                )
+                .into(),
+            ),
         });
         let compile = |label, vertex, fragment, blend| {
             device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -236,12 +271,20 @@ impl Renderer {
             })
         };
         let backdrop = compile("Glass Lab backdrop", "fullscreen", "copy_pixel", None);
-        let pipeline = compile(
-            "Glass Lab surface composition",
-            "placement",
-            "optics",
-            Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-        );
+        let glass = |label, entry| {
+            compile(
+                label,
+                "placement",
+                entry,
+                Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            )
+        };
+        let programs = Programs {
+            model: OpticalModel::default(),
+            classic: glass("Glass Lab classic", "optics"),
+            enhanced: glass("Glass Lab enhanced", "enhanced"),
+            backdrop,
+        };
         let sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("Frost interpolation"),
             min_filter: FilterMode::Linear,
@@ -249,14 +292,7 @@ impl Renderer {
             mipmap_filter: MipmapFilterMode::Linear,
             ..Default::default()
         });
-        Self::with_resources(
-            device,
-            format,
-            pipeline,
-            backdrop,
-            sampler,
-            Frost::new(device),
-        )
+        Self::with_resources(device, format, programs, sampler, Frost::new(device))
     }
 
     // The top layer starts with clear controls. Reuse compiled shader state,
@@ -265,8 +301,7 @@ impl Renderer {
         Self::with_resources(
             device,
             self.format,
-            self.pipeline.clone(),
-            self.backdrop.clone(),
+            self.programs.clone(),
             self.sampler.clone(),
             self.frost.separate_cache(),
         )
@@ -279,8 +314,7 @@ impl Renderer {
     fn with_resources(
         device: &Device,
         format: TextureFormat,
-        pipeline: RenderPipeline,
-        backdrop: RenderPipeline,
+        programs: Programs,
         sampler: Sampler,
         frost: Frost,
     ) -> Self {
@@ -292,8 +326,7 @@ impl Renderer {
         });
         Self {
             format,
-            pipeline,
-            backdrop,
+            programs,
             sampler,
             viewport,
             last_viewport: None,
@@ -303,6 +336,18 @@ impl Renderer {
             batch: Batch::default(),
             previous: Batch::default(),
             bindings: None,
+        }
+    }
+
+    pub fn optical_model(&self) -> OpticalModel {
+        self.programs.model
+    }
+
+    pub fn set_optical_model(&mut self, model: OpticalModel) {
+        if self.programs.model != model {
+            self.programs.model = model;
+            // Implicit bind group layouts are private to each pipeline.
+            self.bindings = None;
         }
     }
 
@@ -441,7 +486,7 @@ impl Renderer {
         {
             let group = device.create_bind_group(&BindGroupDescriptor {
                 label: Some("Glass Lab light and geometry"),
-                layout: &self.pipeline.get_bind_group_layout(0),
+                layout: &self.programs.glass().get_bind_group_layout(0),
                 entries: &[
                     BindGroupEntry {
                         binding: 0,
@@ -471,7 +516,7 @@ impl Renderer {
             });
             let backdrop = device.create_bind_group(&BindGroupDescriptor {
                 label: Some("Glass Lab opaque source"),
-                layout: &self.backdrop.get_bind_group_layout(0),
+                layout: &self.programs.backdrop.get_bind_group_layout(0),
                 entries: &[BindGroupEntry {
                     binding: 3,
                     resource: BindingResource::TextureView(frame.content),
@@ -498,14 +543,14 @@ impl Renderer {
             pass.set_scissor_rect(x, y, w, h);
         }
         let bindings = self.bindings.as_ref().unwrap();
-        pass.set_pipeline(&self.backdrop);
+        pass.set_pipeline(&self.programs.backdrop);
         pass.set_bind_group(0, &bindings.backdrop, &[]);
         pass.draw(0..3, 0..1);
         if patch.is_some() {
             pass.set_scissor_rect(0, 0, frame.size.0, frame.size.1);
         }
         if !self.batch.surfaces.is_empty() {
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(self.programs.glass());
             pass.set_bind_group(0, &bindings.group, &[]);
             pass.draw(0..4, 0..self.batch.surfaces.len() as u32);
         }

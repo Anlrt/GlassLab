@@ -67,6 +67,23 @@ pub(super) struct Stack {
 }
 
 impl Stack {
+    pub fn optical_model(&self) -> super::OpticalModel {
+        self.stages[0].renderer.optical_model()
+    }
+
+    pub fn set_optical_model(&mut self, model: super::OpticalModel) {
+        if self.optical_model() == model {
+            return;
+        }
+        // The retained prefix was shaded with the other model. Even if its
+        // geometry is identical, the next frame must rebuild those pixels.
+        self.resident = [None, None];
+        self.upper_frost.invalidate();
+        for stage in &mut self.stages {
+            stage.renderer.set_optical_model(model);
+        }
+    }
+
     pub fn new(device: &Device, format: TextureFormat) -> Self {
         let base = Renderer::new(device, format);
         Self {

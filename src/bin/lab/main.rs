@@ -213,6 +213,15 @@ impl View {
         let moving = self.lab.update(dt.min(0.04));
         self.last = moving.then_some(now);
         let target = frame.texture.create_view(&Default::default());
+        if g.studio.optical_model() != self.lab.optical_model {
+            g.studio.set_optical_model(self.lab.optical_model);
+            // A mixed interval cannot be attributed to either shader.
+            if let Some(log) = self.trace.as_mut() {
+                log.interrupt();
+            }
+            self.fps = Default::default();
+            self.lab.fps = 0;
+        }
         let snapshot = self.lab.draw(&g.gpu.name);
         if !snapshot.is_layered() {
             self.release_overlay_at
@@ -289,6 +298,7 @@ impl View {
             Digit5 => l.activate(Hit::Tab(4)),
             KeyF => l.activate(Hit::Wallpaper),
             KeyL => l.command(Action::ToggleLayers),
+            KeyV => l.command(Action::ToggleOptics),
             KeyR => l.activate(Hit::Reset),
             KeyS => l.save(),
             KeyM => l.activate(Hit::Mode(!l.profile.frosted)),
@@ -373,6 +383,7 @@ impl ApplicationHandler for App {
                         // Restore a populated stack, including the nested mixer.
                         v.lab.activate(Hit::Tab(4));
                         v.lab.activate(Hit::Mixer);
+                        v.lab.activate(Hit::Optics);
                         for _ in 0..120 {
                             v.lab.update(1. / 60.);
                         }
@@ -380,6 +391,12 @@ impl ApplicationHandler for App {
                             return Err(io::Error::other("Mixer frame was skipped"));
                         }
                         v.check_recovery()?;
+                        v.lab.activate(Hit::Optics);
+                        if !v.repaint()? {
+                            return Err(io::Error::other(
+                                "Optical model switch after recovery failed",
+                            ));
+                        }
                     }
                     el.exit();
                 } else {
@@ -598,7 +615,18 @@ fn run() -> io::Result<()> {
         let path = args
             .next()
             .ok_or_else(|| io::Error::other("Expected output folder"))?;
-        return report::run(mode, Path::new(&path));
+        let model = match args.next() {
+            None => glass_lab::view::OpticalModel::Enhanced,
+            Some(flag) if flag == "--classic" && args.next().is_none() => {
+                glass_lab::view::OpticalModel::Classic
+            }
+            _ => {
+                return Err(io::Error::other(
+                    "Expected an output folder and optional --classic",
+                ));
+            }
+        };
+        return report::run(mode, Path::new(&path), model);
     }
     let display = mode == "--display-test";
     let log = if mode == "--frame-log" || display {

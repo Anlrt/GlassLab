@@ -17,6 +17,7 @@ pub enum Action {
     Freeze,
     Step,
     ToggleLayers,
+    ToggleOptics,
     Move(f32, f32),
 }
 
@@ -26,6 +27,7 @@ const BUTTONS: &[(u8, u16, Action)] = &[
     (12, 2, Action::Down),
     (13, 4, Action::Left),
     (14, 8, Action::Right),
+    (6, 0x10, Action::ToggleOptics), // Start / Menu
     (4, 0x20, Action::ToggleLayers), // View / Create
     (7, 0x40, Action::Step),         // Left stick click
     (8, 0x80, Action::Freeze),       // Right stick click
@@ -382,6 +384,9 @@ mod tests {
         assert_eq!(poll(0x80, true, 1010), [Action::Freeze]);
         assert_eq!(poll(0x40, true, 1020), [Action::Step]);
         assert!(poll(0x40, true, 1470).is_empty());
+        assert!(BUTTONS.contains(&(6, 0x10, Action::ToggleOptics)));
+        assert_eq!(poll(0x10, true, 1480), [Action::ToggleOptics]);
+        assert!(poll(0x10, true, 2000).is_empty());
     }
 
     #[test]

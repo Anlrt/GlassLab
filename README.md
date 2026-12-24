@@ -1,95 +1,84 @@
 # Glass Lab
 
-Лаборатория оптических материалов и переходов для Windows x64. Репозиторий содержит приложение для экспериментов и Rust-библиотеку `glass_lab`. Она не требует Auralis. Сборка приложения не запускает Auralis и не меняет параметры рабочего стола.
+**English** · [Русский](README.ru.md) · [Changelog](CHANGELOG.md) · [Controls guide in Russian](GUIDE.md)
 
-[Управление и импорт профилей](GUIDE.md) · [Происхождение компонентов](THIRD_PARTY.md)
+Glass Lab is a real-time glass renderer and interactive playground for Windows x64, built with Rust, wgpu and WGSL. Move a lens over an image, watch droplets merge, or inspect how a glass slider bends the track beneath it.
 
-![Слияние стеклянных поверхностей](docs/merge.png)
+[![A moving lens, merging droplets, an expanding menu and a glass switch](docs/glass-lab.webp)](docs/glass-lab.mp4)
 
-## Что изменилось в 0.3.0
+[Watch the full demo · MP4 · 1080p · 60 fps](docs/glass-lab.mp4) · [Compare the two optical models](docs/optics.png)
 
-- Клавиша **5** открывает «Панель». Попробуйте провести ползунок по цветной полосе, раскрыть микшер и перенести фокус между строками. В обычном режиме панель использует три оптических прохода, с открытым микшером — пять. Все регуляторы работают внутри лаборатории. Настройки Windows остаются прежними.
-- `Drawing::push_layer()` добавляет стекло и плоскую графику поверх уже собранного изображения. Можно вложить меню в другое меню и преломить нарисованный внутри него текст или полосу. Порядок задаётся при создании кадра.
-- [Композитор](src/view/stack.rs) использует максимум две полноразмерные промежуточные текстуры независимо от числа проходов. Мелкие буферы геометрии зависят от сложности сцены. Все плоскости используют общий атлас текста и один буфер надписей. У фона и верхних слоёв отдельные кэши размытия.
-- Композитор пропускает сохранившиеся неизменные слои, ограничивает копирование областью предыдущего слоя и строит размытие верхних слоёв в пределах досягаемости преломлённых лучей. Плоскости только с текстом и фигурами объединяются с предыдущим проходом.
-- `Studio::draw_over` и `Studio::encode_over` принимают готовую текстуру приложения. В нагрузочном тесте можно сравнить стоимость смены готового изображения на GPU с повторной генерацией обоев. В журнале экранного теста частота текущего монитора записывается для каждого интервала.
+## Build and run
 
-## Что изменилось в 0.2.4
+The desktop app and the `glass_lab` library work independently of Auralis. The app runs offline once built. Build from source during development. The first GitHub release is planned for **1.0.0**.
 
-- При двух оптических проходах `Studio` хранит нижний слой в уже существующей промежуточной текстуре. Если поменялась только надпись поверх стекла, нижний слой можно пропустить. Если сместилась линза, перерисовывается область со старым и новым контурами и тенями. При изменении фона, масштаба, подложки или большей части слоя выполняется полная перерисовка. Конечный кадр всегда формируется целиком.
-- Надписи и контуры рисуются в одном проходе с соответствующим слоем стекла. Неизменные буферы геометрии остаются на GPU. Число проходов размытия зависит от максимальной ширины фильтра в физических пикселях. Аллокатор wgpu использует более компактные блоки.
-- При сворачивании приложение освобождает текстуры, зависящие от разрешения. Если устройство потеряно, оно пересоздаётся с задержкой между попытками. Состояние сцены, профиль и ввод хранятся отдельно. Для восстановления импортированного фона файл должен оставаться доступен по прежнему пути.
-- [Автоматическая проверка](GUIDE.md#автоматическая-проверка) включает журнал времени кадров, замеры GPU, контроль памяти и нагрузку от 10 до 500 независимых объектов.
-
-## Что изменилось в 0.2.3
-
-- Tab переключает панели один раз за нажатие. Игнорируемые повторы больше не запрашивают кадры. Стрелки по-прежнему поддерживают автоповтор.
-- Счётчик FPS измеряет полные интервалы между вызовами Present. Для проверки с открытыми и скрытыми панелями доступен [журнал кадров](GUIDE.md#проверка-частоты-кадров).
-- Фон выводится отдельным простым шейдером. Рендерер повторно использует подготовленный буфер неизменных надписей и элементов управления. При слабом размытии достаточно двух уровней текстуры, остальные достраиваются по мере необходимости.
-- Для быстрого возврата панелей лаборатория до трёх секунд хранит промежуточную текстуру и ресурсы верхнего слоя. При изменении размера или сворачивании окна они освобождаются. Приложение, использующее библиотеку, может вызвать `Studio::release_overlay()` самостоятельно.
-
-## Что изменилось в 0.2.2
-
-При движении линзы, капель и тумблера передний край остаётся округлым, задний слегка вытягивается. После остановки форма восстанавливается за несколько коротких затухающих колебаний. Инерция смещения меню стала мягче.
-
-В [`Glass::flow`](src/optics.rs) направление вектора задаёт направление движения, а длина задаёт силу асимметрии. Вместе с `Glass::deform` этот сдвиг сохраняет площадь отдельной капли. Метод `Glass::contains` проверяет попадание в изменённый контур в логических координатах.
-
-## Что изменилось в 0.2.1
-
-- Линза слабее увеличивает изображение в центре. У края сильнее преломляется фон и заметнее расходятся цвета. На тумблере виден изгиб полосы под краем кнопки.
-- Матовое стекло плавнее восстанавливает детали уменьшенного фона. Размытие продолжается до края меню. Блики на мелких кнопках слабее, свет реагирует на движение указателя с задержкой.
-- Линза вытягивается по направлению движения с сохранением площади. При сближении капель соседние поверхности отклоняются, а после разрыва перемычки колебания затухают. [Модель движения](src/bin/lab/fluid.rs) приближённо передаёт инерцию с помощью пружин.
-- Развёрнутое меню можно перемещать за заголовок или стиком. Ширина, высота и текст догоняют движение с разной скоростью.
-
-## Что изменилось в 0.2
-
-У Glass Lab теперь собственный рендерер на Rust и WGSL. В [optics](src/optics.rs) задаются формы, материалы и группы с плавным слиянием. [Шейдер](src/view/native.wgsl) вычисляет наклон поверхности, преломление, дисперсию, отражение фона, сглаживание края и мягкую тень. Для матового стекла используется кэш уменьшенных изображений фона. [Пружинная анимация](src/motion.rs) сохраняет скорость при смене цели.
-
-Первые четыре сцены посвящены отдельным свойствам материала. На линзе и слиянии удобно изучать преломление, на меню — движение текста, на тумблере — искажение полосы под прозрачной кнопкой. **L** упрощает отрисовку элементов управления.
-
-Для покадрового просмотра остановите симуляцию клавишей **P**. Клавиша **.** продвигает симуляцию на 1/60 секунды. Повторное нажатие **P** возобновляет движение.
-
-## Сборка приложения
-
-Понадобятся Rust 1.99+ с целью x86_64-pc-windows-msvc, MSVC Build Tools и Windows SDK с компилятором ресурсов. При первой сборке Cargo скачает зависимости. В окне PowerShell из корня проекта выполните
+Install Rust 1.99 or later with the `x86_64-pc-windows-msvc` target, MSVC Build Tools and the Windows SDK with its resource compiler. Run these commands in PowerShell from the repository root.
 
 ```powershell
 .\build.ps1
 .\dist\GlassLab.exe
 ```
 
-Сценарий собирает приложение с зафиксированными версиями зависимостей и помещает в `dist` исполняемый файл, SDL3, руководство и сведения о лицензиях. Параметр `-Offline` подходит для подготовленного кэша Cargo. При запуске через `cargo run --release` без SDL3.dll рядом с программой для геймпадов останется XInput. Автозапуска и установки системных служб нет.
+The first build downloads dependencies. Use `.\build.ps1 -Offline` once Cargo has cached them. The script puts the executable, SDL3, guide and licenses in `dist`. Keep `SDL3.dll` beside the executable for controller support. Without the DLL, the app falls back to XInput.
 
-Приложение использует wgpu с предпочтением аппаратного DirectX 12. Для ручной проверки Vulkan при наличии подходящего драйвера задайте `$env:WGPU_BACKEND = 'vulkan'` в отдельном сеансе PowerShell. Текущий вывод SDR, sRGB. Текст рисуется шрифтом Segoe UI из Windows.
+The app prefers hardware DirectX 12. To try Vulkan, set `$env:WGPU_BACKEND = 'vulkan'` in a separate PowerShell session before launching. The app renders in SDR using sRGB and the Windows Segoe UI font. The interface is currently in Russian.
 
-## Подключение библиотеки
+## Try the scenes
 
-При стандартном расположении рядом с каталогом приложения достаточно указать в манифесте потребителя
+| Key | Scene | What to try |
+| --- | --- | --- |
+| **1** | Lens | Press **F** to find the grid. Drag the lens diagonally and look for color separation along the rim. |
+| **2** | Merge | Bring the droplets together slowly, then pull them apart to see the bridge break. |
+| **3** | Menu | Press **Enter** to expand or collapse the menu. Drag its title while the text settles. |
+| **4** | Switch | Drag the glass knob across the track and reverse direction midway. |
+| **5** | Quick Settings | Open the mixer and adjust a slider to see several layers of glass interact. |
+
+Press **Space** to start a demo, **P** to pause and `.` to advance by 1/60 of a second. Press **V** or **Start/Menu** to compare Enhanced and Classic optics on the same frame. **Tab** hides the controls, **L** simplifies their rendering and **M** switches between clear and frosted glass. Drop a PNG or JPEG into the window to try your own background.
+
+Quick Settings simulates system controls. Glass Lab leaves Windows settings unchanged. It can render over a texture supplied by an application. It does not capture other windows or output HDR. Layer count and achievable frame rate depend on the target GPU and display.
+
+## Use the Rust library
+
+For a project next to the `GlassLab` directory, add this dependency to `Cargo.toml`.
 
 ```toml
 [dependencies]
-glass-lab = { path = "../GlassLab", default-features = false }
+glass-lab = { path = "../GlassLab", default-features = false, features = ["drawing"] }
 ```
 
-- Без дополнительных функций доступны профиль стекла `Profile`, прерываемая анимация `Reveal`, `optics` и та же версия `wgpu`, с которой собран рендерер. С версии 0.2 `optics` предоставляет собственный набор типов.
-- `drawing` добавляет `view::Renderer` для работы с текстурой приложения, `view::Studio` для лабораторных сцен, холст, текст и вывод в PNG. Если содержимое входной текстуры меняется без замены её представления, передавайте `Frame::content_changed = true` для обновления размытия.
-- `desktop` включает сборку оконного приложения с winit и ресурсами Windows. Ввод с SDL3 и XInput находится в бинарной цели, отдельно от библиотеки.
-- Сохранённый файл JSON содержит версию схемы 1 и значения одного материала. Парсер ограничивает размер файла и проверяет каждое числовое значение. Образец находится в [docs/material.json](docs/material.json).
+| Features | Available components |
+| --- | --- |
+| No default features | Material profiles (`Profile`), interruptible transitions (`Reveal`), the [optics module](src/optics.rs) and a re-export of `wgpu` |
+| `drawing` | `view::Renderer`, `view::Studio`, canvas, text and PNG capture |
+| `desktop` (default) | `drawing` plus the winit desktop app and Windows resources. SDL3 and XInput handling live in the app. |
 
-Пример применения профиля к форме на стороне потребителя
+### Apply a material
+
+A [JSON profile](docs/material.json) stores one material using schema version 1. The reader limits file size and validates each numeric field. Save a profile with **S** or drag a JSON file into the app to load it.
 
 ```rust
-use glass_lab::{Profile, optics::{Glass, Rect, Scene}};
+use glass_lab::{
+    Profile,
+    optics::{Glass, Rect, Scene},
+};
+
 fn insert_lens(scene: &mut Scene, path: &std::path::Path) -> std::io::Result<()> {
     let profile = Profile::read(std::fs::File::open(path)?)?;
-    scene.add(Glass::new(Rect::new(72., 40., 144., 144.)).material(profile.material()));
+    let lens = Glass::new(Rect::new(72., 40., 144., 144.));
+    scene.add(lens.material(profile.material()));
     Ok(())
 }
 ```
 
-### Многослойный кадр
+### Choose an optical model
 
-`scene` и `underlay` образуют первую плоскость. Следом идут `accents` и `ink`, затем добавленные плоскости. Внутри одной плоскости всё стекло преломляет один и тот же источник. Плоские элементы рисуются поверх этого стекла и попадают под преломление следующего слоя. Для существующего кода с `Drawing::new` изменения не нужны. При создании структуры литералом укажите новое поле `layers: Vec::new()`.
+`Studio` and `Renderer` expose `optical_model()` and `set_optical_model(model)`. The default is `glass_lab::view::OpticalModel::Enhanced`. Call `studio.set_optical_model(glass_lab::view::OpticalModel::Classic)` to use the previous shader.
+
+The renderer prepares both pipelines at startup and runs only the selected one per pass. Switching refreshes retained layers and their blur while keeping the original background. The switch requires no extra full-size textures. The app remembers the selection for the current session and keeps it separate from the material profile.
+
+### Compose a frame
+
+The first layer combines `scene` and `underlay`. The second combines `accents` and `ink`. Use `push_layer()` to add further layers. All glass in a layer samples the same source. Flat graphics are drawn over that glass and become part of the next layer’s source.
 
 ```rust
 use glass_lab::{
@@ -106,14 +95,20 @@ fn render(studio: &mut Studio, gpu: &Gpu, src: &TextureView, out: &TextureView) 
     frame.ink.text("60 %", [1040., 498.], 22., Ink(0xffffff, 1.), true, 0.);
     let popup = frame.push_layer();
     popup.scene.add(Glass::new(Rect::new(970., 426., 210., 144.)));
-    popup.ink.text("Микшер", [995., 455.], 20., Ink(0xffffff, 1.), true, 0.);
+    popup.ink.text("Mixer", [995., 455.], 20., Ink(0xffffff, 1.), true, 0.);
     studio.draw_over(gpu, out, &frame, src, true);
 }
 ```
 
-Источник — отдельная непрозрачная фильтруемая текстура 2D с одним отсчётом на пиксель, флагом `TEXTURE_BINDING` и физическими размерами кадра. Для назначения нужны `RENDER_ATTACHMENT` и формат, переданный в `Studio::new`. Изменение представления источника отслеживается автоматически. При перезаписи той же текстуры передайте `true` последним аргументом. Для неизменного источника можно передать `false`. Внешнее изображение заменяет обои на время отрисовки. Метод `Studio::draw` по-прежнему использует встроенный или импортированный фон.
+Pass a separate, opaque, filterable, single-sample 2D texture as the source. It must match the frame dimensions in physical pixels and have `TEXTURE_BINDING` usage. The output needs `RENDER_ATTACHMENT` usage and the format passed to `Studio::new`.
 
-## Проверки
+- `Studio::draw_over` detects a new source view. Pass `true` as the last argument when writing new content to an existing texture, or `false` for unchanged content. With `Renderer`, set `Frame::content_changed` accordingly.
+- `Studio::draw` uses the built-in or imported background and submits the frame. Use `Studio::encode` or `Studio::encode_over` to record commands into your own encoder. Call `Queue::submit` before encoding another frame with the same `Studio`.
+- Call `release_targets()` on `Studio` or `Renderer` to free size-dependent resources. The next draw rebuilds them.
+
+## Test and benchmark
+
+Run in PowerShell from the repository root after building. Graphics tests marked `ignored` require a GPU. Use a fresh directory for each set of results.
 
 ```powershell
 cargo test --release --locked
@@ -121,34 +116,27 @@ cargo test --release --locked --all-features -- --include-ignored
 cargo clippy --release --locked --all-features --all-targets -- -D warnings
 $exe = (Get-Item .\dist\GlassLab.exe).FullName
 foreach ($case in '--preview target/check','--smoke target/check/Merge.png','--bench target/timing') {
-    $p = Start-Process -FilePath $exe -ArgumentList $case -WorkingDirectory $PWD -WindowStyle Hidden -Wait -PassThru
+    $p = Start-Process -FilePath $exe -ArgumentList $case `
+        -WorkingDirectory $PWD -WindowStyle Hidden -Wait -PassThru
     if ($p.ExitCode) { throw "Glass Lab failed ($case)" }
 }
 Get-Content target/timing/results.txt
 ```
 
-Для проверки пикселей с `--include-ignored` нужен графический адаптер. Команды экспорта и проверки окна не опрашивают геймпады. Для результатов используйте отдельные пустые каталоги.
+| Command | Output |
+| --- | --- |
+| `--preview <dir>` | 11 PNGs and a sample JSON profile. Nine images retain the reference layout. `Controls.png` shows the current inspector and `Optics.png` compares both models. |
+| `--sequence <dir>` | 690 frames at 1440 × 810, with a 1/60 s step and the original four-tab layout. Allow about 1 GB of disk space. |
+| `--smoke [image]` | Draws a frame in a hidden window and optionally tests image import. |
+| `--smoke-recovery [image]` | Also rebuilds textures, destroys the test window’s GPU device and checks that rendering resumes. |
+| `--bench <dir>` | Runs six scene variants with full and simplified controls across three resolutions. |
+| `--stress <dir>` | Measures object load and memory. With GPU timestamps it also writes `gpu.csv` and a paired comparison in `optics.csv`. |
+| `--display-test <new.csv>` | Runs a fullscreen sequence with vertical sync and records frame intervals. |
 
-- `--smoke [путь к изображению]` создаёт скрытое окно, выводит кадр, проверяет импорт указанного изображения.
-- `--smoke-recovery [путь к изображению]` дополнительно пересоздаёт текстуры, вызывает `Device::destroy` для устройства тестового окна и проверяет восстановление через callback, включая вывод нового кадра. Системный драйвер продолжает работать.
-- `--stress <каталог>` сохраняет отчёты по объектам, памяти и аппаратным меткам времени. `--display-test <новый.csv>` запускает полноэкранную серию с вертикальной синхронизацией.
-- `--preview <каталог>` формирует девять PNG и пример JSON. В их числе `QuickSettings.png` и `Mixer.png`.
-- `--sequence <каталог>` создаёт 690 кадров 1440 × 810 с шагом 1/60 секунды. Для сравнения с 0.2.4 в экспорте четырёх исходных сцен оставлена прежняя панель навигации. В приложении и тестах скорости видны все пять вкладок. Запасите около 1 ГБ свободного места.
+Append `--classic` after the directory for `--preview`, `--sequence`, `--bench` or `--stress`. The comparison image and `optics.csv` always include both models.
 
-В `--bench` сцены 1–4 соответствуют линзе, слиянию, меню и тумблеру. Для сцены 5 в столбце `variant` различаются `quick-settings` и `mixer`. Glass Lab проходит тест со стеклянными элементами управления (`layered=true`) и с упрощёнными (`layered=false`). В каждом разрешении после прогрева выполняются восемь серий по 24 кадра с ожиданием GPU в конце каждой серии. Отчёт показывает среднее время на кадр и среднее в наиболее медленной серии. Замер не включает вывод на дисплей, кадровую синхронизацию, декодирование фонов и физический ввод.
+In `bench.csv`, scenes 1–4 match the table above. Scene 5 has two variants, `quick-settings` and `mixer`. Each configuration runs eight batches of 24 frames after warmup and waits for the GPU at the end of each batch. The report lists mean frame time and the slowest batch average. These offscreen measurements exclude presentation, vertical sync, image decoding and physical input. For display timing run `.\dist\Test-GlassLab.cmd` on the target machine. Add `--offscreen` to skip fullscreen tests.
 
-## Границы предварительной версии
+## License
 
-Уровни вложения в `Studio` ограничены ресурсами устройства и бюджетом кадра. Рендерер может принять готовое изображение от приложения. Захват чужих окон, управление аудиоустройствами, Wi-Fi, Bluetooth и вывод HDR в лаборатории отсутствуют. Частоту кадров на телевизорах и бюджетных GPU нужно измерять на целевых устройствах.
-
-Для локальной разработки используется соседний каталог. Перед публикацией двух репозиториев нужно проверить комплект лицензий зависимостей и закрепить ссылку потребителя на опубликованную версию библиотеки.
-
-## Ресурсы рендерера
-
-`Studio::draw` самостоятельно отправляет кадр в очередь. Для добавления команд измерения или интеграции с другим рендерером есть `Studio::encode`. Перед следующим кадром того же `Studio` нужно отправить записанные команды через `Queue::submit`. При освобождении окна вызовите `Studio::release_targets()`. При следующей отрисовке размеры и содержимое текстур восстановятся. У низкоуровневого `Renderer` есть одноимённый метод для освобождения ссылок на входную текстуру и кэш размытия.
-
-## Лицензия
-
-Собственный код, документация и примеры Glass Lab доступны на выбор по [MIT](LICENSE-MIT) или [Apache License 2.0](LICENSE-APACHE). Можно выбрать любую из двух лицензий, в том числе для коммерческого использования. Вклад в проект принимается на тех же условиях двойного лицензирования.
-
-Сторонние компоненты сохраняют свои лицензии. Сведения об SDL и других зависимостях приведены в [THIRD_PARTY.md](THIRD_PARTY.md). Условия Auralis не распространяются на независимое использование Glass Lab.
+Glass Lab code, documentation and examples are available under either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). Both permit commercial use. Contributions use the same dual license. [Third-party components](THIRD_PARTY.md) retain their own licenses. Auralis licensing terms do not apply to standalone use of Glass Lab.

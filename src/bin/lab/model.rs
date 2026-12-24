@@ -2,7 +2,7 @@ use super::{fluid::Fluid, pad::Action, quick::Quick};
 use glass_lab::{
     Profile, Reveal,
     optics::{Animated, Glass, Rect, Shape, Spring, Vec2},
-    view::Size,
+    view::{OpticalModel, Size},
 };
 use std::io;
 
@@ -19,6 +19,7 @@ pub enum Hit {
     Save,
     Slider(usize),
     Mode(bool),
+    Optics,
     Lens,
     Menu,
     Switch,
@@ -76,6 +77,7 @@ pub struct Lab {
     pub backdrop: u32,
     pub photo: bool,
     pub profile: Profile,
+    pub optical_model: OpticalModel,
     pub merge: Animated,
     pub morph: Animated,
     pub switch_mix: Animated,
@@ -122,6 +124,7 @@ impl Lab {
             backdrop: 0,
             photo: false,
             profile: Profile::default(),
+            optical_model: OpticalModel::Enhanced,
             merge: at(0.),
             morph: at(0.),
             switch_mix: at(0.),
@@ -285,6 +288,14 @@ impl Lab {
             .map(|(_, h)| *h)
     }
     pub fn activate(&mut self, h: Hit) {
+        // Compare the same frame, including focus and any menu selection.
+        if h == Hit::Optics {
+            self.optical_model = match self.optical_model {
+                OpticalModel::Enhanced => OpticalModel::Classic,
+                OpticalModel::Classic => OpticalModel::Enhanced,
+            };
+            return;
+        }
         if matches!(
             h,
             Hit::Tab(_) | Hit::Reset | Hit::Menu | Hit::Paper(_) | Hit::Switch
@@ -405,7 +416,9 @@ impl Lab {
         }
         let p = self.cursor;
         let h = self.hit(p);
-        self.focus = None;
+        if h != Some(Hit::Optics) {
+            self.focus = None;
+        }
         match h {
             Some(hit @ Hit::Level(i)) => {
                 self.activate(hit);
@@ -504,6 +517,7 @@ impl Lab {
         }
         match a {
             Freeze => self.frozen = !self.frozen,
+            ToggleOptics => self.activate(Hit::Optics),
             Step => {
                 self.frozen = true;
                 self.advance(1. / 60.);
@@ -640,6 +654,51 @@ impl Lab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compare_optics_on_a_frozen_frame() {
+        use crate::View;
+        use winit::keyboard::KeyCode;
+
+        let mut lab = Lab::new((720, 450));
+        lab.activate(Hit::Tab(4));
+        lab.activate(Hit::Mixer);
+        lab.set_profile(Profile::matte());
+        lab.adjust(1, 0.63);
+        lab.update(0.1);
+        lab.command(Action::Freeze);
+        lab.focus = Some(2);
+        let profile = lab.profile;
+        assert_eq!(lab.optical_model, OpticalModel::Enhanced);
+        assert!(View::keyboard(&mut lab, KeyCode::KeyV, false));
+        assert!(!View::keyboard(&mut lab, KeyCode::KeyV, true));
+        assert_eq!(lab.optical_model, OpticalModel::Classic);
+        lab.draw("DX12");
+        let button = lab.targets.iter().find(|t| t.1 == Hit::Optics).unwrap().0;
+        lab.move_to(button.center());
+        lab.press();
+        lab.release();
+        assert_eq!(lab.optical_model, OpticalModel::Enhanced);
+        assert_eq!(lab.profile, profile);
+        assert_eq!(lab.focus, Some(2));
+        assert_eq!(lab.active, 4);
+        assert!(lab.quick.open() && lab.frozen);
+
+        lab.activate(Hit::Hide);
+        lab.command(Action::ToggleOptics);
+        lab.draw("DX12");
+        assert_eq!(lab.optical_model, OpticalModel::Classic);
+        assert!(lab.hidden && lab.frozen);
+        assert!(!lab.targets.iter().any(|t| t.1 == Hit::Optics));
+        lab.activate(Hit::Hide);
+        lab.reference_layout = true;
+        for i in 0..SCENES {
+            lab.activate(Hit::Tab(i));
+            lab.draw("DX12");
+            assert!(!lab.targets.iter().any(|t| t.1 == Hit::Optics));
+        }
+    }
+
     #[test]
     fn menu_drag_has_weight_and_does_not_toggle_on_release() {
         let mut lab = Lab::new((1600, 900));

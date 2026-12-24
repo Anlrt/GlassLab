@@ -1,0 +1,50 @@
+# Glass Lab changelog
+
+[Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
+
+## 0.3.1 · Unreleased
+
+- [Enhanced](src/view/enhanced.wgsl) is now the default optical model. Red, green and blue rays bend at different angles along curved edges. Reflections grow stronger at grazing angles, while magnification stays subtle in the center. [Compare both models](docs/optics.png).
+- The shader computes how much of each edge pixel falls inside the shape and filters fine lines along the refracted ray. Highlights follow the light source. Shadows combine a broad penumbra with a narrow contact shadow. The model uses artist-tuned parameters and samples only the source texture.
+- Press **P** to pause, then **V** or **Start/Menu** to switch between Enhanced and [Classic (0.3.0)](src/view/native.wgsl). The material inspector offers the same switch. Both models share the current profile, object positions and animation state. The selection lasts for the session.
+- The [stress test](GUIDE.md#автоматическая-проверка) now records GPU timings for both models on identical frames in `optics.csv` when hardware timestamps are available.
+
+## 0.3.0
+
+- Press **5** for the Quick Settings demo. Its sliders, toggles and mixer run entirely inside Glass Lab. The panel uses three optical passes, or five with the mixer open.
+- `Drawing::push_layer()` adds glass and flat graphics above the existing composition. A nested menu can refract text or a slider track from an earlier layer.
+- The [compositor](src/view/stack.rs) uses at most two full-size intermediate textures at any depth. Geometry buffers scale with scene complexity. Layers share a glyph atlas and a text buffer. Background and upper layers have separate blur caches.
+- The compositor reuses unchanged layers, limits copies to the previous layer’s bounds and blurs only regions reachable by refracted rays. It folds text-only and flat graphics layers into the preceding pass.
+- `Studio::draw_over` and `Studio::encode_over` accept an application texture. The stress test compares swapping GPU textures with regenerating wallpaper. The display test logs the active monitor’s refresh rate for each interval.
+
+## 0.2.4
+
+- In two-pass scenes, `Studio` retains the lower layer in an existing intermediate texture. Text changes above the glass can skip that layer. Moving the lens redraws its old and new bounds, including shadows. Changes to scale, background, underlay or most of the layer trigger a full redraw. The final frame is always complete.
+- Text and outlines share a pass with their glass layer. Unchanged geometry stays on the GPU. Blur pass count follows the maximum filter width in physical pixels. The wgpu allocator uses smaller blocks.
+- Minimizing the window frees size-dependent textures. After device loss, Glass Lab retries device creation with a delay and retains scene, profile and input state. Restoring an imported background requires the original file at the same path.
+- [Automated checks](GUIDE.md#автоматическая-проверка) cover frame times, GPU timings, memory use and loads of 10 to 500 independent objects.
+
+## 0.2.3
+
+- **Tab** toggles the interface once per press. Ignored repeats no longer request frames. Arrow keys still repeat.
+- The FPS counter measures complete intervals between calls to `Present`. The [frame log](GUIDE.md#проверка-частоты-кадров) helps compare performance with the interface visible and hidden.
+- A dedicated shader draws the background. The renderer reuses buffers for unchanged text and controls. Light blur uses two texture levels and builds more on demand.
+- Glass Lab retains the intermediate texture and overlay resources for up to three seconds for quick toggling. Resizing or minimizing releases them. Library users can call `Studio::release_overlay()` directly.
+
+## 0.2.2
+
+- The lens, droplets and switch keep a rounded leading edge and stretch slightly at the rear. A few short, damped oscillations restore the shape after motion stops. The menu moves with less inertia. [View the merge scene](docs/merge.png).
+- The [`Glass::flow`](src/optics.rs) vector gives the direction of motion and the strength of the asymmetry. Combined with `Glass::deform`, it preserves a droplet’s area. `Glass::contains` tests points against the deformed outline in logical coordinates.
+
+## 0.2.1
+
+- The lens magnifies less at the center. Stronger edge refraction and dispersion make the switch track bend visibly under the knob.
+- Frosted glass reconstructs detail more smoothly from downsampled backgrounds. Blur reaches the menu edges. Small controls have gentler highlights, and lighting follows the pointer with a slight delay.
+- The lens stretches along its motion while preserving area. Nearby droplets deform as they approach and settle after the bridge breaks. A [spring model](src/bin/lab/fluid.rs) simulates inertia.
+- Drag an open menu by its title or move it with a stick. Its width, height and text follow at different speeds.
+
+## 0.2.0
+
+- Glass Lab gained its own Rust and WGSL renderer. The [optics module](src/optics.rs) defines shapes, materials and smoothly merging groups. The [shader](src/view/native.wgsl) computes surface slope, refraction, dispersion, background reflections, edge coverage and soft shadows. Frosted glass reuses cached, downsampled backgrounds. [Spring animations](src/motion.rs) preserve velocity when the target changes.
+- Four scenes demonstrate lens refraction, droplet merging, menu text motion and distortion of a switch track under a transparent knob. **L** simplifies the controls.
+- **P** pauses and resumes the simulation. Press **.** while paused to advance by 1/60 of a second.

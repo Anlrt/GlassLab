@@ -79,7 +79,7 @@ impl FrameLog {
         )?;
         writeln!(
             file,
-            "time_ms,interval_ms,scene,auto,ui_visible,layered,focused,occluded,width,height,tab_repeats,presents,fps,max_gap_ms,max_acquire_ms,max_encode_ms,max_present_ms,p95_gap_ms,p99_gap_ms,interrupted,refresh_millihertz,mixer_open"
+            "time_ms,interval_ms,scene,auto,ui_visible,layered,focused,occluded,width,height,tab_repeats,presents,fps,max_gap_ms,max_acquire_ms,max_encode_ms,max_present_ms,p95_gap_ms,p99_gap_ms,interrupted,refresh_millihertz,mixer_open,optics"
         )?;
         let start = Instant::now();
         Ok(Self {
@@ -142,7 +142,7 @@ impl FrameLog {
         lab.refresh_millihertz = hz;
         writeln!(
             self.file,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{fps:.2},{gap:.3},{wait:.3},{encode:.3},{present:.3},{p95:.3},{p99:.3},{},{hz},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{fps:.2},{gap:.3},{wait:.3},{encode:.3},{present:.3},{p95:.3},{p99:.3},{},{hz},{},{:?}",
             (now - self.start).as_millis(),
             interval.as_millis(),
             lab.active + 1,
@@ -156,7 +156,8 @@ impl FrameLog {
             self.repeats,
             self.frames,
             self.interrupted || occluded,
-            lab.active == 4 && lab.quick.open()
+            lab.active == 4 && lab.quick.open(),
+            lab.optical_model
         )?;
         self.gaps.clear();
         self.interrupted = false;

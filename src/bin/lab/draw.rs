@@ -2,7 +2,7 @@ use super::model::{Hit, Lab, TRAVEL};
 use glass_lab::{
     Profile,
     optics::{Glass, Material, Rect, Scene, Shape, Vec2},
-    view::{Canvas, Drawing, Ink},
+    view::{Canvas, Drawing, Ink, OpticalModel},
 };
 pub(super) const WHITE: Ink = Ink(0xf8fcff, 1.);
 pub(super) const SOFT: Ink = Ink(0xd3e0f6, 1.);
@@ -418,9 +418,11 @@ impl Lab {
                 ("Крестовина", "Выбор и настройка параметра"),
                 ("A  /  B", "Действие  /  назад"),
                 ("X  /  Y", "Сброс  /  анимация"),
+                ("V  /  Start, Menu", "Сравнить оптику с версией 0.3.0"),
             ];
-            let step = 390. / shortcuts.len() as f32;
-            for (j, (a, d)) in shortcuts.into_iter().enumerate() {
+            let count = shortcuts.len() - usize::from(self.reference_layout);
+            let step = 390. / count as f32;
+            for (j, (a, d)) in shortcuts.into_iter().take(count).enumerate() {
                 let row = y + 106. + j as f32 * step;
                 c.text(a, [x + 38., row], 16., MINT, true, 0.);
                 c.text(d, [x + 230., row], 17., WHITE, false, 0.);
@@ -624,12 +626,32 @@ impl Lab {
         if self.focus == Some(0) {
             c.outline(row, 23., 2., MINT);
         }
+        let (first, spacing) = if self.reference_layout {
+            (159., 69.)
+        } else {
+            let button = b(x, y + 137., width, 42.);
+            let (key, key_width) = if self.pad { ("Menu", 54.) } else { ("V", 28.) };
+            let cap = b(x + width - key_width - 10., button.y + 8., key_width, 26.);
+            let label = match self.optical_model {
+                OpticalModel::Enhanced => "Улучшенная",
+                OpticalModel::Classic => "Классика 0.3.0",
+            };
+            let baseline = button.center().y - 1.;
+            c.fill(button, 21., Ink(0x000b1d, 0.32));
+            c.outline(button, 21., 1., Ink(MINT.0, 0.24));
+            c.text("Оптика", [x + 16., baseline], 17., WHITE, true, 0.);
+            c.text(label, [cap.x - 12., baseline], 16., MINT, true, 1.);
+            c.fill(cap, 9., Ink(SOFT.0, 0.14));
+            c.text(key, [cap.center().x, baseline], 15., WHITE, true, 0.5);
+            self.targets.push((button, Hit::Optics));
+            (202., 59.)
+        };
         let values = self.values();
         for (i, name) in ["Преломление", "Глубина", "Размытие", "Дисперсия", "Блик"]
             .iter()
             .enumerate()
         {
-            let y = y + 159. + 69. * i as f32;
+            let y = y + first + spacing * i as f32;
             let v = values[i];
             let value = match i {
                 1 => format!("{:.0} pt", self.profile.depth),

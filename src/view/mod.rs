@@ -6,7 +6,7 @@ mod native;
 mod stack;
 use crate::optics::Scene;
 pub use ink::{Canvas, Ink};
-pub use native::{Frame, Renderer};
+pub use native::{Frame, OpticalModel, Renderer};
 use std::io;
 use std::path::Path;
 use wgpu::*;
@@ -244,6 +244,16 @@ impl Studio {
         self.backdrop = None;
         self.cache = None;
     }
+    /// Select a shading model for the entire composition, including future
+    /// layers. The material profile, cached wallpaper and geometry survive.
+    pub fn set_optical_model(&mut self, model: OpticalModel) {
+        self.stack.set_optical_model(model);
+    }
+
+    pub fn optical_model(&self) -> OpticalModel {
+        self.stack.optical_model()
+    }
+
     pub fn draw(&mut self, gpu: &Gpu, target: &TextureView, frame: &Drawing) {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.encode(gpu, &mut encoder, target, frame);

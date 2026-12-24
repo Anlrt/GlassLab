@@ -90,6 +90,7 @@ impl super::View {
                 v.lab.backdrop,
                 v.lab.layout.size,
                 v.lab.profile,
+                v.lab.optical_model,
                 v.lab.hidden,
                 v.lab.frozen,
                 v.lab.auto,
@@ -121,6 +122,11 @@ impl super::View {
         let g = self.graphics.as_ref().unwrap();
         g.gpu.wait();
         g.check()?;
+        if g.studio.optical_model() != self.lab.optical_model {
+            return Err(io::Error::other(
+                "Optical model lost during device recovery",
+            ));
+        }
         self.suspend();
         if self.repaint()? || self.graphics.is_some() {
             return Err(io::Error::other("Suspended view still drawing"));
@@ -131,6 +137,9 @@ impl super::View {
         }
         let g = self.graphics.as_ref().unwrap();
         g.gpu.wait();
+        if g.studio.optical_model() != self.lab.optical_model {
+            return Err(io::Error::other("Optical model lost after resume"));
+        }
         g.check()
     }
 }
