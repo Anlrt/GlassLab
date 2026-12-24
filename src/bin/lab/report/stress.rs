@@ -1,8 +1,8 @@
 //! Repeatable single-pass throughput test. No window, readback or input.
 use glass_lab::{
     optics::{Glass, Material, Rect, Shape, Vec2},
-    view::{Capture, Drawing, Gpu, Size, Studio},
-    wgpu::PollType,
+    view::{Capture, Drawing, Gpu, RGBA, Size, Studio},
+    wgpu::{Extent3d, PollType, TextureDescriptor, TextureDimension, TextureUsages, TextureView},
 };
 use std::fs::File;
 use std::io::{self, Write};
@@ -19,6 +19,7 @@ enum Case {
     Static,
     Moving,
     ChangingBackdrop,
+    ChangingTexture,
 }
 
 impl Case {
@@ -27,8 +28,33 @@ impl Case {
             Self::Static => "static",
             Self::Moving => "moving",
             Self::ChangingBackdrop => "moving+wallpaper",
+            Self::ChangingTexture => "moving+texture",
         }
     }
+}
+
+// Render the same two backgrounds as moving+wallpaper, once before warmup.
+// The measured batches switch full-resolution sources already on the GPU.
+fn backgrounds(gpu: &Gpu, stage: &mut Studio, size: Size) -> [TextureView; 2] {
+    [0, 1].map(|key| {
+        let texture = gpu.device.create_texture(&TextureDescriptor {
+            label: Some("Pre-rendered stress background"),
+            size: Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: RGBA,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        stage.draw(gpu, &view, &Drawing::new(size, size.1 as f32 / 1080., key));
+        view
+    })
 }
 
 // Fill the same fraction of each cell, with room for motion on all sides.
@@ -74,6 +100,7 @@ pub(super) fn run(gpu: &Gpu, stage: &mut Studio, out: &Path, report: &mut File) 
          Fixed 1080p layout, 62% of cell width and height, half clear and half frosted.\n\
          static = forced redraw of one snapshot, moving = rebuild geometry over cached wallpaper,\n\
          moving+wallpaper = same motion plus alternating procedural wallpapers (includes generation).\n\
+         moving+texture = 500 moving tiles over two alternating external GPU textures (excludes generation).\n\
          Offscreen wall time including CPU work and GPU wait per batch, no Present or VSync.\n\
          Exclude one warmup batch. Up to {BATCHES} batches of {FRAMES} frames, soft limit {} ms per case.\n\
          Timings are ms/frame. Slowest batch is a batch average, not the worst single frame.",
@@ -84,7 +111,12 @@ pub(super) fn run(gpu: &Gpu, stage: &mut Studio, out: &Path, report: &mut File) 
         let image = Capture::new(gpu, size);
         for grid @ (cols, rows) in GRIDS {
             let objects = cols * rows;
-            for case in [Case::Static, Case::Moving, Case::ChangingBackdrop] {
+            for case in [Case::Static, Case::Moving, Case::ChangingBackdrop]
+                .into_iter()
+                .chain((objects == 500).then_some(Case::ChangingTexture))
+            {
+                let sources =
+                    matches!(case, Case::ChangingTexture).then(|| backgrounds(gpu, stage, size));
                 let mut drawing = tiles(size, grid, case, 0);
                 let mut elapsed = Duration::ZERO;
                 let mut slowest = Duration::ZERO;
@@ -96,7 +128,12 @@ pub(super) fn run(gpu: &Gpu, stage: &mut Studio, out: &Path, report: &mut File) 
                         if !matches!(case, Case::Static) {
                             drawing = tiles(size, grid, case, frame);
                         }
-                        stage.draw(gpu, image.target(), &drawing);
+                        if let Some(sources) = &sources {
+                            let content = &sources[(frame % 2) as usize];
+                            stage.draw_over(gpu, image.target(), &drawing, content, true);
+                        } else {
+                            stage.draw(gpu, image.target(), &drawing);
+                        }
                     }
                     gpu.device
                         .poll(PollType::Wait {
@@ -177,6 +214,23 @@ fn memory(gpu: &Gpu, stage: &mut Studio, out: &Path, report: &mut File) -> io::R
             // Drop the output target before polling to measure retained Studio resources.
             stage.draw(gpu, Capture::new(gpu, size).target(), &drawing);
             snapshot(cycle, size, "layered")?;
+            if size != SMALL {
+                // Identical frost on each plane isolates storage growth with depth.
+                for (depth, phase) in [(3, "depth_3"), (6, "depth_6")] {
+                    while drawing.layers.len() + 2 < depth {
+                        let x = 720. + 24. * drawing.layers.len() as f32;
+                        drawing
+                            .push_layer()
+                            .scene
+                            .add(Glass::new(Rect::new(x, 460., 360., 160.)).material(frosted));
+                    }
+                    stage.draw(gpu, Capture::new(gpu, size).target(), &drawing);
+                    snapshot(cycle, size, phase)?;
+                }
+                drawing.layers.clear();
+                stage.draw(gpu, Capture::new(gpu, size).target(), &drawing);
+                snapshot(cycle, size, "back_to_two")?;
+            }
             stage.release_overlay();
             snapshot(cycle, size, "after_release_overlay")?;
         }
@@ -186,7 +240,8 @@ fn memory(gpu: &Gpu, stage: &mut Studio, out: &Path, report: &mut File) -> io::R
     writeln!(
         report,
         "memory.csv tracks the wgpu allocator after GPU completion, excluding the capture target.\n\
-         Three cycles on one Studio: 1080p, 4K, 720p. Drop the frosted overlay at each size,\n\
+         Three cycles on one Studio: 1080p, 4K, 720p. At 1080p and 4K compare 2, 3 and 6 optical passes.\n\
+         Each upper pass uses the same frost radius. Release overlay resources at each size,\n\
          then release remaining targets after 720p. Reserved blocks can persist for reuse.\n\
          These counters cover allocator-managed resources only and do not measure total VRAM."
     )?;
@@ -204,26 +259,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_tiles_are_visible_and_move_identically_in_both_dynamic_cases() {
+    fn all_tiles_are_visible_and_move_identically_in_dynamic_cases() {
         for grid in GRIDS {
             let size = (3840, 2160);
             let fixed = tiles(size, grid, Case::Static, 0);
             let moving = tiles(size, grid, Case::Moving, 1);
             let changed = tiles(size, grid, Case::ChangingBackdrop, 1);
+            let external = tiles(size, grid, Case::ChangingTexture, 1);
             assert_eq!(fixed.scale, 2.);
             assert_eq!(moving.backdrop, fixed.backdrop);
             assert_ne!(moving.backdrop, changed.backdrop);
             let layers = moving.scene.layers();
             assert_eq!(layers.len(), (grid.0 * grid.1) as usize);
-            for ((layer, original), other) in layers
-                .iter()
-                .zip(fixed.scene.layers())
-                .zip(changed.scene.layers())
-            {
+            for (i, layer) in layers.iter().enumerate() {
                 assert_eq!(layer.parts.len(), 1);
                 let rect = layer.parts[0].rect;
-                assert_eq!(rect, other.parts[0].rect);
-                assert_ne!(rect, original.parts[0].rect);
+                assert_eq!(rect, changed.scene.layers()[i].parts[0].rect);
+                assert_eq!(rect, external.scene.layers()[i].parts[0].rect);
+                assert_ne!(rect, fixed.scene.layers()[i].parts[0].rect);
                 assert!(rect.x >= 0. && rect.x + rect.width <= 1920.);
                 assert!(rect.y >= 0. && rect.y + rect.height <= 1080.);
             }

@@ -99,15 +99,19 @@ impl Canvas {
     }
 }
 
-// The two lists share a GPU buffer. Keep the commands from just its last
-// upload, including the boundary between the two paint passes.
+// All planes share the same atlas and a single upload. Writing a separate list
+// to the same buffer for every pass would overwrite earlier draws on submission.
+#[derive(Default)]
+struct List {
+    items: Vec<Item>,
+    range: std::ops::Range<u32>,
+    unchanged: bool,
+}
 #[derive(Default)]
 struct Prepared {
     layout: Option<(u32, u32)>,
     scale: f32,
-    below: Vec<Item>,
-    above: Vec<Item>,
-    split: u32,
+    lists: Vec<List>,
 }
 
 pub(super) struct Brush {
@@ -339,42 +343,34 @@ impl Brush {
             }
         }
     }
-    pub fn prepare(
-        &mut self,
-        device: &Device,
-        queue: &Queue,
-        layout: (u32, u32),
-        k: f32,
-        below: &Canvas,
-        above: &Canvas,
-    ) -> (std::ops::Range<u32>, std::ops::Range<u32>, bool) {
-        if below.0.is_empty() && above.0.is_empty() {
-            // An empty layer also replaces any previously retained underlay.
-            let empty = self.prepared.below.is_empty();
-            if !empty {
-                self.prepared.below.clear();
-                self.prepared.layout = None;
-            }
-            return (0..0, 0..0, empty);
-        }
+    pub fn prepare(&mut self, device: &Device, queue: &Queue, frame: &super::Drawing) {
+        let layout = frame.size;
+        let k = frame.scale;
         if self.pen[1] > ATLAS - 500 {
             self.cache.clear();
             self.pen = [0; 3];
-            // Repacking can assign new UVs to the very same glyphs.
             self.prepared.layout = None;
         }
-        let last = &self.prepared;
-        let same_below = last.layout == Some(layout) && last.scale == k && last.below == below.0;
-        if same_below && last.above == above.0 {
-            return (0..last.split, last.split..self.instances.len() as u32, true);
+        let count = 2 + frame.layers.len();
+        let same = self.prepared.layout == Some(layout) && self.prepared.scale == k;
+        let mut dirty = self.prepared.lists.len() != count;
+        self.prepared.lists.resize_with(count, List::default);
+        for (list, (_, canvas)) in self.prepared.lists.iter_mut().zip(frame.planes()) {
+            list.unchanged = same && list.items == canvas.0;
+            dirty |= !list.unchanged;
+        }
+        if !dirty {
+            return;
         }
         self.instances.clear();
-        self.append(queue, k, below);
-        let split = self.instances.len() as u32;
-        self.append(queue, k, above);
-        if self.instances.is_empty() {
-            self.prepared.layout = None;
-            return (0..0, 0..0, false);
+        for (i, (_, canvas)) in frame.planes().enumerate() {
+            let start = self.instances.len() as u32;
+            self.append(queue, k, canvas);
+            let list = &mut self.prepared.lists[i];
+            list.range = start..self.instances.len() as u32;
+            if !list.unchanged {
+                list.items.clone_from(&canvas.0);
+            }
         }
         let bytes = bytemuck::cast_slice::<Quad, u8>(&self.instances);
         if bytes.len() as u64 > self.buffer.size() {
@@ -392,14 +388,33 @@ impl Brush {
                 bytemuck::cast_slice(&[layout.0 as f32, layout.1 as f32, 0., 0.]),
             );
         }
-        queue.write_buffer(&self.buffer, 0, bytes);
+        if !bytes.is_empty() {
+            queue.write_buffer(&self.buffer, 0, bytes);
+        }
         self.prepared.layout = Some(layout);
         self.prepared.scale = k;
-        self.prepared.split = split;
-        self.prepared.below.clone_from(&below.0);
-        self.prepared.above.clone_from(&above.0);
-        (0..split, split..self.instances.len() as u32, same_below)
     }
+
+    pub fn list(&self, index: usize) -> (std::ops::Range<u32>, bool) {
+        let list = &self.prepared.lists[index];
+        (list.range.clone(), list.unchanged)
+    }
+
+    // Include rotated lines, bent glyphs and the antialias fringe in ink.wgsl.
+    pub fn extend_bounds(&self, range: std::ops::Range<u32>, bounds: &mut super::stack::Bounds) {
+        for q in &self.instances[range.start as usize..range.end as usize] {
+            let [x, y, w, h] = q.rect;
+            let half = Vec2::new(w.abs(), h.abs()) * 0.5 + 1.5;
+            let extent = if q.param[2] == 0. {
+                half
+            } else {
+                let (s, c) = q.param[2].sin_cos();
+                half * c.abs() + Vec2::new(half.y, half.x) * s.abs()
+            };
+            bounds.include(Vec2::new(x, y) - extent, Vec2::new(x, y) + extent);
+        }
+    }
+
     pub fn paint(&self, pass: &mut RenderPass<'_>, range: std::ops::Range<u32>) {
         if range.is_empty() {
             return;

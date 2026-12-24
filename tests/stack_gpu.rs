@@ -1,0 +1,178 @@
+//! Compare the bounded compositor against full repaints into distinct textures.
+#![cfg(feature = "drawing")]
+use glass_lab::optics::{Glass, Material, Rect, Shadow};
+use glass_lab::view::{self, Capture, Drawing, Gpu, Ink, Size, Studio};
+use glass_lab::wgpu::*;
+use std::io;
+
+fn surface(gpu: &Gpu, size: Size) -> TextureView {
+    gpu.device
+        .create_texture(&TextureDescriptor {
+            label: Some("Stack reference"),
+            size: Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: view::RGBA,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
+fn picture(size: Size, depth: usize, edit: usize) -> Drawing {
+    let mut f = Drawing::new(size, if edit == 9 { 1.15 } else { 1. }, 2);
+    for i in 0..depth {
+        let (scene, ink) = match i {
+            0 => (&mut f.scene, &mut f.underlay),
+            1 => (&mut f.accents, &mut f.ink),
+            _ => {
+                let plane = f.push_layer();
+                (&mut plane.scene, &mut plane.ink)
+            }
+        };
+        let x = 70. + (i % 5) as f32 * 23. + if edit == i + 1 { 38. } else { 0. };
+        let mat = Material {
+            frost: if i % 3 == 2 { 0. } else { 8. + i as f32 },
+            shadow: Shadow {
+                offset_y: 1.,
+                blur: 4.,
+                opacity: 0.24,
+            },
+            ..Material::clear()
+        };
+        if !(edit == 10 && i == 2) {
+            scene.add(Glass::new(Rect::new(x, 58., 110., 110.)).material(mat));
+        }
+        ink.line([x, 102.], [x + 71., 170.], 3., Ink(0xc189fe, 0.8));
+        ink.reveal_text("Стекло", [x + 2., 194.], 17., Ink(0xffcc88, 1.), 1.1, 0.3);
+        if i == 2 && edit != 11 {
+            ink.dot(380., 17., 5., Ink(0x44aacc, 1.));
+        }
+    }
+    f
+}
+
+// A deliberately slow reference. Each upper plane samples a complete copy
+// of the previous image, without sharing any scratch pixels across passes.
+fn full(gpu: &Gpu, studio: &mut Studio, out: &Capture, mut f: Drawing, source: &TextureView) {
+    let mut planes = std::mem::take(&mut f.layers);
+    planes.insert(
+        0,
+        view::OpticalLayer {
+            scene: std::mem::take(&mut f.accents),
+            ink: std::mem::take(&mut f.ink),
+        },
+    );
+    let mut input = surface(gpu, f.size);
+    studio.draw_over(gpu, &input, &f, source, true);
+    let n = planes.len();
+    for (i, plane) in planes.into_iter().enumerate() {
+        let mut next = Drawing::new(f.size, f.scale, 0);
+        next.accents = plane.scene;
+        // Force full mip construction in the reference. The quad bounds
+        // reach both corners but the shapes and their shadows are invisible.
+        if !next.accents.is_empty() {
+            let marker = Material {
+                shadow: Shadow {
+                    offset_y: 0.,
+                    blur: 12.,
+                    opacity: 0.,
+                },
+                ..Material::clear()
+            };
+            for (x, y) in [
+                (-8., -8.),
+                (
+                    f.size.0 as f32 / f.scale + 5.,
+                    f.size.1 as f32 / f.scale + 5.,
+                ),
+            ] {
+                next.accents
+                    .add(Glass::new(Rect::new(x, y, 2., 2.)).material(marker));
+            }
+        }
+        next.ink = plane.ink;
+        let output = if i + 1 == n {
+            out.target().clone()
+        } else {
+            surface(gpu, f.size)
+        };
+        studio.draw_over(gpu, &output, &next, &input, true);
+        input = output;
+    }
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and Windows fonts"]
+fn deep_stack_matches_separate_passes() -> io::Result<()> {
+    let gpu = Gpu::new(&view::instance(), None)?;
+    let mut cached = Studio::new(&gpu.device, view::RGBA);
+    let mut reference = Studio::new(&gpu.device, view::RGBA);
+    for size in [(413, 245), (411, 277)] {
+        let a = Capture::new(&gpu, size);
+        let b = Capture::new(&gpu, size);
+        let sources = [surface(&gpu, size), surface(&gpu, size)];
+        for (i, view) in sources.iter().enumerate() {
+            reference.draw(&gpu, view, &Drawing::new(size, 1., i as u32));
+        }
+        for (step, (depth, edit)) in [
+            (3, 0),
+            (6, 0),
+            (6, 0),
+            (6, 6),
+            (6, 5),
+            (6, 3),
+            (6, 1),
+            (6, 0),
+            (6, 10),
+            (6, 11),
+            (6, 9),
+            (2, 0),
+            (4, 0),
+            (12, 0),
+            (12, 0),
+            (12, 0),
+            (12, 0),
+            (12, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let source = &sources[usize::from(step >= 14)];
+            let dirty = step == 15;
+            if dirty {
+                reference.draw(&gpu, source, &Drawing::new(size, 1., 2));
+            }
+            if step == 16 {
+                cached.release_overlay();
+            }
+            if step == 17 {
+                cached.release_targets();
+            }
+            cached.draw_over(&gpu, a.target(), &picture(size, depth, edit), source, dirty);
+            full(&gpu, &mut reference, &b, picture(size, depth, edit), source);
+            let actual = a.read(&gpu)?;
+            let expected = b.read(&gpu)?;
+            let diff = actual
+                .enumerate_pixels()
+                .find(|&(x, y, p)| *p != expected[(x, y)]);
+            assert!(
+                diff.is_none(),
+                "size={size:?} step={step} depth={depth} first difference {diff:?}"
+            );
+        }
+        let f = picture(size, 6, 0);
+        cached.draw(&gpu, a.target(), &f);
+        reference.draw(&gpu, b.target(), &f);
+        assert!(
+            a.read(&gpu)? == b.read(&gpu)?,
+            "external to built-in background"
+        );
+    }
+    Ok(())
+}

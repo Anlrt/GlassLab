@@ -1,5 +1,5 @@
 //! GPU-only timings. A separate run keeps instrumentation out of the CPU benchmark.
-use super::{Capture, Gpu, Hit, Lab, Studio, Vec2};
+use super::{BENCHMARKS, Capture, Gpu, Hit, Lab, Studio, Vec2, prepare_scene};
 use glass_lab::wgpu::*;
 use std::io::{self, Write};
 use std::path::Path;
@@ -53,34 +53,24 @@ pub(super) fn profile(
     )?;
     for size @ (w, h) in [(1920, 1080), (3840, 2160)] {
         let target = Capture::new(gpu, size);
-        for (index, label) in [
-            "lens",
-            "merge",
-            "menu",
-            "switch",
-            "local-motion",
-            "foreground",
-        ]
-        .iter()
-        .enumerate()
+        for (scene, label, ticks) in BENCHMARKS
+            .into_iter()
+            .chain([(0, "local-motion", 0), (0, "foreground", 0)])
         {
             let mut lab = Lab::new(size);
-            if index < 4 {
-                lab.activate(Hit::Tab(index));
+            if !matches!(label, "local-motion" | "foreground") {
                 lab.activate(Hit::Auto);
             }
             // Settle layout and ensure all samples use an already warm backdrop.
-            for _ in 0..60 {
-                lab.update(1. / 120.);
-            }
+            prepare_scene(&mut lab, scene, ticks.max(60));
             for _ in 0..6 {
                 lab.update(1. / 120.);
                 stage.draw(gpu, target.target(), &lab.draw(&gpu.name));
             }
             for i in 0..FRAMES {
-                if index == 4 {
+                if label == "local-motion" {
                     lab.aim(lab.layout.center + Vec2::from_angle(i as f32 * 0.1) * 90.);
-                } else if index == 5 {
+                } else if label == "foreground" {
                     lab.fps = 100 + i;
                 }
                 lab.update(1. / 120.);

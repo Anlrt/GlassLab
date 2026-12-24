@@ -40,6 +40,21 @@ struct Batch {
     parts: Vec<Part>,
 }
 impl Batch {
+    fn ray_bounds(&self) -> [f32; 4] {
+        let mut min = Vec2::splat(f32::INFINITY);
+        let mut max = -min;
+        for surface in &self.surfaces {
+            let [x, y, r, b] = surface.bounds;
+            // In native.wgsl tangent <= 1/eta <= 1.61. Including the
+            // interior lens and both colour offsets gives a maximum
+            // shift of (1.61 * 1.265 + 0.105 + 0.228) * depth.
+            let pad = 2.5 * surface.optics[1] + 2.;
+            min = min.min(Vec2::new(x, y) - pad);
+            max = max.max(Vec2::new(r, b) + pad);
+        }
+        [min.x, min.y, max.x, max.y]
+    }
+
     fn prepare(&mut self, scene: &Scene, scale: f32, size: Size) {
         self.surfaces.clear();
         self.parts.clear();
@@ -148,13 +163,24 @@ struct Bindings {
     group: BindGroup,
 }
 
+pub(super) enum PassKind<'a> {
+    Base {
+        retained: bool,
+    },
+    Upper {
+        frost: &'a mut Frost,
+        // The destination still contains the image from two passes back.
+        // Only the previous pass's contribution needs copying before painting.
+        patch: Option<[u32; 4]>,
+    },
+}
+
 pub struct Renderer {
     pub(super) format: TextureFormat,
     pipeline: RenderPipeline,
     backdrop: RenderPipeline,
     sampler: Sampler,
     frost: Frost,
-    is_overlay: bool,
     viewport: Buffer,
     last_viewport: Option<[f32; 4]>,
     surfaces: Buffer,
@@ -230,7 +256,6 @@ impl Renderer {
             backdrop,
             sampler,
             Frost::new(device),
-            false,
         )
     }
 
@@ -244,8 +269,11 @@ impl Renderer {
             self.backdrop.clone(),
             self.sampler.clone(),
             self.frost.separate_cache(),
-            true,
         )
+    }
+
+    pub(super) fn shared_frost(&self) -> Frost {
+        self.frost.separate_cache()
     }
 
     fn with_resources(
@@ -255,7 +283,6 @@ impl Renderer {
         backdrop: RenderPipeline,
         sampler: Sampler,
         frost: Frost,
-        is_overlay: bool,
     ) -> Self {
         let viewport = device.create_buffer(&BufferDescriptor {
             label: Some("Glass Lab viewport"),
@@ -270,7 +297,6 @@ impl Renderer {
             sampler,
             viewport,
             last_viewport: None,
-            is_overlay,
             frost,
             surfaces: storage(device, "Glass layers", 4096),
             parts: storage(device, "Glass contours", 4096),
@@ -295,7 +321,33 @@ impl Renderer {
         frame: &Frame<'_>,
         scene: &Scene,
     ) {
-        self.encode(device, queue, encoder, frame, scene, false);
+        self.prepare(scene, frame.scale, frame.size);
+        self.encode(
+            device,
+            queue,
+            encoder,
+            frame,
+            PassKind::Base { retained: false },
+        );
+    }
+
+    pub(super) fn prepare(&mut self, scene: &Scene, scale: f32, size: Size) {
+        std::mem::swap(&mut self.batch, &mut self.previous);
+        self.batch.prepare(scene, scale.max(0.001), size);
+    }
+
+    pub(super) fn unchanged(&self) -> bool {
+        bytemuck::cast_slice::<_, u8>(&self.batch.surfaces)
+            == bytemuck::cast_slice::<_, u8>(&self.previous.surfaces)
+            && bytemuck::cast_slice::<_, u8>(&self.batch.parts)
+                == bytemuck::cast_slice::<_, u8>(&self.previous.parts)
+    }
+
+    pub(super) fn extend_bounds(&self, bounds: &mut super::stack::Bounds) {
+        for surface in &self.batch.surfaces {
+            let [x, y, right, bottom] = surface.bounds;
+            bounds.include(Vec2::new(x, y), Vec2::new(right, bottom));
+        }
     }
 
     // Only Studio's private intermediate texture may preserve old pixels.
@@ -306,12 +358,13 @@ impl Renderer {
         queue: &Queue,
         encoder: &'a mut CommandEncoder,
         frame: &Frame<'_>,
-        scene: &Scene,
-        retained: bool,
+        kind: PassKind<'_>,
     ) -> Option<RenderPass<'a>> {
         let scale = frame.scale.max(0.001);
-        std::mem::swap(&mut self.batch, &mut self.previous);
-        self.batch.prepare(scene, scale, frame.size);
+        let (retained, patch, overlay, frost) = match kind {
+            PassKind::Base { retained } => (retained, None, false, &mut self.frost),
+            PassKind::Upper { frost, patch } => (false, patch, true, frost),
+        };
         let clip = if retained
             && !frame.content_changed
             && self.last_viewport.is_some_and(|v| v[2] == scale)
@@ -330,18 +383,23 @@ impl Renderer {
             .iter()
             .map(|s| s.optics[2])
             .fold(0., f32::max);
-        let sharp = self.batch.surfaces.is_empty() || (self.is_overlay && max_frost == 0.);
+        let sharp = self.batch.surfaces.is_empty() || (overlay && max_frost == 0.);
         let blurred = if sharp {
-            self.frost.release();
+            if !overlay {
+                frost.release();
+            }
             frame.content
         } else {
-            self.frost.prepare(
+            frost.prepare(
                 device,
                 encoder,
                 frame.content,
                 frame.size,
                 frame.content_changed,
-                max_frost,
+                super::frost::Filter {
+                    max_frost,
+                    rays: overlay.then(|| self.batch.ray_bounds()),
+                },
             )
         };
         let viewport = [
@@ -426,7 +484,7 @@ impl Renderer {
                 group,
             });
         }
-        let load = if clip.is_some() {
+        let load = if clip.is_some() || patch.is_some() {
             LoadOp::Load
         } else {
             LoadOp::Clear(Color::BLACK)
@@ -436,13 +494,16 @@ impl Renderer {
             color_attachments: &[Some(attachment(frame.target, load))],
             ..Default::default()
         });
-        if let Some([x, y, w, h]) = clip {
+        if let Some([x, y, w, h]) = clip.or(patch) {
             pass.set_scissor_rect(x, y, w, h);
         }
         let bindings = self.bindings.as_ref().unwrap();
         pass.set_pipeline(&self.backdrop);
         pass.set_bind_group(0, &bindings.backdrop, &[]);
         pass.draw(0..3, 0..1);
+        if patch.is_some() {
+            pass.set_scissor_rect(0, 0, frame.size.0, frame.size.1);
+        }
         if !self.batch.surfaces.is_empty() {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &bindings.group, &[]);

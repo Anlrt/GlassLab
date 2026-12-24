@@ -17,6 +17,54 @@ struct Chain {
     steps: Vec<(BindGroup, TextureView)>,
     // Consecutive levels built for the current pixels of the source.
     valid: usize,
+    regions: [Option<[u32; 4]>; 8],
+}
+
+pub(super) struct Filter {
+    pub max_frost: f32,
+    /// Bounds of all sampled rays in source pixels, including dispersion.
+    /// The base uses a complete cache so it can be reused as glass moves.
+    pub rays: Option<[f32; 4]>,
+}
+
+// Work backwards. The cubic reconstruction can touch two neighbours and
+// the downsample can touch three. Each finer level must cover the entire
+// requested rectangle of the coarser one, even across odd-sized reductions.
+fn regions(size: Size, levels: usize, rays: Option<[f32; 4]>) -> [Option<[u32; 4]>; 8] {
+    let mut result = [None; 8];
+    let Some([x, y, right, bottom]) = rays else {
+        return result;
+    };
+    let mut uv = [
+        x / size.0 as f32,
+        y / size.1 as f32,
+        right / size.0 as f32,
+        bottom / size.1 as f32,
+    ];
+    for level in (0..levels).rev() {
+        let w = (size.0 >> (level + 1)).max(1);
+        let h = (size.1 >> (level + 1)).max(1);
+        let edge = |coord: f32, span: u32, high: bool| {
+            let p = coord * span as f32;
+            let pixel = if high { p.ceil() + 4. } else { p.floor() - 4. };
+            (pixel as u32).min(span)
+        };
+        let x = edge(uv[0], w, false);
+        let y = edge(uv[1], h, false);
+        let r = edge(uv[2], w, true);
+        let b = edge(uv[3], h, true);
+        if x == 0 && y == 0 && r == w && b == h {
+            break;
+        }
+        result[level] = Some([x, y, r - x, b - y]);
+        uv = [
+            x as f32 / w as f32,
+            y as f32 / h as f32,
+            r as f32 / w as f32,
+            b as f32 / h as f32,
+        ];
+    }
+    result
 }
 
 fn layout((width, height): Size) -> (Extent3d, u32) {
@@ -87,6 +135,30 @@ impl Frost {
         }
     }
 
+    fn input_group(&self, device: &Device, input: &TextureView) -> BindGroup {
+        let layout = self.pipeline.get_bind_group_layout(0);
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Frost input"),
+            layout: &layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(input),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        })
+    }
+
+    pub(super) fn invalidate_source(&mut self, view: &TextureView) {
+        if self.cache.as_ref().is_some_and(|c| &c.source == view) {
+            self.invalidate();
+        }
+    }
+
     fn allocate(&self, device: &Device, source: &TextureView, size: Size) -> Chain {
         let (extent, count) = layout(size);
         let texture = device.create_texture(&TextureDescriptor {
@@ -99,24 +171,10 @@ impl Frost {
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
-        let layout = self.pipeline.get_bind_group_layout(0);
         let mut steps = Vec::with_capacity(count as usize);
         let mut input = source.clone();
         for level in 0..count {
-            let group = device.create_bind_group(&BindGroupDescriptor {
-                label: Some("Frost input"),
-                layout: &layout,
-                entries: &[
-                    BindGroupEntry {
-                        binding: 0,
-                        resource: BindingResource::TextureView(&input),
-                    },
-                    BindGroupEntry {
-                        binding: 1,
-                        resource: BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            });
+            let group = self.input_group(device, &input);
             // Disjoint single-mip views let each pass read its predecessor
             // while writing the next level of the same texture.
             input = texture.create_view(&TextureViewDescriptor {
@@ -132,6 +190,7 @@ impl Frost {
             blurred: texture.create_view(&Default::default()),
             steps,
             valid: 0,
+            regions: [None; 8],
         }
     }
 
@@ -143,20 +202,34 @@ impl Frost {
         backdrop: &TextureView,
         size: Size,
         dirty: bool,
-        max_frost_px: f32,
+        filter: Filter,
     ) -> &TextureView {
-        let rebuild = self
-            .cache
-            .as_ref()
-            .is_none_or(|old| old.size != size || &old.source != backdrop);
+        let rebuild = self.cache.as_ref().is_none_or(|old| old.size != size);
         if rebuild {
             self.cache = Some(self.allocate(device, backdrop, size));
+        } else if self
+            .cache
+            .as_ref()
+            .is_some_and(|old| &old.source != backdrop)
+        {
+            // Only level zero reads the external source. Preserve the allocation
+            // and all bind groups between subsequent levels.
+            let group = self.input_group(device, backdrop);
+            let chain = self.cache.as_mut().unwrap();
+            chain.source = backdrop.clone();
+            chain.steps[0].0 = group;
+            chain.valid = 0;
         }
         if dirty {
             self.invalidate();
         }
         let chain = self.cache.as_mut().expect("frost chain allocated");
-        let needed = levels_needed(max_frost_px).min(chain.steps.len());
+        let needed = levels_needed(filter.max_frost).min(chain.steps.len());
+        let bounds = regions(size, needed, filter.rays);
+        if bounds != chain.regions {
+            chain.regions = bounds;
+            chain.valid = 0;
+        }
         if chain.valid < needed {
             for (level, (group, output)) in chain
                 .steps
@@ -170,6 +243,9 @@ impl Frost {
                     color_attachments: &[Some(attachment(output, LoadOp::Clear(Color::BLACK)))],
                     ..Default::default()
                 });
+                if let Some([x, y, w, h]) = chain.regions[level] {
+                    pass.set_scissor_rect(x, y, w, h);
+                }
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, group, &[]);
                 // Select the kernel by first instance, avoiding per-mip uniforms.
@@ -200,6 +276,28 @@ fn levels_needed(frost: f32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cropped_mips_cover_finer_taps_even_at_odd_sizes() {
+        let size = (3839, 2159);
+        assert_eq!(regions(size, 3, None), [None; 8]);
+        let rects = regions(size, 4, Some([500., 800., 760., 990.]));
+        assert!(rects[0].unwrap()[2] < 300);
+        for i in 1..4 {
+            let [x, y, w, h] = rects[i].unwrap();
+            let [sx, sy, sw, sh] = rects[i - 1].unwrap();
+            for (a, b, lo, hi, span) in [
+                (x, x + w, sx, sx + sw, size.0),
+                (y, y + h, sy, sy + sh, size.1),
+            ] {
+                let ratio = (span >> i) as f32 / (span >> (i + 1)) as f32;
+                assert!(lo as f32 <= a as f32 * ratio - 3.);
+                assert!(hi as f32 >= b as f32 * ratio + 3.);
+            }
+        }
+        let borders = regions((1, 9), 3, Some([-20., -50., 2., 11.]));
+        assert_eq!(borders, [None; 8]);
+    }
 
     #[test]
     fn fractional_lod_never_reads_an_unbuilt_level() {
@@ -247,7 +345,17 @@ mod tests {
         chain.steps[1].1 = capture.target().clone();
         frost.cache = Some(chain);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        frost.prepare(&gpu.device, &mut encoder, &src.view, size, true, 0.);
+        frost.prepare(
+            &gpu.device,
+            &mut encoder,
+            &src.view,
+            size,
+            true,
+            Filter {
+                max_frost: 0.,
+                rays: None,
+            },
+        );
         gpu.queue.submit([encoder.finish()]);
         // A 50% linear signal encodes to sRGB 188. Skip the clamp-to-edge zone.
         let output = capture.read(&gpu)?;

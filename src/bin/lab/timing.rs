@@ -4,6 +4,7 @@ use std::{
     fs::File,
     io::{self, Write},
     path::Path,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -47,6 +48,7 @@ impl Fps {
 // including queue waits, not GPU timestamps or measured panel refreshes.
 pub(super) struct FrameLog {
     file: File,
+    window: Arc<Window>,
     start: Instant,
     since: Instant,
     last: Option<Instant>,
@@ -57,27 +59,32 @@ pub(super) struct FrameLog {
     gaps: Vec<Duration>,
 }
 
+fn refresh_millihertz(window: &Window) -> u32 {
+    window
+        .current_monitor()
+        .and_then(|m| m.refresh_rate_millihertz())
+        .unwrap_or(0)
+}
+
 impl FrameLog {
-    pub fn create(path: &Path, gpu: &Gpu, window: &Window) -> io::Result<Self> {
+    pub fn create(path: &Path, gpu: &Gpu, window: &Arc<Window>) -> io::Result<Self> {
         let mut file = File::create_new(path)?;
-        let refresh = window
-            .current_monitor()
-            .and_then(|m| m.refresh_rate_millihertz());
         writeln!(
             file,
             "# Glass Lab {} | {} | {} | {} mHz",
             env!("CARGO_PKG_VERSION"),
             gpu.name,
             gpu.adapter.get_info().name,
-            refresh.unwrap_or(0)
+            refresh_millihertz(window)
         )?;
         writeln!(
             file,
-            "time_ms,interval_ms,scene,auto,ui_visible,layered,focused,occluded,width,height,tab_repeats,presents,fps,max_gap_ms,max_acquire_ms,max_encode_ms,max_present_ms,p95_gap_ms,p99_gap_ms,interrupted"
+            "time_ms,interval_ms,scene,auto,ui_visible,layered,focused,occluded,width,height,tab_repeats,presents,fps,max_gap_ms,max_acquire_ms,max_encode_ms,max_present_ms,p95_gap_ms,p99_gap_ms,interrupted,refresh_millihertz,mixer_open"
         )?;
         let start = Instant::now();
         Ok(Self {
             file,
+            window: Arc::clone(window),
             start,
             since: start,
             last: None,
@@ -117,7 +124,7 @@ impl FrameLog {
         self.frames += 1;
     }
 
-    pub fn sample(&mut self, lab: &Lab, focus: bool, occluded: bool) -> io::Result<bool> {
+    pub fn sample(&mut self, lab: &mut Lab, focus: bool, occluded: bool) -> io::Result<bool> {
         let now = Instant::now();
         let interval = now - self.since;
         if interval < Duration::from_secs(1) {
@@ -128,9 +135,14 @@ impl FrameLog {
         self.gaps.sort_unstable();
         let p95 = percentile_ms(&self.gaps, 95);
         let p99 = percentile_ms(&self.gaps, 99);
+        let hz = refresh_millihertz(&self.window);
+        if lab.refresh_millihertz != 0 && lab.refresh_millihertz != hz {
+            self.interrupt();
+        }
+        lab.refresh_millihertz = hz;
         writeln!(
             self.file,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{fps:.2},{gap:.3},{wait:.3},{encode:.3},{present:.3},{p95:.3},{p99:.3},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{fps:.2},{gap:.3},{wait:.3},{encode:.3},{present:.3},{p95:.3},{p99:.3},{},{hz},{}",
             (now - self.start).as_millis(),
             interval.as_millis(),
             lab.active + 1,
@@ -143,7 +155,8 @@ impl FrameLog {
             lab.layout.size.1,
             self.repeats,
             self.frames,
-            self.interrupted || occluded
+            self.interrupted || occluded,
+            lab.active == 4 && lab.quick.open()
         )?;
         self.gaps.clear();
         self.interrupted = false;
@@ -165,7 +178,7 @@ fn percentile_ms(sorted: &[Duration], percent: usize) -> f64 {
         .map_or(0., |d| d.as_secs_f64() * 1000.)
 }
 
-/// Four complete log intervals per phase. Change scene only between rows.
+/// Four complete intervals per phase, eight for the full Quick Settings cycle.
 /// The test never injects keystrokes or changes monitor settings.
 #[derive(Default)]
 pub(super) struct DisplayTest {
@@ -184,14 +197,15 @@ impl DisplayTest {
             }
             12 => lab.activate(Hit::Tab(2)),
             16 => lab.activate(Hit::Tab(3)),
-            20 => lab.activate(Hit::Auto),
+            20 => lab.activate(Hit::Tab(4)),
+            28 => lab.activate(Hit::Auto),
             _ => return false,
         }
         true
     }
 
     pub fn complete(&self) -> bool {
-        self.samples >= 24
+        self.samples >= 32
     }
 }
 
@@ -206,11 +220,11 @@ mod tests {
         let mut lab = Lab::new((1920, 1080));
         lab.activate(Hit::Auto);
         let mut test = DisplayTest::default();
-        for i in 0..24 {
+        for i in 0..32 {
             assert!(!test.complete());
-            assert_eq!(lab.active, [0, 0, 1, 2, 3, 3][i / 4]);
+            assert_eq!(lab.active, [0, 0, 1, 2, 3, 4, 4, 4][i / 4]);
             assert_eq!(lab.hidden, (4..8).contains(&i));
-            assert_eq!(lab.playing(), i < 20);
+            assert_eq!(lab.playing(), i < 28);
             test.step(&mut lab);
         }
         assert!(test.complete());

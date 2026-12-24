@@ -12,7 +12,7 @@ set "failed=0"
 set "display=1"
 if /i "%~1"=="--offscreen" set "display=0"
 echo Glass Lab local tests. Results stay in %out%.
-if "%display%"=="1" echo Two fullscreen sessions will run for about 24 seconds each. Esc ends the current session.
+if "%display%"=="1" echo Two fullscreen sessions will run for about 32 seconds each. Esc ends the current session.
 call :test dx12
 call :test vulkan
 echo.

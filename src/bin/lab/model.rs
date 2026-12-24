@@ -1,4 +1,4 @@
-use super::{fluid::Fluid, pad::Action};
+use super::{fluid::Fluid, pad::Action, quick::Quick};
 use glass_lab::{
     Profile, Reveal,
     optics::{Animated, Glass, Rect, Shape, Spring, Vec2},
@@ -6,7 +6,7 @@ use glass_lab::{
 };
 use std::io;
 
-pub const SCENES: usize = 4;
+pub const SCENES: usize = 5;
 pub const TRAVEL: f32 = 120.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +25,9 @@ pub enum Hit {
     Paper(u32),
     Hide,
     Help,
+    Tile(usize),
+    Level(usize),
+    Mixer,
 }
 #[derive(Clone, Copy)]
 pub struct Layout {
@@ -66,6 +69,9 @@ impl Layout {
 }
 pub struct Lab {
     pub layout: Layout,
+    pub reference_layout: bool,
+    pub refresh_millihertz: u32,
+    pub quick: Quick,
     pub active: usize,
     pub backdrop: u32,
     pub photo: bool,
@@ -109,6 +115,9 @@ impl Lab {
         let at = |v| Animated::new(v, Spring::SNAPPY);
         Self {
             layout,
+            reference_layout: false,
+            refresh_millihertz: 0,
+            quick: Quick::default(),
             active: 0,
             backdrop: 0,
             photo: false,
@@ -290,6 +299,7 @@ impl Lab {
                     self.timer = 0.;
                     self.focus = None;
                     self.cancel_drag();
+                    self.targets.clear();
                 }
                 self.active = i;
                 self.merge
@@ -316,6 +326,9 @@ impl Lab {
             }
             Hit::Reset => {
                 self.cancel_drag();
+                if self.active == 4 {
+                    self.quick = Quick::default();
+                }
                 self.set_switch(true);
                 self.set_profile(Profile::default());
                 self.presets = [Profile::default(), Profile::matte()];
@@ -336,7 +349,17 @@ impl Lab {
                 self.auto = false;
                 self.set_switch(self.switch.target < 0.5);
             }
+            Hit::Tile(_) | Hit::Mixer | Hit::Level(_) => {
+                self.auto = false;
+                self.frozen = false;
+                self.focus = None;
+                self.quick.activate(h);
+            }
             Hit::Hide => {
+                if self.active == 4 {
+                    self.cancel_drag();
+                    self.targets.clear();
+                }
                 self.hidden = !self.hidden;
                 self.help = false;
                 self.focus = None;
@@ -384,6 +407,12 @@ impl Lab {
         let h = self.hit(p);
         self.focus = None;
         match h {
+            Some(hit @ Hit::Level(i)) => {
+                self.activate(hit);
+                let rail = self.quick.rail(i, self.layout, self.hidden);
+                self.drag = Some((hit, Vec2::new(rail.x, rail.width)));
+                self.quick.adjust(i, (p.x - rail.x) / rail.width);
+            }
             Some(Hit::Switch) => {
                 self.frozen = false;
                 self.auto = false;
@@ -425,6 +454,7 @@ impl Lab {
         self.cursor = p;
         if let Some((hit, offset)) = self.drag {
             match hit {
+                Hit::Level(i) => self.quick.adjust(i, (p.x - offset.x) / offset.y),
                 Hit::Slider(i) => self.adjust(i, self.layout.slider(p)),
                 Hit::Lens => self.aim(p - offset),
                 Hit::Menu if self.menu_grab.is_none_or(|start| p.distance(start) >= 5.) => {
@@ -453,6 +483,9 @@ impl Lab {
             if matches!(a, Back | Confirm) {
                 self.help = false;
             }
+            return;
+        }
+        if self.active == 4 && self.quick_command(a) {
             return;
         }
         if self.active == 2 && self.menu.open() && !self.auto && self.focus.is_none() {
@@ -550,7 +583,9 @@ impl Lab {
         if self.auto {
             self.timer += dt;
             let t = self.timer;
-            if self.active == 3 {
+            if self.active == 4 {
+                self.quick.demo(t);
+            } else if self.active == 3 {
                 self.set_switch(t % 2.4 < 1.2);
             } else if self.active == 2 {
                 let show = t % 3.6 < 2.1;
@@ -578,6 +613,7 @@ impl Lab {
         self.held
             .animate_to(held as u8 as f32, Spring::new(0.23, 0.24));
         let mut moving = self.auto
+            | (self.active == 4 && self.quick.advance(dt))
             | self.fluid.advance(
                 dt,
                 &mut self.lens,
@@ -744,6 +780,7 @@ mod tests {
     fn switch_input_and_cancel() {
         let mut lab = Lab::new((1600, 900));
         lab.command(Action::Prev);
+        lab.command(Action::Prev);
         assert_eq!(lab.active, 3);
         for _ in 0..120 {
             lab.update(1. / 60.);
@@ -839,6 +876,7 @@ mod tests {
         let mut lab = Lab::new((1920, 1080));
         lab.command(Action::Prev);
         lab.command(Action::Prev);
+        lab.command(Action::Prev);
         lab.command(Action::Down);
         lab.command(Action::Confirm);
         assert_eq!(lab.backdrop, 1);
@@ -849,11 +887,14 @@ mod tests {
         let mut l = Lab::new((1920, 1080));
         l.command(Action::Prev);
         l.command(Action::Prev);
+        l.command(Action::Prev);
         assert!(l.menu.open());
         l.command(Action::Back);
         assert!(!l.menu.open());
         l.command(Action::Next);
         assert_eq!(l.active, 3);
+        l.command(Action::Next);
+        assert_eq!(l.active, 4);
         l.command(Action::Next);
         assert_eq!(l.active, 0);
         for _ in 0..100 {

@@ -8,6 +8,28 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::time::Instant;
 
+// Scene, variant, and simulated ticks before warmup. Keep all 216 ticks
+// of a benchmark inside the collapsed (0–3 s) or expanded (3–7 s) phase.
+const BENCHMARKS: [(usize, &str, u32); SCENES + 1] = [
+    (0, "lens", 0),
+    (1, "merge", 0),
+    (2, "menu", 0),
+    (3, "switch", 0),
+    (4, "quick-settings", 90),
+    (4, "mixer", 540),
+];
+const BATCHES: u32 = 8;
+const FRAMES: u32 = 24;
+
+fn prepare_scene(app: &mut Lab, scene: usize, ticks: u32) {
+    app.activate(Hit::Tab(scene));
+    // The last two cases share a tab, so restart its demo clock.
+    app.timer = 0.;
+    for _ in 0..ticks {
+        app.update(1. / 120.);
+    }
+}
+
 pub fn run(mode: &str, out: &Path) -> io::Result<()> {
     std::fs::create_dir_all(out)?;
     let mut report = std::fs::File::create(out.join("results.txt"))?;
@@ -46,7 +68,7 @@ pub fn run(mode: &str, out: &Path) -> io::Result<()> {
         let mut csv = std::fs::File::create(out.join("bench.csv"))?;
         writeln!(
             csv,
-            "backend,width,height,scene,layered,mean_ms,slowest_batch_ms"
+            "backend,width,height,scene,layered,mean_ms,slowest_batch_ms,variant"
         )?;
         for size in [(1280, 720), (1920, 1080), (3840, 2160)] {
             let image = Capture::new(&gpu, size);
@@ -55,12 +77,12 @@ pub fn run(mode: &str, out: &Path) -> io::Result<()> {
                 app.layered = layered;
                 writeln!(report, "Glass Lab   layered={layered}")?;
                 app.activate(Hit::Auto);
-                for scene in 0..SCENES {
-                    app.activate(Hit::Tab(scene));
+                for (scene, variant, ticks) in BENCHMARKS {
+                    prepare_scene(&mut app, scene, ticks);
                     let mut times = vec![];
-                    for i in 0..=8 {
+                    for i in 0..=BATCHES {
                         let start = Instant::now();
-                        for _ in 0..24 {
+                        for _ in 0..FRAMES {
                             app.update(1. / 120.);
                             stage.draw(&gpu, image.target(), &app.draw(&gpu.name));
                         }
@@ -71,14 +93,14 @@ pub fn run(mode: &str, out: &Path) -> io::Result<()> {
                             })
                             .map_err(io::Error::other)?;
                         if i != 0 {
-                            times.push(start.elapsed().as_secs_f64() * 1000. / 24.);
+                            times.push(start.elapsed().as_secs_f64() * 1000. / f64::from(FRAMES));
                         }
                     }
                     let slow = times.iter().copied().fold(0., f64::max);
                     let mean = times.iter().sum::<f64>() / times.len() as f64;
                     writeln!(
                         csv,
-                        "{},{},{},{},{layered},{mean:.6},{slow:.6}",
+                        "{},{},{},{},{layered},{mean:.6},{slow:.6},{variant}",
                         gpu.name,
                         size.0,
                         size.1,
@@ -86,7 +108,7 @@ pub fn run(mode: &str, out: &Path) -> io::Result<()> {
                     )?;
                     writeln!(
                         report,
-                        "{}x{} scene={} ms/frame mean={:.3} slowest batch={:.3}",
+                        "{}x{} scene={} variant={variant} ms/frame mean={:.3} slowest batch={:.3}",
                         size.0,
                         size.1,
                         scene + 1,
@@ -105,6 +127,9 @@ pub fn run(mode: &str, out: &Path) -> io::Result<()> {
     };
     let image = Capture::new(&gpu, size);
     let mut app = Lab::new(size);
+    // Export historical compositions for regression checks. Benchmark and
+    // display modes above use the complete five-tab interface.
+    app.reference_layout = true;
     if mode == "--sequence" {
         for n in 0..690 {
             match n {
@@ -146,9 +171,19 @@ pub fn run(mode: &str, out: &Path) -> io::Result<()> {
             image.save(&gpu, out.join(format!("frame{n:04}.png")))?;
         }
     } else {
-        for (i, key) in ["Lens", "Merge", "Menu", "Matte", "Grid", "Help", "Switch"]
-            .iter()
-            .enumerate()
+        for (i, key) in [
+            "Lens",
+            "Merge",
+            "Menu",
+            "Matte",
+            "Grid",
+            "Help",
+            "Switch",
+            "QuickSettings",
+            "Mixer",
+        ]
+        .iter()
+        .enumerate()
         {
             match i {
                 1 => app.activate(Hit::Tab(1)),
@@ -170,6 +205,8 @@ pub fn run(mode: &str, out: &Path) -> io::Result<()> {
                     app.activate(Hit::Tab(3));
                     app.backdrop = 0;
                 }
+                7 => app.activate(Hit::Tab(4)),
+                8 => app.activate(Hit::Mixer),
                 _ => {}
             }
             for _ in 0..120 {
@@ -182,4 +219,24 @@ pub fn run(mode: &str, out: &Path) -> io::Result<()> {
         std::fs::write(out.join("material.json"), app.profile.to_json()?)?;
     }
     writeln!(report, "Completed {mode}")
+}
+
+#[test]
+fn quick_benchmarks_keep_the_mixer_in_the_requested_state() {
+    let mut app = Lab::new((1920, 1080));
+    app.activate(Hit::Auto);
+    for (scene, label, ticks) in BENCHMARKS {
+        if scene != 4 {
+            continue;
+        }
+        prepare_scene(&mut app, scene, ticks);
+        for _ in 0..=BATCHES {
+            for _ in 0..FRAMES {
+                app.update(1. / 120.);
+            }
+            app.draw("DX12");
+            let expanded = app.targets.iter().any(|&(_, hit)| hit == Hit::Level(2));
+            assert_eq!(expanded, label == "mixer", "{label} at {} s", app.timer);
+        }
+    }
 }

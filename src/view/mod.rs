@@ -3,6 +3,7 @@
 mod frost;
 mod ink;
 mod native;
+mod stack;
 use crate::optics::Scene;
 pub use ink::{Canvas, Ink};
 pub use native::{Frame, Renderer};
@@ -123,11 +124,8 @@ fn attachment(view: &TextureView, load: LoadOp<Color>) -> RenderPassColorAttachm
 }
 
 pub struct Studio {
-    renderer: Renderer,
-    overlay: Option<(ImageTarget, Renderer)>,
-    ink: ink::Brush,
+    stack: stack::Stack,
     backdrop: Option<ImageTarget>,
-    retained: bool,
     paper: RenderPipeline,
     params: Buffer,
     group: BindGroup,
@@ -173,11 +171,8 @@ impl Studio {
         let group =
             Self::wallpaper_group(device, &paper, &params, &Self::blank(device, (1, 1)).view);
         Self {
-            ink: ink::Brush::new(device, format),
-            renderer: Renderer::new(device, format),
-            overlay: None,
+            stack: stack::Stack::new(device, format),
             backdrop: None,
-            retained: false,
             paper,
             params,
             group,
@@ -237,17 +232,15 @@ impl Studio {
         self.cache = None;
         Ok(())
     }
-    /// Free the optional intermediate texture and its dependent GPU resources.
+    /// Free the optional intermediate textures and its dependent GPU resources.
     /// A later frame with accents recreates them on demand.
     pub fn release_overlay(&mut self) {
-        self.overlay = None;
-        self.retained = false;
+        self.stack.release_overlay();
     }
     /// Release all resolution-dependent targets. Keep the imported photo,
     /// font atlas and pipelines so a visible frame can be rebuilt on demand.
     pub fn release_targets(&mut self) {
-        self.release_overlay();
-        self.renderer.release_targets();
+        self.stack.release_targets();
         self.backdrop = None;
         self.cache = None;
     }
@@ -328,79 +321,72 @@ impl Studio {
             pass.draw(0..3, 0..1);
             self.cache = Some(key);
         }
-        let overlay = if frame.accents.is_empty() {
-            // Tab and the lightweight mode may suppress accents for just a
-            // frame. Keep one scratch target and its bindings for reuse.
-            None
-        } else {
-            let (base, top) = self.overlay.get_or_insert_with(|| {
-                (
-                    texture(
-                        device,
-                        size,
-                        self.renderer.format,
-                        TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-                    ),
-                    self.renderer.clear_layer(device),
-                )
-            });
-            Some((&base.view, top))
-        };
-        let base_target = overlay.as_ref().map_or(target, |(view, _)| *view);
-        let surface = Frame {
-            content: &backdrop.view,
-            target: base_target,
-            size,
-            scale: frame.scale,
-            content_changed: dirty,
-        };
-        let (below, above, same_below) = self.ink.prepare(
-            device,
-            queue,
-            size,
-            frame.scale,
-            &frame.underlay,
-            &frame.ink,
+        self.stack.encode(
+            gpu,
+            encoder,
+            frame,
+            Frame {
+                content: &backdrop.view,
+                target,
+                size,
+                scale: frame.scale,
+                content_changed: dirty,
+            },
         );
-        let retain = self.retained && overlay.is_some() && same_below;
-        self.retained = overlay.is_some();
-        if let Some((content, renderer)) = overlay {
-            let base_changed = if let Some(mut pass) =
-                self.renderer
-                    .encode(device, queue, encoder, &surface, &frame.scene, retain)
-            {
-                self.ink.paint(&mut pass, below);
-                true
-            } else {
-                false
-            };
-            let mut pass = renderer
-                .encode(
-                    device,
-                    queue,
-                    encoder,
-                    &Frame {
-                        content,
-                        target,
-                        size,
-                        scale: frame.scale,
-                        content_changed: base_changed,
-                    },
-                    &frame.accents,
-                    false,
-                )
-                .expect("the final target is always redrawn");
-            self.ink.paint(&mut pass, above);
-        } else {
-            let mut pass = self
-                .renderer
-                .encode(device, queue, encoder, &surface, &frame.scene, false)
-                .expect("the final target is always redrawn");
-            self.ink.paint(&mut pass, below.start..above.end);
-        }
+    }
+
+    /// Compose over an opaque, filterable, single-sample 2D texture of the
+    /// drawing's physical size. This bypasses wallpaper synthesis. Use a
+    /// separate destination and set `changed` after updating the same view.
+    pub fn draw_over(
+        &mut self,
+        gpu: &Gpu,
+        target: &TextureView,
+        frame: &Drawing,
+        content: &TextureView,
+        changed: bool,
+    ) {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        self.encode_over(gpu, &mut encoder, target, frame, content, changed);
+        gpu.queue.submit([encoder.finish()]);
+    }
+
+    /// As in [Self::draw_over], but append to the caller's command encoder.
+    /// Submit before recording another frame with this studio.
+    pub fn encode_over(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut CommandEncoder,
+        target: &TextureView,
+        frame: &Drawing,
+        content: &TextureView,
+        changed: bool,
+    ) {
+        // Do not pin a full-screen procedural texture while using external input.
+        self.backdrop = None;
+        self.cache = None;
+        self.stack.encode(
+            gpu,
+            encoder,
+            frame,
+            Frame {
+                content,
+                target,
+                size: frame.size,
+                scale: frame.scale,
+                content_changed: changed,
+            },
+        );
     }
 }
-/// One immutable snapshot of a simulated scene, plus a native-resolution foreground.
+/// A glass pass followed by flat controls. Later layers see both parts.
+#[derive(Default)]
+pub struct OpticalLayer {
+    pub scene: Scene,
+    pub ink: Canvas,
+}
+
+/// One immutable snapshot, ordered from the background toward the viewer.
 pub struct Drawing {
     pub size: Size,
     pub scale: f32,
@@ -411,6 +397,8 @@ pub struct Drawing {
     pub accents: Scene,
     pub ink: Canvas,
     pub backdrop: u32,
+    /// Additional passes above `accents` and `ink`, in insertion order.
+    pub layers: Vec<OpticalLayer>,
 }
 impl Drawing {
     pub fn new(size: Size, scale: f32, backdrop: u32) -> Self {
@@ -422,7 +410,23 @@ impl Drawing {
             accents: Scene::new(),
             ink: Canvas::default(),
             backdrop,
+            layers: Vec::new(),
         }
+    }
+    /// Start a new optical plane. Adjacent ink-only planes are batched together.
+    pub fn push_layer(&mut self) -> &mut OpticalLayer {
+        self.layers.push(OpticalLayer::default());
+        self.layers.last_mut().unwrap()
+    }
+
+    pub fn is_layered(&self) -> bool {
+        !self.accents.is_empty() || self.layers.iter().any(|l| !l.scene.is_empty())
+    }
+
+    fn planes(&self) -> impl Iterator<Item = (&Scene, &Canvas)> + Clone {
+        [(&self.scene, &self.underlay), (&self.accents, &self.ink)]
+            .into_iter()
+            .chain(self.layers.iter().map(|l| (&l.scene, &l.ink)))
     }
     /// Scene geometry is already resolved. Kept for consumers of the 0.1 drawing API.
     pub fn finish(self) -> Self {

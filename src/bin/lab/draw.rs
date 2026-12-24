@@ -4,15 +4,15 @@ use glass_lab::{
     optics::{Glass, Material, Rect, Scene, Shape, Vec2},
     view::{Canvas, Drawing, Ink},
 };
-const WHITE: Ink = Ink(0xf8fcff, 1.);
-const SOFT: Ink = Ink(0xd3e0f6, 1.);
-const MINT: Ink = Ink(0x99ffed, 1.);
+pub(super) const WHITE: Ink = Ink(0xf8fcff, 1.);
+pub(super) const SOFT: Ink = Ink(0xd3e0f6, 1.);
+pub(super) const MINT: Ink = Ink(0x99ffed, 1.);
 const DARK: Ink = Ink(0x072331, 1.);
 const MUTED: Ink = Ink(0xb7c9e6, 1.);
 fn b(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::new(x, y, w, h)
 }
-fn box_at(x: f32, y: f32, w: f32, h: f32) -> Rect {
+pub(super) fn box_at(x: f32, y: f32, w: f32, h: f32) -> Rect {
     b(x - w * 0.5, y - h * 0.5, w, h)
 }
 fn panel(scene: &mut Scene, r: Rect, radius: f32) {
@@ -33,7 +33,7 @@ fn accent(scene: &mut Scene, rect: Rect, depth: f32) {
     m.shadow.opacity = 0.30;
     scene.add(Glass::new(rect).material(m));
 }
-fn icon(c: &mut Canvas, name: &str, x: f32, y: f32, s: f32, ink: Ink) {
+pub(super) fn icon(c: &mut Canvas, name: &str, x: f32, y: f32, s: f32, ink: Ink) {
     let xy = |a: f32, b: f32| [x + a * s / 24., y + b * s / 24.];
     let path = |c: &mut Canvas, points: &[[f32; 2]]| {
         for seg in points.windows(2) {
@@ -51,6 +51,104 @@ fn icon(c: &mut Canvas, name: &str, x: f32, y: f32, s: f32, ink: Ink) {
         c.outline(box_at(cx, cy, 2. * r, 2. * r), r, s * 0.081, ink);
     };
     match name {
+        "panel" => {
+            for (u, v) in [(-6., 3.), (0., -4.), (6., 1.)] {
+                path(c, &[[u, -9.], [u, 9.]]);
+                let [a, b] = xy(u, v);
+                c.dot(a, b, s * 0.116, ink);
+            }
+        }
+        "wifi" => {
+            for r in [6., 10.5, 15.] {
+                for i in -6..6 {
+                    let pt = |n: i32| {
+                        let t = n as f32 * 0.136;
+                        xy(r * t.sin(), 8. - r * t.cos())
+                    };
+                    c.line(pt(i), pt(i + 1), s * 0.085, ink);
+                }
+            }
+            c.dot(x, y + s / 3., s * 0.07, ink);
+        }
+        "bluetooth" => path(
+            c,
+            &[
+                [-6., -5.],
+                [6., 5.],
+                [0., 10.],
+                [0., -10.],
+                [6., -5.],
+                [-6., 5.],
+            ],
+        ),
+        "hdr" => {
+            c.outline(box_at(x, y, s * 0.90, s * 0.65), s * 0.14, s * 0.08, ink);
+            ring(c, 0., 0., 4.);
+            for i in 0..4 {
+                let h = (16. - (i as f32).powi(2)).sqrt();
+                path(c, &[[i as f32, -h], [i as f32, h]]);
+            }
+        }
+        "sun" => {
+            ring(c, 0., 0., 5.);
+            for i in 0..8 {
+                let v = Vec2::from_angle(i as f32 * std::f32::consts::FRAC_PI_4);
+                c.line(
+                    xy(v.x * 8., v.y * 8.),
+                    xy(v.x * 10., v.y * 10.),
+                    s * 0.087,
+                    ink,
+                );
+            }
+        }
+        "volume" => {
+            path(
+                c,
+                &[
+                    [-9., -3.],
+                    [-6., -3.],
+                    [-1., -8.],
+                    [-1., 8.],
+                    [-6., 3.],
+                    [-9., 3.],
+                    [-9., -3.],
+                ],
+            );
+            path(c, &[[3., -3.], [4., 0.], [3., 3.]]);
+            path(c, &[[6., -6.], [8., -3.], [8.5, 0.], [8., 3.], [6., 6.]]);
+        }
+        "web" => {
+            ring(c, 0., 0., 9.);
+            path(c, &[[-9., 0.], [9., 0.]]);
+            for d in [-1., 1.] {
+                path(
+                    c,
+                    &[
+                        [0., -9.],
+                        [3. * d, -5.],
+                        [4. * d, 0.],
+                        [3. * d, 5.],
+                        [0., 9.],
+                    ],
+                );
+            }
+        }
+        "chat" => {
+            path(
+                c,
+                &[
+                    [-9., -8.],
+                    [9., -8.],
+                    [9., 5.],
+                    [-1., 5.],
+                    [-6., 9.],
+                    [-6., 5.],
+                    [-9., 5.],
+                    [-9., -8.],
+                ],
+            );
+            path(c, &[[-4., -1.5], [4., -1.5]]);
+        }
         "lens" => {
             ring(c, 0., 0., 9.5);
             path(c, &[[-5., -1.], [-4., -3.], [-2., -4.5]]);
@@ -150,15 +248,21 @@ impl Lab {
         self.targets.clear();
         f.scene.set_light_angle(self.light.value);
         f.accents.set_light_angle(self.light.value);
-        self.sample(&mut f);
+        if self.active != 4 {
+            self.sample(&mut f);
+        }
+        // Keep the original framing of the four reference captures.
+        let full_nav = !self.reference_layout || self.active == 4;
         let (s, c) = (&mut f.scene, &mut f.ink);
         if !self.hidden {
             icon(c, "brand", 62., 59., 44., MINT);
             c.text("Glass Lab", [96., 57.], 29., WHITE, true, 0.);
             let cx = w * 0.5;
-            let bar = box_at(cx, 59., 596., 62.);
+            let count = if full_nav { 5 } else { 4 };
+            let start_x = cx - 73. * (count - 1) as f32;
+            let bar = box_at(cx, 59., 12. + 146. * count as f32, 62.);
             panel(s, bar, 31.);
-            let sx = cx - 219. + 146. * self.tab.value;
+            let sx = start_x + 146. * self.tab.value;
             let stretch = self.tab.velocity.abs().min(9.) * 3.;
             let tab = box_at(sx, 59., 144. + stretch, 48. - stretch * 0.17);
             f.underlay.fill(tab, 24., Ink(0x74dcea, 0.19));
@@ -170,13 +274,15 @@ impl Lab {
                 ("union", "Слияние"),
                 ("menu", "Меню"),
                 ("switch", "Тумблер"),
+                ("panel", "Панель"),
             ]
             .into_iter()
+            .take(count)
             .enumerate()
             {
-                let x = cx - 219. + i as f32 * 146.;
+                let x = start_x + i as f32 * 146.;
                 let color = if i == self.active { MINT } else { SOFT };
-                let start = x - if i == 1 || i == 3 { 48. } else { 38. };
+                let start = x - if i == 1 || i == 3 || i == 4 { 48. } else { 38. };
                 icon(c, glyph, start, 59., 21., color);
                 c.text(label, [start + 19., 58.], 18., color, true, 0.);
                 self.targets.push((box_at(x, 59., 146., 55.), Hit::Tab(i)));
@@ -244,11 +350,20 @@ impl Lab {
                     1 => "Соедините капли и разведите их",
                     2 if self.menu.open() => "Перетащите меню за заголовок",
                     3 => "Нажмите или потяните за тумблер",
+                    4 => "↑ ↓  Выбор      ← →  Настройка      Enter / A  Действие",
                     _ => "Нажмите на стекло, чтобы раскрыть меню",
                 }
             };
             c.text(caption, [233., h - 63.], 17., SOFT, false, 0.);
-            let stats = if self.fps == 0 {
+            let stats = if self.refresh_millihertz != 0 {
+                let hz = self.refresh_millihertz as f32 / 1000.;
+                let mut label = format!("{api}   ·   {} × {}   ·   {hz:.1} Гц", l.size.0, l.size.1);
+                if self.fps != 0 {
+                    use std::fmt::Write;
+                    let _ = write!(label, "   ·   {} FPS", self.fps);
+                }
+                label
+            } else if self.fps == 0 {
                 format!("{api}     ·     {} × {}", l.size.0, l.size.1)
             } else {
                 format!(
@@ -262,6 +377,11 @@ impl Lab {
             c.text("?", [w - 67., h - 63.], 21., WHITE, true, 0.5);
             self.targets.push((help, Hit::Help));
         }
+        let c = if self.active == 4 {
+            self.quick_draw(&mut f)
+        } else {
+            &mut f.ink
+        };
         if self.help {
             c.fill(b(0., 0., w, h), 0., Ink(0x000618, 0.69));
             let x = w / 2. - 277.;
@@ -270,8 +390,22 @@ impl Lab {
             c.text("Управление", [x + 38., y + 44.], 29., WHITE, true, 0.);
             icon(c, "close", x + 503., y + 45., 25., SOFT);
             let shortcuts = [
-                ("1  /  2  /  3  /  4", "Сменить сцену"),
-                ("Enter  /  A", "Переключить тумблер"),
+                (
+                    if full_nav {
+                        "1  /  2  /  3  /  4  /  5"
+                    } else {
+                        "1  /  2  /  3  /  4"
+                    },
+                    "Сменить сцену",
+                ),
+                (
+                    "Enter  /  A",
+                    if full_nav {
+                        "Тумблер или микшер"
+                    } else {
+                        "Переключить тумблер"
+                    },
+                ),
                 ("Пробел", "Анимация"),
                 ("P  /  R3", "Пауза или продолжение"),
                 ("Точка  /  L3", "Шаг на 1/60 секунды"),

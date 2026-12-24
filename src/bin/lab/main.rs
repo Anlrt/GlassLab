@@ -4,6 +4,7 @@ mod draw;
 mod fluid;
 mod model;
 mod pad;
+mod quick;
 mod recovery;
 mod report;
 mod timing;
@@ -213,7 +214,7 @@ impl View {
         self.last = moving.then_some(now);
         let target = frame.texture.create_view(&Default::default());
         let snapshot = self.lab.draw(&g.gpu.name);
-        if snapshot.accents.is_empty() {
+        if !snapshot.is_layered() {
             self.release_overlay_at
                 .get_or_insert(now + Duration::from_secs(3));
         } else {
@@ -285,6 +286,7 @@ impl View {
             KeyP => l.command(Action::Freeze),
             Period => l.command(Action::Step),
             Digit4 => l.activate(Hit::Tab(3)),
+            Digit5 => l.activate(Hit::Tab(4)),
             KeyF => l.activate(Hit::Wallpaper),
             KeyL => l.command(Action::ToggleLayers),
             KeyR => l.activate(Hit::Reset),
@@ -368,6 +370,15 @@ impl ApplicationHandler for App {
                         v.graphics.as_ref().unwrap().gpu.wait();
                     }
                     if self.smoke_recovery {
+                        // Restore a populated stack, including the nested mixer.
+                        v.lab.activate(Hit::Tab(4));
+                        v.lab.activate(Hit::Mixer);
+                        for _ in 0..120 {
+                            v.lab.update(1. / 60.);
+                        }
+                        if !v.repaint()? || v.lab.draw("smoke").layers.len() != 3 {
+                            return Err(io::Error::other("Mixer frame was skipped"));
+                        }
                         v.check_recovery()?;
                     }
                     el.exit();
@@ -507,7 +518,7 @@ impl ApplicationHandler for App {
         let Some(v) = &mut self.view else { return };
         let inactive = v.inactive();
         if let Some(log) = &mut v.trace {
-            match log.sample(&v.lab, v.focus, inactive) {
+            match log.sample(&mut v.lab, v.focus, inactive) {
                 Ok(true) if let Some(test) = &mut self.display_test => {
                     if test.step(&mut v.lab) {
                         v.refresh();

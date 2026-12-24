@@ -85,6 +85,7 @@ impl super::View {
         let snapshot = |v: &Self| {
             (
                 v.lab.active,
+                v.lab.quick.open(),
                 v.lab.photo,
                 v.lab.backdrop,
                 v.lab.layout.size,
