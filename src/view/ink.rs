@@ -40,11 +40,44 @@ impl Ink {
         [at(16), at(8), at(0), self.1]
     }
 }
+#[derive(Clone, Copy, PartialEq)]
+struct LabelMotion {
+    zoom: f32,
+    bend: f32,
+    softness: f32,
+}
+impl LabelMotion {
+    const STILL: Self = Self {
+        zoom: 1.,
+        bend: 0.,
+        softness: 0.,
+    };
+
+    // Ease back onto the pixel grid during the last part of the transition.
+    // Rounding only the final frame can move a glyph by half a pixel at once.
+    fn alignment(self) -> f32 {
+        let motion = ((self.zoom - 1.).abs() * 32.)
+            .max(self.bend.abs() * 24.)
+            .max(self.softness * 8.)
+            .min(1.);
+        1. - motion * motion * (3. - 2. * motion)
+    }
+
+    // Filter radius in atlas UV and extra coverage on each side in screen
+    // pixels. Linear interpolation adds half a texel to the filter support.
+    fn filter(self, px: u32) -> (f32, f32) {
+        if self.softness == 0. {
+            return (0., 0.);
+        }
+        let radius = (px as f32 * 0.065).clamp(0.7, 1.85) * self.softness;
+        (radius / ATLAS as f32, (radius + 0.5) * self.zoom)
+    }
+}
 #[derive(Clone, PartialEq)]
 enum Item {
     Thumb(Rect, [f32; 4]),
     Stroke(Rect, f32, f32, f32, [f32; 4]),
-    Label(Arc<str>, Vec2, f32, [f32; 4], bool, f32, f32, f32),
+    Label(Arc<str>, Vec2, f32, [f32; 4], bool, f32, LabelMotion),
 }
 /// Front layer. Coordinates are logical points. Alignment runs from 0 (left) to 1 (right).
 #[derive(Default)]
@@ -81,12 +114,30 @@ impl Canvas {
             c.linear(),
             bold,
             align,
-            1.,
-            0.,
+            LabelMotion::STILL,
         ));
     }
     /// Scale one pre-rasterised label as a surface unfolds. Bend follows the spring velocity.
     pub fn reveal_text(&mut self, s: &str, at: [f32; 2], size: f32, c: Ink, scale: f32, bend: f32) {
+        self.morph_text(s, at, size, c, scale, bend, 0.);
+    }
+    /// Scale and curve a semibold label, with temporary defocus in 0..=1.
+    /// Animate `scale` to 1 and both `bend` and `softness` to zero to recover
+    /// the exact pixel-aligned label. The glyph atlas uses only the rest size.
+    #[allow(clippy::too_many_arguments)]
+    pub fn morph_text(
+        &mut self,
+        s: &str,
+        at: [f32; 2],
+        size: f32,
+        c: Ink,
+        scale: f32,
+        bend: f32,
+        softness: f32,
+    ) {
+        if !scale.is_finite() || scale <= 0. || !bend.is_finite() {
+            return;
+        }
         self.0.push(Item::Label(
             s.into(),
             at.into(),
@@ -94,8 +145,15 @@ impl Canvas {
             c.linear(),
             true,
             0.,
-            scale,
-            bend,
+            LabelMotion {
+                zoom: scale,
+                bend,
+                softness: if softness.is_finite() {
+                    softness.clamp(0., 1.)
+                } else {
+                    0.
+                },
+            },
         ));
     }
 }
@@ -215,16 +273,19 @@ impl Brush {
         })
     }
     fn label(&mut self, queue: &Queue, item: &Item, scale: f32) {
-        let Item::Label(text, at, size, color, bold, align, zoom, bend) = item else {
+        let Item::Label(text, at, size, color, bold, align, motion) = item else {
             return;
         };
         let px = (size * scale).round().clamp(7., 180.) as u32;
+        let LabelMotion { zoom, bend, .. } = *motion;
+        let align_strength = motion.alignment();
+        let (radius, margin) = motion.filter(px);
         let font = &self.fonts[*bold as usize];
         let f = font.as_scaled(
             font.pt_to_px_scale(px as f32 * 0.75)
                 .unwrap_or(PxScale::from(px as f32)),
         );
-        let width = if *align == 0. && *bend == 0. {
+        let width = if *align == 0. && bend == 0. {
             0.
         } else {
             text.chars()
@@ -307,7 +368,7 @@ impl Brush {
                 g
             };
             let [dx, dy, w, h] = g.pos;
-            let (deform, angle) = if *bend == 0. {
+            let (deform, angle) = if bend == 0. {
                 (0., 0.)
             } else {
                 let phase = (old / width.max(0.001) + align) * std::f32::consts::PI;
@@ -316,8 +377,10 @@ impl Brush {
             let top = (y + dy) * zoom + deform * px as f32;
             let left = (old + dx) * zoom;
             let pos = origin + Vec2::new(left, top);
-            let p = if *zoom == 1. && *bend == 0. {
+            let p = if align_strength == 1. {
                 pos.round()
+            } else if align_strength > 0. {
+                pos.lerp(pos.round(), align_strength)
             } else {
                 pos
             };
@@ -325,7 +388,7 @@ impl Brush {
                 rect: [p.x + w * zoom / 2., p.y + h * zoom / 2., w * zoom, h * zoom],
                 tint: *color,
                 atlas: g.uv,
-                param: [0., 0., angle, 1.],
+                param: [radius, margin, angle, 1.],
             });
         }
     }
@@ -416,7 +479,12 @@ impl Brush {
     pub fn extend_bounds(&self, range: std::ops::Range<u32>, bounds: &mut super::stack::Bounds) {
         for q in &self.instances[range.start as usize..range.end as usize] {
             let [x, y, w, h] = q.rect;
-            let half = Vec2::new(w.abs(), h.abs()) * 0.5 + 1.5;
+            let fringe = if q.param[3] == 1. {
+                q.param[1].max(1.5)
+            } else {
+                1.5
+            };
+            let half = Vec2::new(w.abs(), h.abs()) * 0.5 + fringe;
             let extent = if q.param[2] == 0. {
                 half
             } else {
@@ -441,6 +509,44 @@ impl Brush {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn morph_text_returns_to_the_same_cached_label() {
+        let mut c = Canvas::default();
+        let ink = Ink(0xffffff, 1.);
+        c.text("Glass", [1., 2.], 18., ink, true, 0.);
+        for softness in [0., f32::NAN, -1., 0.5, 1., 2.] {
+            c.morph_text("Glass", [1., 2.], 18., ink, 1., 0., softness);
+        }
+        assert!(c.0[1..4].iter().all(|item| item == &c.0[0]));
+        assert!(c.0[4] != c.0[0] && c.0[4] != c.0[5]);
+        assert!(c.0[5] == c.0[6]);
+    }
+
+    #[test]
+    fn defocus_covers_the_filter_and_eases_into_pixel_alignment() {
+        assert_eq!(LabelMotion::STILL.filter(18), (0., 0.));
+        assert_eq!(LabelMotion::STILL.alignment(), 1.);
+        for zoom in [0.35, 1., 1.1] {
+            let moving = LabelMotion {
+                zoom,
+                bend: -0.15,
+                softness: 1.,
+            };
+            assert_eq!(moving.alignment(), 0.);
+            for px in [7, 18, 36, 180] {
+                let (radius, margin) = moving.filter(px);
+                let texels = radius * ATLAS as f32;
+                assert!((0.7..=1.85).contains(&texels));
+                assert_eq!(margin, (texels + 0.5) * zoom);
+            }
+        }
+        let settling = LabelMotion {
+            softness: 0.0625,
+            ..LabelMotion::STILL
+        };
+        assert_eq!(settling.alignment(), 0.5);
+    }
 
     #[test]
     fn malformed_fonts_report_the_weight_without_a_device() {

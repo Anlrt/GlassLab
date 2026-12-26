@@ -2,6 +2,7 @@
 
 mod draw;
 mod fluid;
+mod menu;
 mod model;
 mod pad;
 mod quick;

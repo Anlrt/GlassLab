@@ -38,10 +38,11 @@ impl Fluid {
         self.thumb.set_grip(2. * delta / THUMB);
     }
 
-    pub fn surface(&self, glass: Glass, menu: f32, slide: f32) -> Glass {
+    pub fn surface(&self, glass: Glass, menu: f32, slide: f32, lift: Vec2) -> Glass {
         let mut lens = self.drops.sample();
         lens.strain *= 1. - 0.70 * menu;
         lens.flow *= (1. - menu).powi(2);
+        lens.flow += lift * menu;
         // Keep the text baseline steady as the lens becomes a menu.
         lens.scale += (1. - lens.scale) * menu;
         let mut thumb = self.thumb.sample();

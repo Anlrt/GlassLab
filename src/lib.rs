@@ -3,9 +3,15 @@
 pub mod fluid;
 mod motion;
 pub mod optics;
-use optics::{Animated, Color, Material, Rect, Spring};
+pub mod transition;
+#[cfg(test)]
+use optics::Rect;
+use optics::{Color, Material};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read};
+/// The original name for [Transition], retained for existing applications.
+pub use transition::Transition as Reveal;
+pub use transition::{ContentMotion, Morph, MotionGroup, Transition, TransitionProfile};
 pub use wgpu;
 
 #[cfg(feature = "drawing")]
@@ -93,59 +99,6 @@ impl Profile {
     }
 }
 
-/// Shape, opacity and content inertia for the same reversible transition.
-#[derive(Clone, Copy, Debug)]
-pub struct Reveal {
-    body: Animated,
-    span: Animated,
-    ink: Animated,
-}
-impl Default for Reveal {
-    fn default() -> Self {
-        Self {
-            body: Animated::new(0., Spring::SNAPPY),
-            span: Animated::new(0., Spring::SNAPPY),
-            ink: Animated::new(0., Spring::SNAPPY),
-        }
-    }
-}
-impl Reveal {
-    pub fn open(&self) -> bool {
-        self.body.target == 1.
-    }
-    pub fn set(&mut self, open: bool) {
-        let t = if open { 1. } else { 0. };
-        // The leading edge lifts first. Width catches up and relaxes after
-        // the body has stopped. On collapse the sides draw in first.
-        self.body
-            .animate_to(t, Spring::new(if open { 0.49 } else { 0.43 }, 0.41));
-        self.span
-            .animate_to(t, Spring::new(if open { 0.65 } else { 0.34 }, 0.49));
-        self.ink
-            .animate_to(t, Spring::new(if open { 0.69 } else { 0.31 }, 0.26));
-    }
-    pub fn advance(&mut self, dt: f32) -> bool {
-        self.body.step(dt) | self.span.step(dt) | self.ink.step(dt)
-    }
-    pub fn progress(&self) -> f32 {
-        self.body.value.max(0.)
-    }
-    pub fn opacity(&self) -> f32 {
-        let k = self.ink.value.clamp(0., 1.);
-        k * k * (3. - 2. * k)
-    }
-    pub fn lag(&self) -> f32 {
-        self.body.value - self.ink.value
-    }
-    pub fn frame(&self, from: Rect, to: Rect) -> Rect {
-        let k = self.body.value;
-        let width = from.width + (to.width - from.width) * self.span.value;
-        let height = from.height + (to.height - from.height) * k;
-        let travel = to.center() - from.center();
-        let center = from.center() + travel * (k + 0.32 * (k - self.span.value));
-        Rect::centered(center, optics::Vec2::new(width.max(1.), height.max(1.)))
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;

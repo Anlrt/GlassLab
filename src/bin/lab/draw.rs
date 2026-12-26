@@ -476,11 +476,9 @@ impl Lab {
         let k = self.menu.progress();
         let merge = self.merge.value.max(0.);
         let d = self.fluid.diameter(merge, p - l.center);
-        let menu = self
-            .menu
-            .frame(box_at(x, y + 100., 82., 82.), box_at(x, y, 366., 292.));
+        let menu = self.menu_shape().rect;
         let dest = Vec2::new(x + (switch * 2. - 1.) * TRAVEL, y);
-        let u = (p + (menu.center() - l.center) * morph).lerp(dest, slide);
+        let u = (p + menu.center() * morph).lerp(dest, slide);
         let mix = |from: f32, to: f32| from + (to - from) * morph;
         let width = mix(d, menu.width) * (1. - slide) + super::fluid::THUMB.x * slide;
         let height = mix(d, menu.height) * (1. - slide) + super::fluid::THUMB.y * slide;
@@ -497,7 +495,8 @@ impl Lab {
                 s.add(part.material(base).container(cluster));
             }
         }
-        s.add(self.surface(r).material(base).container(cluster));
+        let surface = self.surface(r).material(base).container(cluster);
+        s.add(surface);
         if self.active == 3 {
             self.targets.push((r, Hit::Switch));
         } else {
@@ -516,61 +515,7 @@ impl Lab {
             icon(c, "move", u.x, u.y, 34., Ink(0xffffff, 0.96 * opacity));
         }
         if morph > 0. {
-            let a = self.menu.opacity() * morph;
-            if a < morph {
-                for dx in [-12., 0., 12.] {
-                    c.dot(u.x + dx, u.y, 3.3, Ink(0xffffff, morph - a));
-                }
-            }
-            if a > 0.001 {
-                let t = (r.width / 366.).min(r.height / 292.);
-                let lag = self.menu.lag();
-                let drift = Vec2::new(self.lens[0].velocity, self.lens[1].velocity)
-                    .clamp_length_max(1050.)
-                    * (0.008 * t);
-                let u = u - drift;
-                let bend = lag * 1.35 - drift.y * 0.015;
-                let origin = u.x - 147. * t;
-                let line = |v: f32| u.y + v * t + lag * (v * 0.19 + 17.) * t - drift.y * v * 0.002;
-                c.reveal_text(
-                    "Выберите фон",
-                    [origin, line(-100.)],
-                    24.,
-                    Ink(0xffffff, a),
-                    t,
-                    bend,
-                );
-                icon(
-                    c,
-                    "close",
-                    u.x + 140. * t,
-                    line(-99.),
-                    23. * t,
-                    Ink(0xffffff, a),
-                );
-                for (j, name) in ["Аврора", "Закат", "Координатная сетка"].iter().enumerate()
-                {
-                    let cy = line(-34. + j as f32 * 63.);
-                    let row = box_at(u.x, cy, 318. * t, 54. * t);
-                    if self.selected_paper == Some(j as u32) {
-                        c.outline(row, 23. * t, 1.8, Ink(0x9fffe7, a));
-                    }
-                    if self.backdrop == j as u32 {
-                        c.fill(row, 23. * t, Ink(0xa6ecff, 0.16 * a));
-                        icon(c, "tick", u.x + 128. * t, cy, 23. * t, Ink(0x96fff0, a));
-                    }
-                    c.dot(
-                        origin + 18. * t,
-                        cy,
-                        12. * t,
-                        Ink([0x83ddff, 0xff9b82, 0x7b88ae][j], a),
-                    );
-                    c.reveal_text(name, [origin + 46. * t, cy], 18., Ink(0xffffff, a), t, bend);
-                    if self.active == 2 && self.menu.open() && k * morph > 0.7 {
-                        self.targets.push((row, Hit::Paper(j as u32)));
-                    }
-                }
-            }
+            self.draw_menu(f, &surface, morph, slide);
         }
     }
 

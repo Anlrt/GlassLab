@@ -176,3 +176,43 @@ fn deep_stack_matches_separate_passes() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a graphics adapter and Windows fonts"]
+fn moving_text_softens_and_returns_to_the_exact_static_pixels() -> io::Result<()> {
+    let gpu = Gpu::new(&view::instance(), None)?;
+    let mut studio = Studio::new(&gpu.device, view::RGBA);
+    let size = (620, 104);
+    let out = Capture::new(&gpu, size);
+    let mut render = |softness: Option<f32>| {
+        let mut f = Drawing::new(size, 1.5, 0);
+        f.underlay
+            .fill(Rect::new(0., 0., 500., 100.), 0., Ink(0, 1.));
+        let color = Ink(0xffffff, 1.);
+        let at = [15.25, 30.75];
+        let label = "Меню • Glass Lab";
+        if let Some(s) = softness {
+            f.ink.morph_text(label, at, 25., color, 1., 0., s);
+        } else {
+            f.ink.text(label, at, 25., color, true, 0.);
+        }
+        studio.draw(&gpu, out.target(), &f);
+        out.read(&gpu)
+    };
+    let original = render(None)?;
+    let moving = render(Some(1.))?;
+    let restored = render(Some(0.))?;
+    assert_eq!(original.as_raw(), restored.as_raw());
+    let difference = original
+        .pixels()
+        .zip(moving.pixels())
+        .filter(|(a, b)| a[0].abs_diff(b[0]) > 8)
+        .count();
+    assert!(difference > 200);
+    for (x, y, p) in moving.enumerate_pixels() {
+        if !(12..435).contains(&x) || !(9..90).contains(&y) {
+            assert_eq!(p[0], 0);
+        }
+    }
+    Ok(())
+}

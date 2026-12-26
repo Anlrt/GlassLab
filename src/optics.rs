@@ -176,6 +176,16 @@ impl Glass {
         let mean = s.cosh();
         [mean + k.x, k.y, mean - k.x]
     }
+    /// Move an attachment point with the rendered shape. Both offsets are
+    /// relative to the shape's center. Inverse of [Self::local_offset].
+    pub fn world_offset(&self, local: Vec2) -> Vec2 {
+        let (shift, across) = self.flow_map();
+        let t = across.dot(local);
+        let q = local + shift * (t * t - 0.25);
+        let [a, b, d] = self.stretch_matrix();
+        Vec2::new(a * q.x + b * q.y, b * q.x + d * q.y)
+    }
+
     /// Convert a displacement from the shape's center back to its rest frame.
     pub fn local_offset(&self, delta: Vec2) -> Vec2 {
         let [a, b, d] = self.stretch_matrix();

@@ -2,7 +2,14 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.3.2 · Unreleased
+## 0.3.3 · Unreleased
+
+- The menu button unfolds into a panel with rounded shoulders. Its three dots become the colour swatches. Reversing mid-transition keeps the current shape, content positions and momentum.
+- The heading and rows have separate response times. Text bends and softens during motion, then returns to the original pixel-aligned glyphs. The glyph filter uses the existing atlas.
+- A glass selection follows the pointer, arrow keys and gamepad. It refracts the swatches while labels stay above the lens. **L** switches to a flat selection. A check mark identifies the current background.
+- The [transition API](src/transition.rs) exposes `Transition`, `Morph`, `MotionGroup`, `ContentMotion` and `TransitionProfile`. Existing `Reveal` calls continue to work. `Glass::world_offset` maps attachment points through the same deformation used for hit testing.
+
+## 0.3.2
 
 - The lens and switch respond to where you grab them. Dragging the switch by its edge preserves the grab point. Sliders react to pressure, changes of direction and release. Smaller controls settle sooner. The lens uses the same deformed shape for drawing and hit testing.
 - Merging droplets transfer motion along and across the bridge. The neighbouring drop recoils when the bridge breaks. Simulation steps are bounded to keep the response consistent across frame rates.

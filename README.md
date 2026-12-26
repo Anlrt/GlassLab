@@ -29,7 +29,7 @@ The app prefers hardware DirectX 12. To try Vulkan, set `$env:WGPU_BACKEND = 'vu
 | --- | --- | --- |
 | **1** | Lens | Press **F** to find the grid. Drag the lens diagonally and look for color separation along the rim. |
 | **2** | Merge | Bring the droplets together slowly, then pull them apart to see the bridge break. |
-| **3** | Menu | Press **Enter** to expand or collapse the menu. Drag its title while the text settles. |
+| **3** | Menu | Press **Enter** to open or close. Use the pointer or **↑** and **↓** to move the lens. Confirm to apply a background. Drag the title to see the rows follow. |
 | **4** | Switch | Drag the glass knob across the track and reverse direction midway. |
 | **5** | Quick Settings | Open the mixer and adjust a slider to see several layers of glass interact. |
 
@@ -48,7 +48,7 @@ glass-lab = { path = "../GlassLab", default-features = false, features = ["drawi
 
 | Features | Available components |
 | --- | --- |
-| No default features | Material profiles (`Profile`), interruptible transitions (`Reveal`), [motion](src/fluid.rs), [optics](src/optics.rs) and a re-export of `wgpu` |
+| No default features | Material profiles (`Profile`), [transitions](src/transition.rs), [motion](src/fluid.rs), [optics](src/optics.rs) and a re-export of `wgpu` |
 | `drawing` | `view::Renderer`, `view::Studio`, canvas, text and PNG capture |
 | `desktop` (default) | `drawing` plus the winit desktop app and Windows resources. SDL3 and XInput handling live in the app. |
 
@@ -87,6 +87,31 @@ fn update(drop: &mut Droplet, rect: Rect, dt: f32, velocity: Vec2, pressure: f32
 ```
 
 Use the returned shape for both drawing and `Glass::contains`. The boolean indicates whether the deformation needs another frame. For merging drops use `fluid::Cluster`. Set inertia, damping and press strength via `fluid::MotionProfile` in your application. These settings are independent of `material.json`.
+
+### Expand a button into a panel
+
+Keep a `Transition::default()` and a `MotionGroup::<3>::default()` between frames. Call `state.set(true)` to open and `state.set(false)` to close, even during a transition. Advance both once per simulation step. Velocity is the drag velocity of the panel anchor in points per second. For a fixed anchor use `Vec2::ZERO`.
+
+```rust
+use glass_lab::{MotionGroup, Transition, optics::{Glass, Rect, Vec2}};
+
+fn update_menu(
+    state: &mut Transition, rows: &mut MotionGroup<3>,
+    dt: f32, velocity: Vec2, button: Rect, panel: Rect,
+) -> (Glass, [Vec2; 3], bool) {
+    let mut redraw = state.advance(dt);
+    redraw |= rows.advance(dt, state, velocity);
+    let glass = state.morph(button, panel, 28., 24.).glass();
+    let poses = rows.sample(state, panel.center() - button.center());
+    let centers = std::array::from_fn(|i| {
+        let y = (i as f32 - 1.) * glass.rect.height * 0.28;
+        poses[i].position(&glass, Vec2::Y * y)
+    });
+    (glass, centers, redraw)
+}
+```
+
+Use the same centers to position the row contents and pointer targets. Each `ContentMotion` also provides scale, opacity, bend and softness for `Canvas::morph_text`. Tune the timing with `TransitionProfile`. The original `Reveal` name remains available. See the [interactive menu](src/bin/lab/menu.rs) for a complete example.
 
 ### Choose an optical model
 

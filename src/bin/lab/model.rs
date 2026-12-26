@@ -1,4 +1,4 @@
-use super::{fluid::Fluid, pad::Action, quick::Quick};
+use super::{fluid::Fluid, menu::MenuMotion, pad::Action, quick::Quick};
 use glass_lab::{
     Profile, Reveal,
     fluid::{Droplet, substeps},
@@ -98,6 +98,7 @@ pub struct Lab {
     pub hidden: bool,
     pub help: bool,
     pub menu: Reveal,
+    pub menu_motion: MenuMotion,
     pub selected_paper: Option<u32>,
     pub mode: Animated,
     pub tab: Animated,
@@ -147,6 +148,7 @@ impl Lab {
             hidden: false,
             help: false,
             menu: Reveal::default(),
+            menu_motion: MenuMotion::default(),
             selected_paper: None,
             mode: at(0.),
             tab: at(0.),
@@ -276,9 +278,15 @@ impl Lab {
         let menu = self.morph.value.clamp(0., 1.);
         let slide = self.switch_mix.value.clamp(0., 1.);
         let radius = rect.width.min(rect.height) * 0.5;
-        let corner = radius + (40. - radius) * menu;
-        self.fluid
-            .surface(Glass::new(rect).shape(Shape::Rounded(corner)), menu, slide)
+        let weight = menu * (1. - slide);
+        let pose = self.menu_shape();
+        let corner = radius + (pose.radius - radius) * weight;
+        self.fluid.surface(
+            Glass::new(rect).shape(Shape::Rounded(corner)),
+            menu,
+            slide,
+            pose.flow,
+        )
     }
     pub fn playing(&self) -> bool {
         self.auto && !self.frozen
@@ -288,6 +296,9 @@ impl Lab {
             .iter()
             .rev()
             .find(|(r, h)| {
+                if matches!(h, Hit::Paper(_)) {
+                    return self.active == 2 && self.menu.open() && Glass::new(*r).contains(p);
+                }
                 if matches!(h, Hit::Lens | Hit::Menu | Hit::Switch) {
                     return self.surface(*r).contains(p)
                         || (*h == Hit::Switch && Glass::new(self.layout.track()).contains(p));
@@ -312,6 +323,7 @@ impl Lab {
             self.frozen = false;
         }
         self.selected_paper = None;
+        self.menu_motion.hovered = None;
         match h {
             Hit::Tab(i) => {
                 if self.active != i {
@@ -486,6 +498,18 @@ impl Lab {
     }
     pub fn move_to(&mut self, p: Vec2) {
         self.cursor = p;
+        if self.active == 2
+            && self.menu.open()
+            && self.drag.is_none()
+            && !self.auto
+            && !self.frozen
+            && !self.help
+        {
+            self.menu_motion.hovered = match self.hit(p) {
+                Some(Hit::Paper(i)) => Some(i),
+                _ => None,
+            };
+        }
         if let Some((hit, offset)) = self.drag {
             match hit {
                 Hit::Level(i) => self.quick.adjust(i, (p.x - offset.x) / offset.y),
@@ -525,12 +549,17 @@ impl Lab {
         if self.active == 2 && self.menu.open() && !self.auto && self.focus.is_none() {
             match a {
                 Up | Down => {
-                    let prev = self.selected_paper.unwrap_or(self.backdrop.min(2));
+                    let prev = self
+                        .menu_motion
+                        .hovered
+                        .or(self.selected_paper)
+                        .unwrap_or(self.backdrop.min(2));
+                    self.menu_motion.hovered = None;
                     self.selected_paper = Some((prev + if a == Up { 2 } else { 1 }) % 3);
                     return;
                 }
-                Confirm if self.selected_paper.is_some() => {
-                    self.activate(Hit::Paper(self.selected_paper.unwrap()));
+                Confirm if let Some(i) = self.menu_motion.hovered.or(self.selected_paper) => {
+                    self.activate(Hit::Paper(i));
                     return;
                 }
                 _ => {}
@@ -689,6 +718,7 @@ impl Lab {
             | self.light.step(dt);
         let velocity =
             (old_velocity + Vec2::new(self.lens[0].velocity, self.lens[1].velocity)) * 0.5;
+        moving |= self.advance_menu(dt, t, velocity);
         moving |= self.fluid.advance(
             dt,
             self.position() - self.layout.center,

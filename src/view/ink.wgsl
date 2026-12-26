@@ -1,5 +1,5 @@
 // Instanced quads. Distances are in device pixels. Text is rasterised once
-// per glyph and size. A reveal can bend each glyph's mesh in the fragment stage.
+// per glyph and size. Moving glyphs can soften inside their own atlas cells.
 struct Vary {
  @builtin(position) pos: vec4f,
  @location(0) dp: vec2f,
@@ -16,7 +16,8 @@ struct Vary {
                   @location(2) atlas:vec4f, @location(3) param:vec4f)->Vary {
  var out: Vary;
  let unit=vec2f(f32(n&1u),f32(n>>1u))-0.5;
- let q=unit*(rect.zw + select(vec2f(3.),vec2f(0.),param.w>0.5));
+ let padding=select(3.,0.,param.w>0.5);
+ let q=unit*(rect.zw + vec2f(select(padding,2.*param.y,param.w==1.)));
  let axis=vec2f(cos(param.z),sin(param.z));
  let p=rect.xy+q.x*axis+q.y*vec2f(-axis.y,axis.x);
  out.pos=vec4f((p/viewport.xy-0.5)*vec2f(2,-2),0,1);
@@ -42,7 +43,23 @@ struct Vary {
     return vec4f(mix(base,vec3f(1.),min(1.,rim+glint*.49)),cover*(.45+.53*max(rail,rim)+.36*glint));
  }else if(v.param.w>0.5){
     let uv=v.atlas.xy+(v.dp/v.size+0.5)*v.atlas.zw;
-    a=textureSampleLevel(glyphs,linear_samp,uv,0.).r;
+    if(v.param.x>0.){
+       // Clamp to the centers of the transparent one-texel gutters, including
+       // the center tap on the expanded quad. Neighbouring glyphs never bleed.
+       let pad=vec2f(0.5)/vec2f(textureDimensions(glyphs,0));
+       let lo=v.atlas.xy-pad;
+       let hi=v.atlas.xy+v.atlas.zw+pad;
+       let u=vec2f(0.92388,0.38268)*v.param.x;
+       let w=vec2f(-u.y,u.x);
+       let center=textureSampleLevel(glyphs,linear_samp,clamp(uv,lo,hi),0.).r;
+       let ring=textureSampleLevel(glyphs,linear_samp,clamp(uv+u,lo,hi),0.).r
+               +textureSampleLevel(glyphs,linear_samp,clamp(uv-u,lo,hi),0.).r
+               +textureSampleLevel(glyphs,linear_samp,clamp(uv+w,lo,hi),0.).r
+               +textureSampleLevel(glyphs,linear_samp,clamp(uv-w,lo,hi),0.).r;
+       a=0.25*center+0.1875*ring;
+    }else{
+       a=textureSampleLevel(glyphs,linear_samp,uv,0.).r;
+    }
  }else{
     let r=v.param.x;
     let q=abs(v.dp)-v.size*.5+r;
