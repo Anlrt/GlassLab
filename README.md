@@ -48,7 +48,7 @@ glass-lab = { path = "../GlassLab", default-features = false, features = ["drawi
 
 | Features | Available components |
 | --- | --- |
-| No default features | Material profiles (`Profile`), interruptible transitions (`Reveal`), the [optics module](src/optics.rs) and a re-export of `wgpu` |
+| No default features | Material profiles (`Profile`), interruptible transitions (`Reveal`), [motion](src/fluid.rs), [optics](src/optics.rs) and a re-export of `wgpu` |
 | `drawing` | `view::Renderer`, `view::Studio`, canvas, text and PNG capture |
 | `desktop` (default) | `drawing` plus the winit desktop app and Windows resources. SDL3 and XInput handling live in the app. |
 
@@ -70,6 +70,24 @@ fn insert_lens(scene: &mut Scene, path: &std::path::Path) -> std::io::Result<()>
 }
 ```
 
+### Animate a control
+
+Keep one `Droplet::default()` per control. On pointer down, use `set_grip` to specify the grab point relative to the center in units of half the width and height. Pass the original bounds, elapsed seconds, velocity in logical points per second and pressure from 0 to 1. On release, set pressure to 0 and keep updating until the motion settles.
+
+```rust
+use glass_lab::{fluid::Droplet, optics::{Glass, Rect, Vec2}};
+
+fn update(drop: &mut Droplet, rect: Rect, dt: f32, velocity: Vec2, pressure: f32)
+    -> (Glass, bool)
+{
+    let size = Vec2::new(rect.width, rect.height);
+    let moving = drop.step(dt, size, velocity, pressure);
+    (drop.apply(Glass::new(rect)), moving)
+}
+```
+
+Use the returned shape for both drawing and `Glass::contains`. The boolean indicates whether the deformation needs another frame. For merging drops use `fluid::Cluster`. Set inertia, damping and press strength via `fluid::MotionProfile` in your application. These settings are independent of `material.json`.
+
 ### Choose an optical model
 
 `Studio` and `Renderer` expose `optical_model()` and `set_optical_model(model)`. The default is `glass_lab::view::OpticalModel::Enhanced`. Call `studio.set_optical_model(glass_lab::view::OpticalModel::Classic)` to use the previous shader.
@@ -77,6 +95,8 @@ fn insert_lens(scene: &mut Scene, path: &std::path::Path) -> std::io::Result<()>
 The renderer prepares both pipelines at startup and runs only the selected one per pass. Switching refreshes retained layers and their blur while keeping the original background. The switch requires no extra full-size textures. The app remembers the selection for the current session and keeps it separate from the material profile.
 
 ### Compose a frame
+
+`Studio::new` loads Segoe UI on Windows. To supply your own fonts, pass the bytes of a regular and a semibold face as two `Vec<u8>` values to `Studio::with_fonts(device, format, regular, semibold)`. This skips system font lookup.
 
 The first layer combines `scene` and `underlay`. The second combines `accents` and `ink`. Use `push_layer()` to add further layers. All glass in a layer samples the same source. Flat graphics are drawn over that glass and become part of the next layer’s source.
 

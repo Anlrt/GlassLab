@@ -2,7 +2,13 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.3.1 · Unreleased
+## 0.3.2 · Unreleased
+
+- The lens and switch respond to where you grab them. Dragging the switch by its edge preserves the grab point. Sliders react to pressure, changes of direction and release. Smaller controls settle sooner. The lens uses the same deformed shape for drawing and hit testing.
+- Merging droplets transfer motion along and across the bridge. The neighbouring drop recoils when the bridge breaks. Simulation steps are bounded to keep the response consistent across frame rates.
+- The new [fluid module](src/fluid.rs) exposes `Droplet`, `Cluster` and `MotionProfile` without a window or graphics device. With the `drawing` feature, `Studio::with_fonts` accepts font bytes from the host application. Both optical models still use the same WGSL shaders as 0.3.1.
+
+## 0.3.1
 
 - [Enhanced](src/view/enhanced.wgsl) is now the default optical model. Red, green and blue rays bend at different angles along curved edges. Reflections grow stronger at grazing angles, while magnification stays subtle in the center. [Compare both models](docs/optics.png).
 - The shader computes how much of each edge pixel falls inside the shape and filters fine lines along the refracted ray. Highlights follow the light source. Shadows combine a broad penumbra with a narrow contact shadow. The model uses artist-tuned parameters and samples only the source texture.

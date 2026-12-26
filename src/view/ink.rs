@@ -2,6 +2,7 @@ use super::{ImageTarget, texture};
 use crate::optics::{Rect, Vec2};
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont, point};
 use std::collections::HashMap;
+use std::io;
 use std::sync::{Arc, LazyLock};
 use wgpu::*;
 
@@ -126,17 +127,27 @@ pub(super) struct Brush {
     pipeline: RenderPipeline,
     group: BindGroup,
 }
+fn parse_font(bytes: Vec<u8>, weight: &str) -> io::Result<FontArc> {
+    match FontArc::try_from_vec(bytes) {
+        Ok(font) if font.height_unscaled() > 0. => Ok(font),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Invalid {weight} font"),
+        )),
+    }
+}
+
 impl Brush {
-    pub fn new(device: &Device, fmt: TextureFormat) -> Self {
-        let dir = std::env::var_os("WINDIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| "C:/Windows".into())
-            .join("Fonts");
-        let load = |name| {
-            FontArc::try_from_vec(std::fs::read(dir.join(name)).expect("Segoe UI font unavailable"))
-                .expect("invalid font")
-        };
-        let fonts = [load("segoeui.ttf"), load("seguisb.ttf")];
+    pub fn new(
+        device: &Device,
+        fmt: TextureFormat,
+        regular: Vec<u8>,
+        semibold: Vec<u8>,
+    ) -> io::Result<Self> {
+        let fonts = [
+            parse_font(regular, "regular")?,
+            parse_font(semibold, "semibold")?,
+        ];
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Glass Lab ink"),
             source: ShaderSource::Wgsl(include_str!("ink.wgsl").into()),
@@ -190,7 +201,7 @@ impl Brush {
                 },
             ],
         });
-        Self {
+        Ok(Self {
             fonts,
             pipeline,
             atlas,
@@ -201,7 +212,7 @@ impl Brush {
             pen: [0; 3],
             instances: Vec::new(),
             prepared: Prepared::default(),
-        }
+        })
     }
     fn label(&mut self, queue: &Queue, item: &Item, scale: f32) {
         let Item::Label(text, at, size, color, bold, align, zoom, bend) = item else {
@@ -248,7 +259,8 @@ impl Brush {
                 let bounds = outline.px_bounds();
                 let w = bounds.width() as u32;
                 let h = bounds.height() as u32;
-                if w * h == 0 {
+                // A custom font can have glyphs much wider than its em square.
+                if w == 0 || h == 0 || w > ATLAS - 2 || h > ATLAS - 2 {
                     continue;
                 }
                 let [mut left, mut top, mut line] = self.pen;
@@ -423,5 +435,22 @@ impl Brush {
         pass.set_bind_group(0, &self.group, &[]);
         pass.set_vertex_buffer(0, self.buffer.slice(..));
         pass.draw(0..4, range);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_fonts_report_the_weight_without_a_device() {
+        for (data, weight) in [
+            (Vec::new(), "regular"),
+            (b"not a font".to_vec(), "semibold"),
+        ] {
+            let err = parse_font(data, weight).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            assert!(err.to_string().contains(weight));
+        }
     }
 }

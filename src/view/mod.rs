@@ -133,9 +133,45 @@ pub struct Studio {
     pending_photo: Option<image::RgbaImage>,
     has_photo: bool,
 }
+fn segoe_ui() -> io::Result<[Vec<u8>; 2]> {
+    let dir = std::env::var_os("WINDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "C:/Windows".into())
+        .join("Fonts");
+    Ok([
+        std::fs::read(dir.join("segoeui.ttf"))?,
+        std::fs::read(dir.join("seguisb.ttf"))?,
+    ])
+}
+
 impl Studio {
+    /// Convenience constructor for the Windows lab. Requires the system Segoe UI fonts.
+    /// Use [`Self::with_fonts`] to provide your own fonts or handle invalid input.
     pub fn new(device: &Device, format: TextureFormat) -> Self {
-        assert!(format.is_srgb());
+        let [regular, semibold] = segoe_ui().expect("Segoe UI font unavailable");
+        Self::with_fonts(device, format, regular, semibold).expect("Invalid Studio format or fonts")
+    }
+
+    /// Create a studio using two complete font files supplied by the host.
+    /// No system font lookup or filesystem access is performed. The semibold
+    /// face is used for bold labels and [`Canvas::reveal_text`].
+    ///
+    /// Returns [`io::ErrorKind::InvalidInput`] for a non-sRGB target or
+    /// [`io::ErrorKind::InvalidData`] for an unreadable font. Both faces are
+    /// parsed before allocating graphics resources.
+    pub fn with_fonts(
+        device: &Device,
+        format: TextureFormat,
+        regular: Vec<u8>,
+        semibold: Vec<u8>,
+    ) -> io::Result<Self> {
+        if !format.is_srgb() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Studio requires an sRGB target",
+            ));
+        }
+        let ink = ink::Brush::new(device, format, regular, semibold)?;
         let code = concat!(include_str!("wall.wgsl"), "\n", include_str!("paper.wgsl"));
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Satin"),
@@ -170,8 +206,8 @@ impl Studio {
         });
         let group =
             Self::wallpaper_group(device, &paper, &params, &Self::blank(device, (1, 1)).view);
-        Self {
-            stack: stack::Stack::new(device, format),
+        Ok(Self {
+            stack: stack::Stack::new(device, format, ink),
             backdrop: None,
             paper,
             params,
@@ -179,7 +215,7 @@ impl Studio {
             cache: None,
             pending_photo: None,
             has_photo: false,
-        }
+        })
     }
     fn wallpaper_group(
         device: &Device,
@@ -499,5 +535,42 @@ impl Capture {
         self.read(gpu)?
             .save_with_format(path, image::ImageFormat::Png)
             .map_err(io::Error::other)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a graphics adapter and Windows fonts"]
+    fn host_fonts_match_the_windows_default() -> io::Result<()> {
+        let gpu = Gpu::new(&instance(), None)?;
+        let [regular, semibold] = segoe_ui()?;
+        let mut frame = Drawing::new((240, 96), 1., 0);
+        for (bold, y) in [(false, 24.), (true, 72.)] {
+            frame
+                .ink
+                .text("Glass · Стекло", [12., y], 24., Ink(0xffffff, 1.), bold, 0.);
+        }
+        let capture = Capture::new(&gpu, frame.size);
+        let render = |mut studio: Studio| {
+            studio.draw(&gpu, capture.target(), &frame);
+            capture.read(&gpu)
+        };
+        let reference = render(Studio::new(&gpu.device, RGBA))?;
+        let swapped = render(Studio::with_fonts(
+            &gpu.device,
+            RGBA,
+            semibold.clone(),
+            regular.clone(),
+        )?)?;
+        assert!(reference != swapped, "the supplied weights were ignored");
+        let custom = render(Studio::with_fonts(&gpu.device, RGBA, regular, semibold)?)?;
+        assert!(
+            reference == custom,
+            "host fonts changed the rendered labels"
+        );
+        Ok(())
     }
 }

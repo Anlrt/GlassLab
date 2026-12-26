@@ -1,5 +1,6 @@
 //! Shared, window-independent glass materials and interruption-safe transitions.
 //! Disable default features to use this crate with an existing wgpu renderer.
+pub mod fluid;
 mod motion;
 pub mod optics;
 use optics::{Animated, Color, Material, Rect, Spring};

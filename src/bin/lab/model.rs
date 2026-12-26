@@ -1,6 +1,7 @@
 use super::{fluid::Fluid, pad::Action, quick::Quick};
 use glass_lab::{
     Profile, Reveal,
+    fluid::{Droplet, substeps},
     optics::{Animated, Glass, Rect, Shape, Spring, Vec2},
     view::{OpticalModel, Size},
 };
@@ -84,14 +85,16 @@ pub struct Lab {
     pub switch: Animated,
     switch_was_on: bool,
     switch_dragged: bool,
+    switch_grab_x: f32,
     menu_grab: Option<Vec2>,
-    pub held: Animated,
+    pub knobs: [Droplet; 5],
+    slider_delta: [f32; 5],
     pub layered: bool,
     pub grip: [Animated; 5],
     pub presets: [Profile; 2],
     pub auto: bool,
     pub frozen: bool,
-    pub timer: f32,
+    pub timer: f64,
     pub hidden: bool,
     pub help: bool,
     pub menu: Reveal,
@@ -131,8 +134,10 @@ impl Lab {
             switch: at(1.),
             switch_was_on: true,
             switch_dragged: false,
+            switch_grab_x: 0.,
             menu_grab: None,
-            held: at(0.),
+            knobs: [Droplet::default(); 5],
+            slider_delta: [0.; 5],
             layered: true,
             grip: [at(0.); 5],
             presets: [Profile::default(), Profile::matte()],
@@ -194,6 +199,7 @@ impl Lab {
         }
     }
     pub fn set_profile(&mut self, p: Profile) {
+        self.slider_delta = [0.; 5];
         self.frozen = false;
         self.presets[self.profile.frosted as usize] = self.profile;
         self.profile = p;
@@ -213,6 +219,9 @@ impl Lab {
     }
     fn adjust(&mut self, i: usize, v: f32) {
         let v = v.clamp(0., 1.);
+        if !self.frozen {
+            self.slider_delta[i] += (v - self.values()[i]) * (self.layout.panel.width - 56.);
+        }
         let p = &mut self.profile;
         match i {
             0 => p.refraction = v,
@@ -330,7 +339,7 @@ impl Lab {
             }
             Hit::Fullscreen => self.fullscreen = !self.fullscreen,
             Hit::Auto if self.frozen => self.frozen = false,
-            Hit::Auto if self.auto => self.frozen = true,
+            Hit::Auto if self.auto => self.pause(),
             Hit::Auto => {
                 self.auto = true;
                 self.timer = 0.;
@@ -367,10 +376,10 @@ impl Lab {
                 self.quick.activate(h);
             }
             Hit::Hide => {
-                if self.active == 4 {
+                if self.active == 4 || matches!(self.drag, Some((Hit::Slider(_), _))) {
                     self.cancel_drag();
-                    self.targets.clear();
                 }
+                self.targets.clear();
                 self.hidden = !self.hidden;
                 self.help = false;
                 self.focus = None;
@@ -405,7 +414,7 @@ impl Lab {
             if !self.switch_dragged {
                 self.set_switch(!self.switch_was_on);
             } else {
-                self.set_switch(self.cursor.x >= self.layout.center.x);
+                self.set_switch(self.switch.target >= 0.5);
             }
         }
     }
@@ -431,12 +440,23 @@ impl Lab {
                 self.auto = false;
                 self.switch_was_on = self.switch.target >= 0.5;
                 self.switch_dragged = false;
+                // Keep the grabbed point under the pointer. The bare track
+                // still seeks directly to the pointer on drag.
+                let grab = self
+                    .targets
+                    .iter()
+                    .find(|(rect, hit)| *hit == Hit::Switch && self.surface(*rect).contains(p))
+                    .map_or(Vec2::ZERO, |(rect, _)| p - rect.center());
+                self.switch_grab_x = grab.x;
+                self.fluid.grip_thumb(grab);
                 self.drag = Some((Hit::Switch, p));
             }
             Some(Hit::Lens) => {
                 self.frozen = false;
                 self.auto = false;
-                self.drag = Some((Hit::Lens, p - self.position()));
+                let delta = p - self.position();
+                self.fluid.grip_lens(delta, self.merge.value);
+                self.drag = Some((Hit::Lens, delta));
             }
             Some(Hit::Menu) => {
                 self.frozen = false;
@@ -458,6 +478,7 @@ impl Lab {
                 self.frozen = false;
                 self.auto = false;
                 self.aim(p);
+                self.fluid.grip_lens(Vec2::ZERO, self.merge.value);
                 self.drag = Some((Hit::Lens, Vec2::ZERO));
             }
             _ => {}
@@ -476,7 +497,7 @@ impl Lab {
                 }
                 Hit::Switch if self.switch_dragged || (p.x - offset.x).abs() >= 5. => {
                     self.switch_dragged = true;
-                    let t = 0.5 + (p.x - self.layout.center.x) / (TRAVEL * 2.);
+                    let t = 0.5 + (p.x - self.switch_grab_x - self.layout.center.x) / (TRAVEL * 2.);
                     self.switch.animate_to(t.clamp(0., 1.), Spring::INTERACTIVE);
                 }
                 _ => {}
@@ -516,10 +537,11 @@ impl Lab {
             }
         }
         match a {
-            Freeze => self.frozen = !self.frozen,
+            Freeze if self.frozen => self.frozen = false,
+            Freeze => self.pause(),
             ToggleOptics => self.activate(Hit::Optics),
             Step => {
-                self.frozen = true;
+                self.pause();
                 self.advance(1. / 60.);
             }
             Move(..) if self.frozen => {}
@@ -590,13 +612,36 @@ impl Lab {
             _ => {}
         }
     }
+    fn pause(&mut self) {
+        self.slider_delta = [0.; 5];
+        self.frozen = true;
+    }
+
     pub fn update(&mut self, dt: f32) -> bool {
         !self.frozen && self.advance(dt)
     }
     fn advance(&mut self, dt: f32) -> bool {
+        // The first redraw after sleep supplies a zero delta. Keep the
+        // request alive without consuming a pending press or slider motion.
+        if !dt.is_finite() || dt <= 0. {
+            return true;
+        }
+        let frame = dt.min(0.4);
+        let speed = std::mem::take(&mut self.slider_delta).map(|d| d / frame.max(0.0001));
+        let mut moving = false;
+        for (i, h) in substeps(frame).enumerate() {
+            // Sample continuous targets at each midpoint, including at 30 Hz.
+            let t = self.timer + (i as f64 + 0.5) * f64::from(h);
+            moving = self.tick(h, t as f32, &speed);
+        }
         if self.auto {
-            self.timer += dt;
-            let t = self.timer;
+            self.timer += f64::from(frame);
+        }
+        moving
+    }
+
+    fn tick(&mut self, dt: f32, t: f32, speed: &[f32; 5]) -> bool {
+        if self.auto {
             if self.active == 4 {
                 self.quick.demo(t);
             } else if self.active == 3 {
@@ -623,30 +668,46 @@ impl Lab {
                 .animate_to(-34. + (t * 1.34).sin() * 17., Spring::INTERACTIVE);
         }
 
-        let held = matches!(self.drag, Some((Hit::Lens | Hit::Switch, _)));
-        self.held
-            .animate_to(held as u8 as f32, Spring::new(0.23, 0.24));
+        let pressed = self.drag.map(|(hit, _)| hit);
+        let level = match pressed {
+            Some(Hit::Level(i)) => Some(i),
+            _ => None,
+        };
+        let old_velocity = Vec2::new(self.lens[0].velocity, self.lens[1].velocity);
+        let old_switch = self.switch.velocity;
         let mut moving = self.auto
-            | (self.active == 4 && self.quick.advance(dt))
-            | self.fluid.advance(
-                dt,
-                &mut self.lens,
-                &mut self.merge,
-                &mut self.switch,
-                self.layout.center,
-            )
+            | (self.active == 4 && self.quick.advance(dt, level))
+            | self.lens[0].step(dt)
+            | self.lens[1].step(dt)
+            | self.merge.step(dt)
+            | self.switch.step(dt)
             | self.morph.step(dt)
             | self.switch_mix.step(dt)
-            | self.held.step(dt)
             | self.menu.advance(dt)
             | self.tab.step(dt)
             | self.mode.step(dt)
             | self.light.step(dt);
+        let velocity =
+            (old_velocity + Vec2::new(self.lens[0].velocity, self.lens[1].velocity)) * 0.5;
+        moving |= self.fluid.advance(
+            dt,
+            self.position() - self.layout.center,
+            velocity.clamp_length_max(3200.),
+            self.merge.value.max(0.),
+            0.5 * (old_switch + self.switch.velocity),
+            pressed,
+        );
         for (i, pulse) in self.grip.iter_mut().enumerate() {
-            let pressed = matches!(self.drag, Some((Hit::Slider(n), _)) if i == n)
-                || self.focus == Some(i + 1);
-            pulse.animate_to(pressed as u8 as f32, Spring::new(0.24, 0.38));
+            let down = pressed == Some(Hit::Slider(i));
+            let focused = self.focus == Some(i + 1) || down;
+            pulse.animate_to(focused as u8 as f32, Spring::new(0.24, 0.38));
             moving |= pulse.step(dt);
+            moving |= self.knobs[i].step(
+                dt,
+                Vec2::new(31.68, 22.44),
+                Vec2::X * speed[i],
+                down as u8 as f32,
+            );
         }
         moving
     }
@@ -654,6 +715,89 @@ impl Lab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paused_inspector_does_not_store_a_future_impulse() {
+        let mut lab = Lab::new((1600, 900));
+        lab.adjust(0, 0.1);
+        lab.command(Action::Freeze);
+        lab.adjust(0, 0.95);
+        lab.command(Action::Freeze);
+        lab.update(1. / 60.);
+        assert_eq!(lab.knobs[0].sample(), Default::default());
+        lab.adjust(0, 0.3);
+        lab.update(1. / 60.);
+        assert!(lab.knobs[0].sample().flow.x < 0.);
+    }
+
+    #[test]
+    fn off_center_press_uses_the_rendered_contour_and_settles() {
+        let mut lab = Lab::new((1600, 900));
+        let center = lab.layout.center;
+        lab.draw("DX12");
+        lab.move_to(center + Vec2::new(95., 75.));
+        lab.press();
+        for _ in 0..90 {
+            lab.update(1. / 60.);
+        }
+        assert!(!lab.update(1. / 60.));
+        let surface = lab.draw("DX12").scene.layers()[0].parts[0];
+        assert!(surface.strain().y > 0.01);
+        assert_eq!(surface.shape, Shape::Rounded(surface.rect.width * 0.5));
+        for n in 0..32 {
+            let dir = Vec2::from_angle(n as f32 * std::f32::consts::TAU / 32.);
+            for r in [144., 150., 155., 160., 170.] {
+                let p = center + dir * r;
+                assert_eq!(surface.contains(p), lab.hit(p) == Some(Hit::Lens));
+            }
+        }
+        lab.cancel_drag();
+        for _ in 0..90 {
+            lab.update(1. / 60.);
+        }
+        assert!(!lab.update(1. / 60.));
+        assert_eq!(lab.draw("DX12").scene.layers()[0].parts[0].rect.width, 302.);
+    }
+
+    #[test]
+    fn automatic_motion_agrees_at_matching_times_with_uneven_frames() {
+        let run = |intervals: &[f32]| {
+            let mut lab = Lab::new((1600, 900));
+            lab.activate(Hit::Tab(1));
+            lab.activate(Hit::Auto);
+            let mut result = Vec::new();
+            for _ in 0..8 {
+                let mut time = 0.;
+                for &dt in intervals.iter().cycle() {
+                    let h = dt.min(0.25 - time);
+                    lab.update(h);
+                    time += h;
+                    if time >= 0.25 {
+                        break;
+                    }
+                }
+                result.push((
+                    lab.position() + lab.fluid.offset(),
+                    lab.fluid.satellites(1., Vec2::ZERO)[0].rect.center(),
+                ));
+            }
+            result
+        };
+        let reference = run(&[1. / 240.]);
+        for frames in [
+            &[1. / 30.][..],
+            &[1. / 144.],
+            &[1. / 165.],
+            &[0.006, 0.038, 0.012, 0.005, 0.062],
+        ] {
+            for ((p, s), (q, t)) in run(frames).iter().zip(&reference) {
+                assert!(
+                    p.distance(*q) < 0.35 && s.distance(*t) < 0.35,
+                    "{frames:?}: {p:?}, {s:?} vs {q:?}, {t:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn compare_optics_on_a_frozen_frame() {
@@ -819,7 +963,7 @@ mod tests {
         assert_eq!(light, lab.light.target);
         lab.command(Action::Step);
         assert_ne!(position, lab.position());
-        assert_eq!(lab.timer, 0.1 + 1. / 60.);
+        assert_eq!(lab.timer, f64::from(0.1_f32) + f64::from(1_f32 / 60.));
         assert!(!lab.update(1.));
         lab.activate(Hit::Auto);
         assert!(lab.playing());
@@ -835,6 +979,24 @@ mod tests {
         lab.activate(Hit::Reset);
         assert!(!lab.auto && !lab.frozen);
     }
+    #[test]
+    fn switch_follows_the_grabbed_point_and_snaps_from_the_thumb_center() {
+        let mut lab = Lab::new((1600, 900));
+        lab.activate(Hit::Tab(3));
+        for _ in 0..120 {
+            lab.update(1. / 60.);
+        }
+        lab.draw("DX12");
+        let center = lab.layout.center;
+        lab.move_to(center + Vec2::X * (TRAVEL - 88.));
+        lab.press();
+        lab.move_to(center + Vec2::X * (TRAVEL - 96.));
+        assert!((lab.switch.target - (1. - 8. / (2. * TRAVEL))).abs() < 0.001);
+        lab.move_to(center - Vec2::X * 30.);
+        lab.release();
+        assert_eq!(lab.switch.target, 1.);
+    }
+
     #[test]
     fn switch_input_and_cancel() {
         let mut lab = Lab::new((1600, 900));

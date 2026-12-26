@@ -210,7 +210,7 @@ impl View {
         // Do not advance an unseen frame on acquisition failure. Keep the
         // original start-to-start clock for successfully presented frames.
         let dt = self.last.map_or(0., |time| (now - time).as_secs_f32());
-        let moving = self.lab.update(dt.min(0.04));
+        let moving = self.lab.update(dt);
         self.last = moving.then_some(now);
         let target = frame.texture.create_view(&Default::default());
         if g.studio.optical_model() != self.lab.optical_model {

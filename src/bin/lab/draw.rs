@@ -23,7 +23,7 @@ fn panel(scene: &mut Scene, r: Rect, radius: f32) {
     m.specular = 0.55;
     scene.add(Glass::new(r).shape(Shape::Rounded(radius)).material(m));
 }
-fn accent(scene: &mut Scene, rect: Rect, depth: f32) {
+fn accent(rect: Rect, depth: f32) -> Glass {
     let mut m = Material::clear();
     m.depth = depth;
     m.specular = 0.54;
@@ -31,7 +31,7 @@ fn accent(scene: &mut Scene, rect: Rect, depth: f32) {
     m.shadow.offset_y = 2.;
     m.shadow.blur = 6.;
     m.shadow.opacity = 0.30;
-    scene.add(Glass::new(rect).material(m));
+    Glass::new(rect).material(m)
 }
 pub(super) fn icon(c: &mut Canvas, name: &str, x: f32, y: f32, s: f32, ink: Ink) {
     let xy = |a: f32, b: f32| [x + a * s / 24., y + b * s / 24.];
@@ -267,7 +267,7 @@ impl Lab {
             let tab = box_at(sx, 59., 144. + stretch, 48. - stretch * 0.17);
             f.underlay.fill(tab, 24., Ink(0x74dcea, 0.19));
             if self.layered {
-                accent(&mut f.accents, tab, 10.);
+                f.accents.add(accent(tab, 10.));
             }
             for (i, (glyph, label)) in [
                 ("lens", "Линза"),
@@ -475,16 +475,15 @@ impl Lab {
         };
         let k = self.menu.progress();
         let merge = self.merge.value.max(0.);
-        let d = self.fluid.diameter(merge, p - l.center) * (1. + 0.035 * self.held.value);
+        let d = self.fluid.diameter(merge, p - l.center);
         let menu = self
             .menu
             .frame(box_at(x, y + 100., 82., 82.), box_at(x, y, 366., 292.));
         let dest = Vec2::new(x + (switch * 2. - 1.) * TRAVEL, y);
         let u = (p + (menu.center() - l.center) * morph).lerp(dest, slide);
         let mix = |from: f32, to: f32| from + (to - from) * morph;
-        let pull = 10. * self.held.value;
-        let width = mix(d, menu.width) * (1. - slide) + (228. + pull) * slide;
-        let height = mix(d, menu.height) * (1. - slide) + (198. - pull * 0.3) * slide;
+        let width = mix(d, menu.width) * (1. - slide) + super::fluid::THUMB.x * slide;
+        let height = mix(d, menu.height) * (1. - slide) + super::fluid::THUMB.y * slide;
         let r = box_at(u.x, u.y, width, height);
         let m = self.material();
         let base = Material {
@@ -604,7 +603,7 @@ impl Lab {
         );
         rails.fill(selected, 20., Ink(0xb4e3ff, 0.16));
         if self.layered {
-            accent(accents, selected, 8.);
+            accents.add(accent(selected, 8.));
         }
         for (i, label) in ["Прозрачный", "Матовый"].iter().enumerate() {
             let cx = x + width * (0.25 + i as f32 * 0.5);
@@ -677,7 +676,7 @@ impl Lab {
             let radius = 11. + 2.8 * self.grip[i].value;
             let thumb_rect = box_at(thumb, yy, 2.88 * radius, 2.04 * radius);
             if self.layered {
-                accent(accents, thumb_rect, 7.);
+                accents.add(self.knobs[i].apply(accent(thumb_rect, 7.)));
             } else {
                 c.thumb(thumb_rect, MINT);
             }

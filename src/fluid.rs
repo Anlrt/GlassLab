@@ -1,0 +1,457 @@
+//! Window-independent motion for draggable glass and groups of merging drops.
+//!
+//! Use logical points and seconds. Advance state once per simulation step,
+//! then sample as often as needed for drawing and hit testing. No wall clock,
+//! graphics device or input backend is involved.
+//!
+//! ```
+//! use glass_lab::{fluid::Droplet, optics::{Glass, Rect, Vec2}};
+//! let mut drop = Droplet::default();
+//! let rect = Rect::new(0., 0., 64., 40.);
+//! let moving = drop.step(1. / 60., Vec2::new(64., 40.), Vec2::X * 330., 1.);
+//! let glass = drop.apply(Glass::new(rect));
+//! assert!(moving && glass.contains(rect.center()));
+//! ```
+
+use crate::optics::{Animated, Glass, Rect, Shape, Spring, Vec2};
+use serde::{Deserialize, Serialize};
+
+/// Portable response settings, separate from the optical material profile.
+/// Each factor defaults to 1. Applying a profile clamps inertia and press
+/// to 0..=2, damping to 0.65..=2. Non-finite factors use the default.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MotionProfile {
+    /// Amount of directional stretching and lag.
+    pub inertia: f32,
+    /// Higher values absorb the rebound more quickly.
+    pub damping: f32,
+    /// Expansion and deformation under pressure.
+    pub press: f32,
+}
+
+impl Default for MotionProfile {
+    fn default() -> Self {
+        Self {
+            inertia: 1.,
+            damping: 1.,
+            press: 1.,
+        }
+    }
+}
+
+/// Subdivide a frame for continuous input and contact. Sample the target and
+/// advance its springs *inside* the loop. The step sum equals the elapsed
+/// time up to 400 ms. Longer suspensions are capped to bound catch-up work.
+/// Zero, negative and non-finite times yield no steps.
+pub fn substeps(seconds: f32) -> impl ExactSizeIterator<Item = f32> {
+    let dt = if seconds.is_finite() {
+        seconds.clamp(0., 0.4)
+    } else {
+        0.
+    };
+    let count = (dt * 240.).ceil() as usize;
+    let h = dt / count.max(1) as f32;
+    (0..count).map(move |_| h)
+}
+
+// A traceless symmetric strain has components (s cos 2θ, s sin 2θ).
+// Reversing travel preserves the stretch axis. Interpolating these components
+// also avoids angle wrapping and division by a vanishing speed at rest.
+fn axis(n: Vec2) -> Vec2 {
+    Vec2::new(n.x * n.x - n.y * n.y, 2. * n.x * n.y)
+}
+
+fn smooth(x: f32) -> f32 {
+    let t = x.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Mode {
+    value: Vec2,
+    speed: Vec2,
+}
+
+impl Mode {
+    // Closed-form response around a constant target during one contact step.
+    // The decay and damped frequency are in inverse seconds.
+    fn follow(&mut self, goal: Vec2, dt: f32, decay: f32, frequency: f32, tolerance: f32) -> bool {
+        let x = self.value - goal;
+        if x.length_squared() < tolerance * tolerance
+            && self.speed.length_squared() < (tolerance * frequency).powi(2)
+        {
+            self.value = goal;
+            self.speed = Vec2::ZERO;
+            return false;
+        }
+        let (s, c) = (frequency * dt).sin_cos();
+        let e = (-decay * dt).exp();
+        let y = (self.speed + decay * x) / frequency;
+        self.value = goal + (c * x + s * y) * e;
+        self.speed = (c * self.speed - s * (frequency * x + decay * y)) * e;
+        true
+    }
+}
+
+/// A shape snapshot. Scale is applied around the rest rectangle's center.
+/// Strain and flow use the same coordinates as [Glass::deform] and [Glass::flow].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Deformation {
+    pub strain: Vec2,
+    pub flow: Vec2,
+    pub scale: f32,
+}
+impl Default for Deformation {
+    fn default() -> Self {
+        Self {
+            strain: Vec2::ZERO,
+            flow: Vec2::ZERO,
+            scale: 1.,
+        }
+    }
+}
+
+impl Deformation {
+    /// Apply to *rest* geometry, not to the result of the preceding frame.
+    pub fn apply(self, mut glass: Glass) -> Glass {
+        if self.scale != 1. && self.scale.is_finite() && self.scale > 0. {
+            let r = glass.rect;
+            glass.rect = Rect::centered(r.center(), Vec2::new(r.width, r.height) * self.scale);
+            if let Shape::Rounded(ref mut corner) = glass.shape {
+                *corner *= self.scale;
+            }
+        }
+        glass.deform(self.strain).flow(self.flow)
+    }
+
+    /// Interpolate between two shapes when a control changes role.
+    pub fn lerp(self, other: Self, t: f32) -> Self {
+        Self {
+            strain: self.strain.lerp(other.strain, t),
+            flow: self.flow.lerp(other.flow, t),
+            scale: self.scale + (other.scale - self.scale) * t,
+        }
+    }
+}
+
+/// Motion of one glass control. Input position belongs to the host. This
+/// changes the shape without displacing the pointer or the control's anchor.
+#[derive(Clone, Copy, Debug)]
+pub struct Droplet {
+    profile: MotionProfile,
+    grip: Vec2,
+    strain: Mode,
+    flow: Mode,
+    pressure: Animated,
+    drive: Vec2,
+}
+
+impl Default for Droplet {
+    fn default() -> Self {
+        Self {
+            profile: MotionProfile::default(),
+            grip: Vec2::ZERO,
+            strain: Mode::default(),
+            flow: Mode::default(),
+            pressure: Animated::new(0., Spring::SNAPPY),
+            drive: Vec2::ZERO,
+        }
+    }
+}
+
+impl Droplet {
+    /// Change the response without resetting position or velocity.
+    pub fn set_profile(&mut self, profile: MotionProfile) {
+        let factor = |v: f32, min: f32| if v.is_finite() { v.clamp(min, 2.) } else { 1. };
+        self.profile = MotionProfile {
+            inertia: factor(profile.inertia, 0.),
+            damping: factor(profile.damping, 0.65),
+            press: factor(profile.press, 0.),
+        };
+    }
+
+    /// Local press point in units of half the resting size. A centered
+    /// press expands evenly. A grip near a rim also loads the surface
+    /// along that direction. Set once on pointer down, then pass pressure
+    /// to [Self::step]. Zero pressure releases the shape continuously.
+    pub fn set_grip(&mut self, point: Vec2) {
+        self.grip = if point.is_finite() {
+            point.clamp_length_max(1.)
+        } else {
+            Vec2::ZERO
+        };
+    }
+
+    /// Velocity is in points/s and pressure in 0..=1. Use 1 for a held
+    /// button, 0 to release. Returns whether to request another frame with
+    /// unchanged input. Bad samples are ignored without changing the state.
+    pub fn step(&mut self, dt: f32, size: Vec2, velocity: Vec2, pressure: f32) -> bool {
+        if !size.is_finite()
+            || size.min_element() <= 0.
+            || !velocity.is_finite()
+            || !pressure.is_finite()
+        {
+            return false;
+        }
+        let mut moving = false;
+        for h in substeps(dt) {
+            moving = self.advance(h, size, velocity, pressure, Vec2::ZERO);
+        }
+        moving
+    }
+
+    fn advance(&mut self, dt: f32, size: Vec2, velocity: Vec2, pressure: f32, neck: Vec2) -> bool {
+        // A turning point with zero displacement can still have velocity.
+        if velocity == Vec2::ZERO
+            && pressure == 0.
+            && neck == Vec2::ZERO
+            && self.drive == Vec2::ZERO
+            && self.strain == Mode::default()
+            && self.flow == Mode::default()
+            && self.pressure.value == 0.
+            && self.pressure.velocity == 0.
+            && self.pressure.target == 0.
+        {
+            return false;
+        }
+        // A short, slim handle damps faster and stretches less than a free
+        // lens. Use the resting size so the feedback cannot amplify itself.
+        let short = size.min_element();
+        let aspect = short / size.max_element();
+        let mass = (short / 302.).clamp(0.06, 1.6).sqrt();
+        let period = mass.sqrt() * (0.84 + 0.16 * aspect);
+        let compliance = (0.38 + 0.62 * mass) * (0.68 + 0.32 * aspect) * self.profile.inertia;
+        let velocity = velocity.clamp(Vec2::splat(-1e6), Vec2::splat(1e6));
+        let speed = velocity.length();
+        let direction = velocity / speed.max(1.);
+        let load = speed / speed.hypot(820. * mass.max(0.4));
+        let drive = direction * load;
+        // A short velocity history gives acceleration and braking a sign
+        // without differentiating noisy pointer positions. Reverse the shear
+        // quickly but let the even stretch compress and rebound.
+        let change = drive - self.drive;
+        self.drive += change * (1. - (-dt * 48. / period).exp());
+        if (self.drive - drive).length_squared() < 1e-8 {
+            self.drive = drive;
+        }
+        let acceleration = change.dot(direction).clamp(-1., 1.);
+        let force = pressure.clamp(0., 1.) * self.profile.press;
+        let strain = axis(direction) * ((0.082 + 0.014 * acceleration) * load * compliance)
+            + neck
+            + axis(self.grip) * (0.026 * force);
+        let flow = (drive * 0.178 + change * 0.018) * compliance - self.grip * (0.064 * force);
+        let pressure_scale = 0.036 + (1. - mass) * 0.042;
+        self.pressure.animate_to(
+            force * pressure_scale,
+            Spring::new(
+                0.30 * period,
+                (if pressure > 0. { 0.24 } else { 0.59 }) / self.profile.damping,
+            ),
+        );
+        let h = dt / period;
+        self.strain
+            .follow(strain, h, 14. * self.profile.damping, 40., 0.00035)
+            | self
+                .flow
+                .follow(flow, h, 31. * self.profile.damping, 40., 0.0005)
+            | self.pressure.step(dt)
+            | (self.drive != drive)
+    }
+
+    pub fn sample(&self) -> Deformation {
+        Deformation {
+            strain: self.strain.value.clamp_length_max(0.125),
+            flow: self.flow.value.clamp_length_max(0.22),
+            scale: 1. + self.pressure.value,
+        }
+    }
+
+    pub fn apply(&self, glass: Glass) -> Glass {
+        self.sample().apply(glass)
+    }
+}
+
+/// A driven circular drop and N anchored neighbours. Offsets and velocities
+/// are relative to a common origin, so moving a window does not excite them.
+/// Only the central drop exchanges momentum with the neighbours.
+#[derive(Clone, Debug)]
+pub struct Cluster<const N: usize> {
+    anchors: [(Vec2, f32); N],
+    spacing: f32,
+    center: Droplet,
+    recoil: Mode,
+    sides: [(Droplet, Mode); N],
+}
+
+impl<const N: usize> Cluster<N> {
+    /// Pass the same positive spacing to [crate::optics::Scene::add_container].
+    /// Each anchor is a resting offset and a radius in logical points.
+    /// Returns None for invalid geometry.
+    pub fn new(spacing: f32, anchors: [(Vec2, f32); N]) -> Option<Self> {
+        if !(0.001..=512.).contains(&spacing)
+            || anchors
+                .iter()
+                .any(|(p, r)| !p.is_finite() || !r.is_finite() || *r <= 0.)
+        {
+            return None;
+        }
+        Some(Self {
+            anchors,
+            spacing,
+            center: Droplet::default(),
+            recoil: Mode::default(),
+            sides: [(Droplet::default(), Mode::default()); N],
+        })
+    }
+
+    /// Adjust the central drop and each neighbour without resetting motion.
+    pub fn set_profile(&mut self, profile: MotionProfile) {
+        self.center.set_profile(profile);
+        for (drop, _) in &mut self.sides {
+            drop.set_profile(profile);
+        }
+    }
+
+    /// Set the local grab point of the central drop. See [Droplet::set_grip].
+    pub fn set_grip(&mut self, point: Vec2) {
+        self.center.set_grip(point);
+    }
+
+    /// Position is relative to the group origin before adding the elastic offset.
+    /// Use the free radius (without absorbed neighbours). Spread scales the
+    /// satellites' anchors and radii during a transition into the group.
+    pub fn step(
+        &mut self,
+        dt: f32,
+        radius: f32,
+        position: Vec2,
+        velocity: Vec2,
+        spread: f32,
+        pressure: f32,
+    ) -> bool {
+        if !radius.is_finite()
+            || radius <= 0.
+            || !position.is_finite()
+            || !velocity.is_finite()
+            || !spread.is_finite()
+            || !pressure.is_finite()
+        {
+            return false;
+        }
+        let mut moving = false;
+        let mut steps = substeps(dt);
+        while let Some(h) = steps.next() {
+            let at = position - velocity * (steps.len() as f32 * h);
+            moving = self.advance(h, radius, at, velocity, spread.clamp(0., 1.2), pressure);
+        }
+        moving
+    }
+
+    fn advance(
+        &mut self,
+        h: f32,
+        radius: f32,
+        position: Vec2,
+        velocity: Vec2,
+        spread: f32,
+        pressure: f32,
+    ) -> bool {
+        let mut strain = Vec2::ZERO;
+        let mut recoil = Vec2::ZERO;
+        let mut moving = false;
+        let visible = smooth((spread - 0.55) / 0.45);
+        let spacing = self.spacing;
+        for ((side, offset), &(anchor, r)) in self.sides.iter_mut().zip(&self.anchors) {
+            let delta = (anchor + offset.value) * spread - position - self.recoil.value;
+            let distance = delta.length();
+            let normal = delta / distance.max(1.);
+            let gap = distance - radius - r * spread;
+            // For a smooth union with blend width k, the gap at the
+            // saddle is k/2. Tangential motion transfers less momentum
+            // than a head-on impact. Release the stretched neck gradually.
+            let bond = visible * smooth(1. - gap / spacing);
+            let neck = bond * smooth(1. + gap / r);
+            let relative = (velocity + self.recoil.speed - offset.speed).clamp_length_max(1050.);
+            let approach = relative.dot(normal);
+            let transferred = relative * 0.64 + normal * (approach * 0.36);
+            let ratio = (r * spread / radius).min(2.).powi(2);
+            let impulse = (transferred * (0.029 * bond) - normal * (spacing * 0.095 * neck))
+                * (1.45 / (1. + ratio));
+            // Match initial and opposite forces for the two different
+            // anchor springs. The squared natural frequency is d² + w².
+            const COMPLIANCE: f32 = (14. * 14. + 31. * 31.) / (16. * 16. + 42. * 42.);
+            recoil -= impulse * (ratio * COMPLIANCE);
+            let wave = axis(normal) * (neck * (0.052 - 0.000098 * approach));
+            strain += wave * (ratio * COMPLIANCE);
+            moving |= offset.follow(impulse, h, 14., 31., 0.008);
+            moving |= side.advance(h, Vec2::splat(2. * r), offset.speed, 0., wave);
+        }
+        moving |= self.recoil.follow(recoil, h, 16., 42., 0.008);
+        moving
+            | self
+                .center
+                .advance(h, Vec2::splat(2. * radius), velocity, pressure, strain)
+    }
+
+    /// Add this to the driven position before drawing the central drop.
+    pub fn offset(&self) -> Vec2 {
+        self.recoil.value
+    }
+    pub fn sample(&self) -> Deformation {
+        self.center.sample()
+    }
+    /// Satellite geometry including elastic offsets and distortion.
+    pub fn satellites(&self, spread: f32, origin: Vec2) -> [Glass; N] {
+        std::array::from_fn(|i| {
+            let (anchor, r) = self.anchors[i];
+            let (side, offset) = &self.sides[i];
+            let center = origin + (anchor + offset.value) * spread;
+            side.apply(Glass::new(Rect::centered(
+                center,
+                Vec2::splat(2. * r * spread),
+            )))
+        })
+    }
+
+    /// Approximate conservation of projected area as smaller drops enter the
+    /// center. The input position includes the elastic offset. Each overlap
+    /// is evaluated as a circular segment, before strain and SDF smoothing.
+    pub fn merged_radius(&self, free: f32, spread: f32, position: Vec2) -> f32 {
+        if spread <= 0. {
+            return free;
+        }
+        let distances: [f32; N] = std::array::from_fn(|i| {
+            ((self.anchors[i].0 + self.sides[i].1.value) * spread).distance(position)
+        });
+        let mut radius = free;
+        for _ in 0..5 {
+            let mut area = free * free;
+            for (&d, &(_, r)) in distances.iter().zip(&self.anchors) {
+                area += overlap(radius, r * spread, d);
+            }
+            let next = area.sqrt();
+            if (next - radius).abs() < 0.001 {
+                return next;
+            }
+            radius = next;
+        }
+        radius
+    }
+}
+
+// Area shared by two circles divided by pi. Handle concentric and tangent
+// circles first so that the general case never divides by zero.
+fn overlap(a: f32, b: f32, d: f32) -> f32 {
+    if d >= a + b {
+        return 0.;
+    }
+    if d <= (a - b).abs() {
+        return a.min(b).powi(2);
+    }
+    let x = 0.5 * (d + (a - b) * (a + b) / d);
+    let y = ((a - x) * (a + x)).max(0.).sqrt();
+    let angle = |v: f32| v.clamp(-1., 1.).acos();
+    let area = a * a * angle(x / a) + b * b * angle((d - x) / b) - d * y;
+    (area / std::f32::consts::PI).clamp(0., a.min(b).powi(2))
+}

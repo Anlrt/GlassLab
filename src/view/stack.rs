@@ -84,12 +84,12 @@ impl Stack {
         }
     }
 
-    pub fn new(device: &Device, format: TextureFormat) -> Self {
+    pub fn new(device: &Device, format: TextureFormat, ink: Brush) -> Self {
         let base = Renderer::new(device, format);
         Self {
             upper_frost: base.shared_frost(),
             stages: vec![Stage::new(base)],
-            ink: Brush::new(device, format),
+            ink,
             images: [None, None],
             resident: [None, None],
             source: None,

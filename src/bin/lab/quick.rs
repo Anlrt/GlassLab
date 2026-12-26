@@ -5,6 +5,7 @@ use super::{
     pad::Action,
 };
 use glass_lab::{
+    fluid::Droplet,
     optics::{Animated, Color, Glass, Material, Rect, Scene, Shape, Spring, Vec2},
     view::{Canvas, Drawing, Ink},
 };
@@ -21,10 +22,20 @@ const ORDER: [Hit; 9] = [
     Hit::Level(4),
 ];
 const COLORS: [u32; 5] = [0xffdb94, MINT.0, 0xbfb1ff, 0x7adfff, 0xffafad];
+const TILE_TRAVEL: f32 = 26.;
+const TILE_SIZE: Vec2 = Vec2::new(32., 30.);
+const RAIL_WIDTH: [f32; 5] = [492., 492., 268., 268., 268.];
+
+fn knob_size(index: usize, selected: bool) -> Vec2 {
+    let height = if index < 2 { 34. } else { 25. } + if selected { 5. } else { 0. };
+    Vec2::new(1.56 * height, height)
+}
 
 pub struct Quick {
     levels: [Animated; 5],
     tiles: [Animated; 3],
+    knobs: [Droplet; 5],
+    switches: [Droplet; 3],
     mixer: Animated,
     selected: Hit,
     marker: [Animated; 4],
@@ -35,6 +46,8 @@ impl Default for Quick {
         Self {
             levels: [0.76, 0.58, 0.82, 0.36, 0.64].map(at),
             tiles: [1., 1., 0.].map(at),
+            knobs: [Droplet::default(); 5],
+            switches: [Droplet::default(); 3],
             mixer: at(0.),
             selected: Hit::Level(1),
             marker: Self::marker_target(Hit::Level(1)).map(at),
@@ -98,7 +111,7 @@ impl Quick {
         box_at(panel.x + x, panel.y + y, w, h)
     }
 
-    pub fn advance(&mut self, dt: f32) -> bool {
+    pub fn advance(&mut self, dt: f32, pressed_level: Option<usize>) -> bool {
         let mut moving = self.mixer.step(dt);
         for (motion, target) in self
             .marker
@@ -108,8 +121,20 @@ impl Quick {
             motion.animate_to(target, Spring::SNAPPY);
             moving |= motion.step(dt);
         }
-        for motion in self.tiles.iter_mut().chain(&mut self.levels) {
+        // The springs store fractions. Shape response uses speed along the
+        // actual rail in logical points/s, independent of screen DPI.
+        for (motion, drop) in self.tiles.iter_mut().zip(&mut self.switches) {
             moving |= motion.step(dt);
+            let velocity = Vec2::X * (TILE_TRAVEL * motion.velocity);
+            moving |= drop.step(dt, TILE_SIZE, velocity, 0.);
+        }
+        for (i, (motion, drop)) in self.levels.iter_mut().zip(&mut self.knobs).enumerate() {
+            moving |= motion.step(dt);
+            let velocity = Vec2::X * (RAIL_WIDTH[i] * motion.velocity);
+            let pressure = if pressed_level == Some(i) { 1. } else { 0. };
+            // Focus and mixer reveal change the drawing size temporarily.
+            // Use each knob's resting size for a continuous response.
+            moving |= drop.step(dt, knob_size(i, false), velocity, pressure);
         }
         moving
     }
@@ -130,9 +155,14 @@ impl Quick {
     pub fn rail(&self, i: usize, layout: Layout, hidden: bool) -> Rect {
         let p = self.panel(layout, hidden);
         if i < 2 {
-            Rect::new(p.x + 59., p.y + 256. + i as f32 * 94., 492., 10.)
+            Rect::new(p.x + 59., p.y + 256. + i as f32 * 94., RAIL_WIDTH[i], 10.)
         } else {
-            Rect::new(p.x + 212., p.y + 476. + (i - 2) as f32 * 46., 268., 7.)
+            Rect::new(
+                p.x + 212.,
+                p.y + 476. + (i - 2) as f32 * 46.,
+                RAIL_WIDTH[i],
+                7.,
+            )
         }
     }
 }
@@ -187,7 +217,7 @@ impl Lab {
 
     // Rails are plain ink. The *next* optical pass reads them, including
     // both sides of the color transition underneath the moving thumb.
-    fn thumb(&self, c: &mut Canvas, scene: &mut Scene, rect: Rect, speed: f32, color: Ink) {
+    fn thumb(&self, c: &mut Canvas, scene: &mut Scene, rect: Rect, drop: &Droplet, color: Ink) {
         if !self.layered {
             c.thumb(rect, color);
             return;
@@ -197,13 +227,7 @@ impl Lab {
         m.shadow.offset_y = 3.;
         m.shadow.blur = 7.;
         m.shadow.opacity = 0.34;
-        let v = (speed * 0.024).clamp(-0.15, 0.15);
-        scene.add(
-            Glass::new(rect)
-                .material(m)
-                .deform(Vec2::new(v.abs(), 0.))
-                .flow(Vec2::new(v, 0.)),
-        );
+        scene.add(drop.apply(Glass::new(rect).material(m)));
     }
 
     fn level(&mut self, i: usize, c: &mut Canvas, thumbs: &mut Scene, opacity: f32) {
@@ -261,9 +285,10 @@ impl Lab {
                 color,
             );
         }
-        let h = (if app { 25. } else { 34. } + if selected { 5. } else { 0. }) * opacity;
-        let thumb = box_at(rail.x + rail.width * value, y, h * 1.56, h);
-        self.thumb(c, thumbs, thumb, level.velocity, color);
+        let size = knob_size(i, selected) * opacity;
+        let h = size.y;
+        let thumb = box_at(rail.x + rail.width * value, y, size.x, h);
+        self.thumb(c, thumbs, thumb, &self.quick.knobs[i], color);
         if !app || self.quick.open() && opacity > 0.8 {
             self.targets.push((
                 box_at(rail.center().x, y, rail.width + h * 1.7, h + 12.),
@@ -289,8 +314,13 @@ impl Lab {
         let track = box_at(x, y, 49., 23.);
         c.fill(track, 12., Ink(0x061126, 0.72));
         c.fill(track, 12., Ink(color, 0.92 * on));
-        let thumb = box_at(x + 26. * (t.value - 0.5), y, 32., 30.);
-        self.thumb(c, thumbs, thumb, t.velocity, WHITE);
+        let thumb = box_at(
+            x + TILE_TRAVEL * (t.value - 0.5),
+            y,
+            TILE_SIZE.x,
+            TILE_SIZE.y,
+        );
+        self.thumb(c, thumbs, thumb, &self.quick.switches[i], WHITE);
         c.text(
             ["Wi-Fi", "Bluetooth", "HDR"][i],
             [r.x + 21., r.y + 74.],
@@ -460,18 +490,75 @@ mod tests {
     }
 
     #[test]
+    fn held_knob_settles_without_moving_the_rail_or_its_neighbors() {
+        let mut lab = Lab::new((1600, 900));
+        lab.activate(Hit::Tab(4));
+        settle(&mut lab);
+        let knobs = |lab: &mut Lab| {
+            let frame = lab.draw("DX12");
+            let layers = frame.layers[0].scene.layers();
+            [layers[3].parts[0].rect, layers[4].parts[0].rect]
+        };
+        let [brightness, volume] = knobs(&mut lab);
+        lab.move_to(volume.center());
+        lab.press();
+        settle(&mut lab);
+        let [other, held] = knobs(&mut lab);
+        assert_eq!(other, brightness);
+        assert!(held.center().distance(volume.center()) < 0.001);
+        assert!((held.width - volume.width).abs() > 0.01);
+        lab.release();
+        settle(&mut lab);
+        let [other, released] = knobs(&mut lab);
+        assert_eq!(other, brightness);
+        assert_eq!(released.width, volume.width);
+        assert_eq!(released.height, volume.height);
+    }
+
+    #[test]
+    fn each_control_responds_to_its_own_travel_and_rest_size() {
+        let mut q = Quick::default();
+        let dt = 1. / 240.;
+        assert!(!q.advance(dt, None));
+        q.activate(Hit::Mixer);
+        q.activate(Hit::Tile(2));
+        // Matching fractional distances on the two different length rails.
+        for i in [0, 2] {
+            q.adjust(i, q.levels[i].target - 0.08);
+        }
+        let strain = |d: &Droplet| d.apply(Glass::new(box_at(0., 0., 40., 25.))).strain();
+        let mut difference = 0_f32;
+        let mut switch_peak = 0_f32;
+        for _ in 0..60 {
+            q.advance(dt, None);
+            difference = difference.max(strain(&q.knobs[0]).distance(strain(&q.knobs[2])));
+            switch_peak = switch_peak.max(strain(&q.switches[2]).length());
+            assert_eq!(strain(&q.knobs[1]), Vec2::ZERO);
+            assert_eq!(strain(&q.switches[0]), Vec2::ZERO);
+        }
+        assert!(difference > 0.0001 && switch_peak > 0.0001);
+        for _ in 0..480 {
+            q.advance(dt, None);
+        }
+        assert!(!q.advance(dt, None));
+        for drop in q.knobs.iter().chain(&q.switches) {
+            assert_eq!(strain(drop), Vec2::ZERO);
+        }
+    }
+
+    #[test]
     fn marker_reverses_without_teleporting() {
         let mut q = Quick::default();
         q.activate(Hit::Tile(2));
-        q.advance(0.06);
+        q.advance(0.06, None);
         let y = q.marker[1].value;
         let v = q.marker[1].velocity;
         assert!(y > 133. && y < 338. && v < 0.);
         q.activate(Hit::Level(1));
-        q.advance(0.);
+        q.advance(0., None);
         assert_eq!((q.marker[1].value, q.marker[1].velocity), (y, v));
         for _ in 0..90 {
-            q.advance(1. / 60.);
+            q.advance(1. / 60., None);
         }
         assert_eq!(
             q.marker.map(|a| a.value),
