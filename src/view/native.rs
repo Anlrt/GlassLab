@@ -92,7 +92,11 @@ impl Batch {
                 });
             }
             // Do not inflate a group while its smallest member is appearing.
-            let join = (layer.spacing * scale).min(smallest * 0.85);
+            let join = if layer.parts.len() > 1 {
+                (layer.spacing * scale).min(smallest * 0.85)
+            } else {
+                0.
+            };
             let m = layer.parts[0].material;
             let sh = m.shadow;
             let blur = (sh.blur * scale).max(0.5);
@@ -170,8 +174,7 @@ pub(super) enum PassKind<'a> {
     },
     Upper {
         frost: &'a mut Frost,
-        // The destination still contains the image from two passes back.
-        // Only the previous pass's contribution needs copying before painting.
+        tile: Option<([u32; 4], Size)>,
         patch: Option<[u32; 4]>,
     },
 }
@@ -210,7 +213,7 @@ pub struct Renderer {
     sampler: Sampler,
     frost: Frost,
     viewport: Buffer,
-    last_viewport: Option<[f32; 4]>,
+    last_viewport: Option<[f32; 8]>,
     surfaces: Buffer,
     parts: Buffer,
     bindings: Option<Bindings>,
@@ -320,7 +323,7 @@ impl Renderer {
     ) -> Self {
         let viewport = device.create_buffer(&BufferDescriptor {
             label: Some("Glass Lab viewport"),
-            size: 16,
+            size: 32,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -373,6 +376,7 @@ impl Renderer {
             encoder,
             frame,
             PassKind::Base { retained: false },
+            &mut (),
         );
     }
 
@@ -386,6 +390,14 @@ impl Renderer {
             == bytemuck::cast_slice::<_, u8>(&self.previous.surfaces)
             && bytemuck::cast_slice::<_, u8>(&self.batch.parts)
                 == bytemuck::cast_slice::<_, u8>(&self.previous.parts)
+    }
+
+    pub(super) fn max_frost(&self) -> f32 {
+        self.batch
+            .surfaces
+            .iter()
+            .map(|s| s.optics[2])
+            .fold(0., f32::max)
     }
 
     pub(super) fn extend_bounds(&self, bounds: &mut super::stack::Bounds) {
@@ -404,12 +416,15 @@ impl Renderer {
         encoder: &'a mut CommandEncoder,
         frame: &Frame<'_>,
         kind: PassKind<'_>,
+        trace: &mut impl super::profiling::Trace,
     ) -> Option<RenderPass<'a>> {
         let scale = frame.scale.max(0.001);
-        let (retained, patch, overlay, frost) = match kind {
-            PassKind::Base { retained } => (retained, None, false, &mut self.frost),
-            PassKind::Upper { frost, patch } => (false, patch, true, frost),
+        let max_frost = self.max_frost();
+        let (retained, tile, patch, overlay, frost) = match kind {
+            PassKind::Base { retained } => (retained, None, None, false, &mut self.frost),
+            PassKind::Upper { frost, tile, patch } => (false, tile, patch, true, frost),
         };
+        let source = frame.content; // Full-sized even when rendering a tile.
         let clip = if retained
             && !frame.content_changed
             && self.last_viewport.is_some_and(|v| v[2] == scale)
@@ -422,20 +437,14 @@ impl Renderer {
         } else {
             None
         };
-        let max_frost = self
-            .batch
-            .surfaces
-            .iter()
-            .map(|s| s.optics[2])
-            .fold(0., f32::max);
         let sharp = self.batch.surfaces.is_empty() || (overlay && max_frost == 0.);
         let blurred = if sharp {
             if !overlay {
                 frost.release();
             }
-            frame.content
+            source
         } else {
-            frost.prepare(
+            let (view, generated) = frost.prepare(
                 device,
                 encoder,
                 frame.content,
@@ -445,13 +454,22 @@ impl Renderer {
                     max_frost,
                     rays: overlay.then(|| self.batch.ray_bounds()),
                 },
-            )
+            );
+            if generated {
+                trace.mark(encoder, super::GpuPhase::Blur);
+            }
+            view
         };
+        let ([x, y, ..], (w, h)) = tile.unwrap_or(([0; 4], frame.size));
         let viewport = [
             frame.size.0 as f32,
             frame.size.1 as f32,
             scale,
             sharp as u8 as f32,
+            x as f32,
+            y as f32,
+            w as f32,
+            h as f32,
         ];
         if self.last_viewport != Some(viewport) {
             queue.write_buffer(&self.viewport, 0, bytemuck::cast_slice(&viewport));
@@ -482,7 +500,7 @@ impl Renderer {
         if self
             .bindings
             .as_ref()
-            .is_none_or(|b| &b.source != frame.content || &b.blurred != blurred)
+            .is_none_or(|b| &b.source != source || &b.blurred != blurred)
         {
             let group = device.create_bind_group(&BindGroupDescriptor {
                 label: Some("Glass Lab light and geometry"),
@@ -502,7 +520,7 @@ impl Renderer {
                     },
                     BindGroupEntry {
                         binding: 3,
-                        resource: BindingResource::TextureView(frame.content),
+                        resource: BindingResource::TextureView(source),
                     },
                     BindGroupEntry {
                         binding: 4,
@@ -517,13 +535,19 @@ impl Renderer {
             let backdrop = device.create_bind_group(&BindGroupDescriptor {
                 label: Some("Glass Lab opaque source"),
                 layout: &self.programs.backdrop.get_bind_group_layout(0),
-                entries: &[BindGroupEntry {
-                    binding: 3,
-                    resource: BindingResource::TextureView(frame.content),
-                }],
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: self.viewport.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 3,
+                        resource: BindingResource::TextureView(source),
+                    },
+                ],
             });
             self.bindings = Some(Bindings {
-                source: frame.content.clone(),
+                source: source.clone(),
                 blurred: blurred.clone(),
                 backdrop,
                 group,
@@ -539,13 +563,17 @@ impl Renderer {
             color_attachments: &[Some(attachment(frame.target, load))],
             ..Default::default()
         });
-        if let Some([x, y, w, h]) = clip.or(patch) {
+        if let Some([x, y, w, h]) = clip
+            .or(patch)
+            .or_else(|| tile.map(|([_, _, w, h], _)| [0, 0, w, h]))
+        {
             pass.set_scissor_rect(x, y, w, h);
         }
         let bindings = self.bindings.as_ref().unwrap();
         pass.set_pipeline(&self.programs.backdrop);
         pass.set_bind_group(0, &bindings.backdrop, &[]);
         pass.draw(0..3, 0..1);
+        trace.in_pass(&mut pass, super::GpuPhase::Copy);
         if patch.is_some() {
             pass.set_scissor_rect(0, 0, frame.size.0, frame.size.1);
         }
@@ -553,6 +581,7 @@ impl Renderer {
             pass.set_pipeline(self.programs.glass());
             pass.set_bind_group(0, &bindings.group, &[]);
             pass.draw(0..4, 0..self.batch.surfaces.len() as u32);
+            trace.in_pass(&mut pass, super::GpuPhase::Glass);
         }
         Some(pass)
     }

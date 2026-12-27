@@ -171,6 +171,36 @@ struct Prepared {
     layout: Option<(u32, u32)>,
     scale: f32,
     lists: Vec<List>,
+    scratch: Vec<Quad>,
+}
+
+// Keep the packed CPU buffer in draw order. Only a change in the number of
+// instances shifts subsequent planes. Compare bits, not floating-point values.
+fn patch_plane(
+    packed: &mut Vec<Quad>,
+    range: std::ops::Range<usize>,
+    incoming: &[Quad],
+) -> std::ops::Range<usize> {
+    let start = range.start;
+    let old = bytemuck::cast_slice::<Quad, [u8; size_of::<Quad>()]>(&packed[range.clone()]);
+    let new = bytemuck::cast_slice::<Quad, [u8; size_of::<Quad>()]>(incoming);
+    let common = old.len().min(new.len());
+    let first = old
+        .iter()
+        .zip(new)
+        .position(|(a, b)| a != b)
+        .unwrap_or(common);
+    if old.len() != new.len() {
+        packed.splice(start + first..range.end, incoming[first..].iter().copied());
+        return start + first..packed.len();
+    }
+    if first == common {
+        return start..start;
+    }
+    let end = old.iter().zip(new).rposition(|(a, b)| a != b).unwrap() + 1;
+    let changed = start + first..start + end;
+    packed[changed.clone()].copy_from_slice(&incoming[first..end]);
+    changed
 }
 
 pub(super) struct Brush {
@@ -428,33 +458,53 @@ impl Brush {
         }
         let count = 2 + frame.layers.len();
         let same = self.prepared.layout == Some(layout) && self.prepared.scale == k;
-        let mut dirty = self.prepared.lists.len() != count;
-        self.prepared.lists.resize_with(count, List::default);
-        for (list, (_, canvas)) in self.prepared.lists.iter_mut().zip(frame.planes()) {
-            list.unchanged = same && list.items == canvas.0;
-            dirty |= !list.unchanged;
+        if count < self.prepared.lists.len() {
+            self.instances
+                .truncate(self.prepared.lists[count].range.start as usize);
         }
-        if !dirty {
+        self.prepared.lists.resize_with(count, List::default);
+        let mut dirty = self.instances.len()..0;
+        let mut start = 0;
+        for (i, (_, canvas)) in frame.planes().enumerate() {
+            let list = &mut self.prepared.lists[i];
+            let end = start + list.range.len();
+            list.unchanged = same && list.items == canvas.0;
+            if list.unchanged {
+                list.range = start as u32..end as u32;
+                start = end;
+                continue;
+            }
+            list.items.clone_from(&canvas.0);
+            // Generate just this plane. Reuse the staging allocation across
+            // planes and frames without copying stationary glyphs.
+            std::mem::swap(&mut self.instances, &mut self.prepared.scratch);
+            self.instances.clear();
+            self.append(queue, k, canvas);
+            std::mem::swap(&mut self.instances, &mut self.prepared.scratch);
+            let changed = patch_plane(&mut self.instances, start..end, &self.prepared.scratch);
+            if !changed.is_empty() {
+                dirty.start = dirty.start.min(changed.start);
+                dirty.end = dirty.end.max(changed.end);
+            }
+            let next = start + self.prepared.scratch.len();
+            self.prepared.lists[i].range = start as u32..next as u32;
+            start = next;
+        }
+        // A later splice may have shortened the dirty tail. Removed quads
+        // need no write because they are outside every draw range.
+        dirty.end = dirty.end.min(self.instances.len());
+        if dirty.is_empty() && same {
             return;
         }
-        self.instances.clear();
-        for (i, (_, canvas)) in frame.planes().enumerate() {
-            let start = self.instances.len() as u32;
-            self.append(queue, k, canvas);
-            let list = &mut self.prepared.lists[i];
-            list.range = start..self.instances.len() as u32;
-            if !list.unchanged {
-                list.items.clone_from(&canvas.0);
-            }
-        }
-        let bytes = bytemuck::cast_slice::<Quad, u8>(&self.instances);
-        if bytes.len() as u64 > self.buffer.size() {
+        let bytes = (self.instances.len() * size_of::<Quad>()) as u64;
+        if bytes > self.buffer.size() {
             self.buffer = device.create_buffer(&BufferDescriptor {
                 label: Some("Glass Lab ink instances"),
-                size: (bytes.len() as u64).next_power_of_two(),
+                size: bytes.next_power_of_two(),
                 usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
+            dirty = 0..self.instances.len();
         }
         if self.prepared.layout != Some(layout) {
             queue.write_buffer(
@@ -463,8 +513,12 @@ impl Brush {
                 bytemuck::cast_slice(&[layout.0 as f32, layout.1 as f32, 0., 0.]),
             );
         }
-        if !bytes.is_empty() {
-            queue.write_buffer(&self.buffer, 0, bytes);
+        if !dirty.is_empty() {
+            queue.write_buffer(
+                &self.buffer,
+                (dirty.start * size_of::<Quad>()) as u64,
+                bytemuck::cast_slice(&self.instances[dirty]),
+            );
         }
         self.prepared.layout = Some(layout);
         self.prepared.scale = k;
@@ -509,6 +563,39 @@ impl Brush {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn quad(x: f32) -> Quad {
+        Quad {
+            rect: [x, 0., 1., 1.],
+            tint: [1.; 4],
+            atlas: [0.; 4],
+            param: [0.; 4],
+        }
+    }
+
+    #[test]
+    fn ink_upload_skips_identical_instances_at_both_ends() {
+        let mut packed = [1., 2., 0., 4., 5.].map(quad).to_vec();
+        let plane = [2., -0., 4.].map(quad);
+        assert_eq!(patch_plane(&mut packed, 1..4, &plane), 2..3);
+        assert!(packed[2].rect[0].is_sign_negative());
+        assert!(patch_plane(&mut packed, 1..4, &plane).is_empty());
+    }
+
+    #[test]
+    fn resizing_a_plane_keeps_the_following_plane_in_draw_order() {
+        let mut packed = [1., 2., 5., 6.].map(quad).to_vec();
+        let xs = |quads: &[Quad]| quads.iter().map(|q| q.rect[0]).collect::<Vec<_>>();
+        assert_eq!(
+            patch_plane(&mut packed, 1..2, &[2., 3., 4.].map(quad)),
+            2..6
+        );
+        assert_eq!(xs(&packed), [1., 2., 3., 4., 5., 6.]);
+        assert_eq!(patch_plane(&mut packed, 1..4, &[]), 1..3);
+        assert_eq!(xs(&packed), [1., 5., 6.]);
+        assert!(patch_plane(&mut packed, 1..3, &[]).is_empty());
+        assert_eq!(xs(&packed), [1.]);
+    }
 
     #[test]
     fn morph_text_returns_to_the_same_cached_label() {

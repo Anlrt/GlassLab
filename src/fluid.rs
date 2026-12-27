@@ -145,6 +145,7 @@ pub struct Droplet {
     flow: Mode,
     pressure: Animated,
     drive: Vec2,
+    resting: bool,
 }
 
 impl Default for Droplet {
@@ -156,6 +157,7 @@ impl Default for Droplet {
             flow: Mode::default(),
             pressure: Animated::new(0., Spring::SNAPPY),
             drive: Vec2::ZERO,
+            resting: true,
         }
     }
 }
@@ -187,12 +189,18 @@ impl Droplet {
     /// button, 0 to release. Returns whether to request another frame with
     /// unchanged input. Bad samples are ignored without changing the state.
     pub fn step(&mut self, dt: f32, size: Vec2, velocity: Vec2, pressure: f32) -> bool {
+        if self.resting && velocity == Vec2::ZERO && pressure == 0. {
+            return false;
+        }
         if !size.is_finite()
             || size.min_element() <= 0.
             || !velocity.is_finite()
             || !pressure.is_finite()
         {
             return false;
+        }
+        if dt > 0. && dt <= 1. / 240. {
+            return self.advance(dt, size, velocity, pressure, Vec2::ZERO);
         }
         let mut moving = false;
         for h in substeps(dt) {
@@ -202,17 +210,8 @@ impl Droplet {
     }
 
     fn advance(&mut self, dt: f32, size: Vec2, velocity: Vec2, pressure: f32, neck: Vec2) -> bool {
-        // A turning point with zero displacement can still have velocity.
-        if velocity == Vec2::ZERO
-            && pressure == 0.
-            && neck == Vec2::ZERO
-            && self.drive == Vec2::ZERO
-            && self.strain == Mode::default()
-            && self.flow == Mode::default()
-            && self.pressure.value == 0.
-            && self.pressure.velocity == 0.
-            && self.pressure.target == 0.
-        {
+        let unloaded = velocity == Vec2::ZERO && pressure == 0. && neck == Vec2::ZERO;
+        if unloaded && self.resting {
             return false;
         }
         // A short, slim handle damps faster and stretches less than a free
@@ -250,13 +249,19 @@ impl Droplet {
             ),
         );
         let h = dt / period;
-        self.strain
+        let moving = self
+            .strain
             .follow(strain, h, 14. * self.profile.damping, 40., 0.00035)
             | self
                 .flow
                 .follow(flow, h, 31. * self.profile.damping, 40., 0.0005)
             | self.pressure.step(dt)
-            | (self.drive != drive)
+            | (self.drive != drive);
+        // A held control can settle under load. Only skip future steps after
+        // every mode, including the last impulse from braking, reaches zero.
+        self.resting =
+            unloaded && !moving && self.strain.value == Vec2::ZERO && self.flow.value == Vec2::ZERO;
+        moving
     }
 
     pub fn sample(&self) -> Deformation {
@@ -282,6 +287,7 @@ pub struct Cluster<const N: usize> {
     center: Droplet,
     recoil: Mode,
     sides: [(Droplet, Mode); N],
+    detached: bool,
 }
 
 impl<const N: usize> Cluster<N> {
@@ -302,6 +308,7 @@ impl<const N: usize> Cluster<N> {
             center: Droplet::default(),
             recoil: Mode::default(),
             sides: [(Droplet::default(), Mode::default()); N],
+            detached: true,
         })
     }
 
@@ -338,6 +345,23 @@ impl<const N: usize> Cluster<N> {
             || !pressure.is_finite()
         {
             return false;
+        }
+        // Below the contact threshold a settled group behaves exactly like
+        // the central drop. Keep advancing any residual satellite motion.
+        if spread <= 0.55 && self.detached {
+            return self
+                .center
+                .step(dt, Vec2::splat(2. * radius), velocity, pressure);
+        }
+        if dt > 0. && dt <= 1. / 240. {
+            return self.advance(
+                dt,
+                radius,
+                position,
+                velocity,
+                spread.clamp(0., 1.2),
+                pressure,
+            );
         }
         let mut moving = false;
         let mut steps = substeps(dt);
@@ -388,6 +412,7 @@ impl<const N: usize> Cluster<N> {
             moving |= side.advance(h, Vec2::splat(2. * r), offset.speed, 0., wave);
         }
         moving |= self.recoil.follow(recoil, h, 16., 42., 0.008);
+        self.detached = visible == 0. && !moving && self.sides.iter().all(|(side, _)| side.resting);
         moving
             | self
                 .center
@@ -454,4 +479,33 @@ fn overlap(a: f32, b: f32, d: f32) -> f32 {
     let angle = |v: f32| v.clamp(-1., 1.).acos();
     let area = a * a * angle(x / a) + b * b * angle((d - x) / b) - d * y;
     (area / std::f32::consts::PI).clamp(0., a.min(b).powi(2))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detached_drops_settle_before_sleep_and_respond_again_on_contact() {
+        let mut group = Cluster::new(48., [(Vec2::new(136., 0.), 60.)]).unwrap();
+        let dt = 1. / 120.;
+        let step = |group: &mut Cluster<1>, spread| {
+            group.step(dt, 75., Vec2::ZERO, Vec2::ZERO, spread, 0.)
+        };
+        assert!(!step(&mut group, 0.));
+        assert!(step(&mut group, 1.));
+        for _ in 0..12 {
+            step(&mut group, 1.);
+        }
+        assert_ne!(group.offset(), Vec2::ZERO);
+        assert!(step(&mut group, 0.));
+        for _ in 0..240 {
+            step(&mut group, 0.);
+        }
+        assert!(group.detached);
+        assert!(!step(&mut group, 0.));
+        assert_eq!(group.offset(), Vec2::ZERO);
+        assert_eq!(group.sample(), Deformation::default());
+        assert!(step(&mut group, 1.));
+    }
 }

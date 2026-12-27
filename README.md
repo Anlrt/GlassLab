@@ -153,6 +153,8 @@ Pass a separate, opaque, filterable, single-sample 2D texture as the source. It 
 
 ## Test and benchmark
 
+[0.3.4 measurements and rendering trade-offs](docs/performance-0.3.4.md)
+
 Run in PowerShell from the repository root after building. Graphics tests marked `ignored` require a GPU. Use a fresh directory for each set of results.
 
 ```powershell
@@ -175,12 +177,14 @@ Get-Content target/timing/results.txt
 | `--smoke [image]` | Draws a frame in a hidden window and optionally tests image import. |
 | `--smoke-recovery [image]` | Also rebuilds textures, destroys the test window’s GPU device and checks that rendering resumes. |
 | `--bench <dir>` | Runs six scene variants with full and simplified controls across three resolutions. |
-| `--stress <dir>` | Measures object load and memory. With GPU timestamps it also writes `gpu.csv` and a paired comparison in `optics.csv`. |
+| `--stress <dir>` | Measures object load and memory. With GPU timestamps it also writes frame costs in `gpu.csv`, paired model timings in `optics.csv` and a separate pass breakdown in `passes.csv`. |
 | `--display-test <new.csv>` | Runs a fullscreen sequence with vertical sync and records frame intervals. |
 
 Append `--classic` after the directory for `--preview`, `--sequence`, `--bench` or `--stress`. The comparison image and `optics.csv` always include both models.
 
 In `bench.csv`, scenes 1–4 match the table above. Scene 5 has two variants, `quick-settings` and `mixer`. Each configuration runs eight batches of 24 frames after warmup and waits for the GPU at the end of each batch. The report lists mean frame time and the slowest batch average. These offscreen measurements exclude presentation, vertical sync, image decoding and physical input. For display timing run `.\dist\Test-GlassLab.cmd` on the target machine. Add `--offscreen` to skip fullscreen tests.
+
+Use [Compare-GlassLab.ps1](tools/README.md) to compare repeated offscreen runs. In `passes.csv`, each sample sums one phase across all layers of one frame. Check `active_frames` before interpreting a zero median. Hardware with encoder timestamps only reports a combined composite phase. Without timestamps the file contains just the header. Use `gpu.csv` for whole-frame comparisons because detailed markers add overhead.
 
 ## License
 

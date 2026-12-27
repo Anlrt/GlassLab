@@ -58,6 +58,7 @@ impl Animated {
     }
 
     /// Retarget without a jump in position or speed.
+    #[inline]
     pub fn animate_to(&mut self, target: f32, spring: Spring) {
         if !target.is_finite() || (self.target == target && self.spring == spring) {
             return;
@@ -71,10 +72,15 @@ impl Animated {
 
     /// Returns whether another frame is needed. A settled animation ends
     /// exactly at its target so callers can stop requesting redraws.
+    #[inline]
     pub fn step(&mut self, dt: f32) -> bool {
         if self.value == self.target && self.velocity == 0.0 {
             return false;
         }
+        self.advance(dt)
+    }
+
+    fn advance(&mut self, dt: f32) -> bool {
         if !dt.is_finite() || dt <= 0.0 {
             return true;
         }

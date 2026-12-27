@@ -3,10 +3,12 @@
 mod frost;
 mod ink;
 mod native;
+mod profiling;
 mod stack;
 use crate::optics::Scene;
 pub use ink::{Canvas, Ink};
 pub use native::{Frame, OpticalModel, Renderer};
+pub use profiling::GpuPhase;
 use std::io;
 use std::path::Path;
 use wgpu::*;
@@ -65,7 +67,16 @@ impl Gpu {
             }))
         };
         let (device, queue) = if !optional.is_empty() && adapter.features().contains(optional) {
-            request(optional).or_else(|_| request(Features::empty()))
+            let extra = adapter.features() & Features::TIMESTAMP_QUERY_INSIDE_PASSES;
+            request(optional | extra)
+                .or_else(|err| {
+                    if extra.is_empty() {
+                        Err(err)
+                    } else {
+                        request(optional)
+                    }
+                })
+                .or_else(|_| request(Features::empty()))
         } else {
             request(Features::empty())
         }
@@ -304,6 +315,17 @@ impl Studio {
         target: &TextureView,
         frame: &Drawing,
     ) {
+        self.encode_traced(gpu, encoder, target, frame, &mut ());
+    }
+
+    fn encode_traced(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut CommandEncoder,
+        target: &TextureView,
+        frame: &Drawing,
+        trace: &mut impl profiling::Trace,
+    ) {
         let Gpu { device, queue, .. } = gpu;
         let size = frame.size;
         let key = frame.backdrop;
@@ -365,6 +387,8 @@ impl Studio {
             pass.set_pipeline(&self.paper);
             pass.set_bind_group(0, &self.group, &[]);
             pass.draw(0..3, 0..1);
+            drop(pass);
+            trace.mark(encoder, GpuPhase::Background);
             self.cache = Some(key);
         }
         self.stack.encode(
@@ -378,6 +402,7 @@ impl Studio {
                 scale: frame.scale,
                 content_changed: dirty,
             },
+            trace,
         );
     }
 
@@ -422,6 +447,7 @@ impl Studio {
                 scale: frame.scale,
                 content_changed: changed,
             },
+            &mut (),
         );
     }
 }
@@ -541,6 +567,45 @@ impl Capture {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a graphics adapter and Windows fonts"]
+    fn foreground_edits_keep_the_prefix_across_consecutive_frames() -> io::Result<()> {
+        use crate::optics::{Glass, Rect};
+        struct Count(usize);
+        impl profiling::Trace for Count {
+            fn mark(&mut self, _: &mut CommandEncoder, phase: GpuPhase) {
+                self.0 += usize::from(phase == GpuPhase::Ink);
+            }
+        }
+        let gpu = Gpu::new(&instance(), None)?;
+        let mut studio = Studio::new(&gpu.device, RGBA);
+        let size = (567, 299);
+        let out = Capture::new(&gpu, size);
+        for depth in [2, 4, 2] {
+            studio.release_targets();
+            for i in 0..6 {
+                let mut frame = Drawing::new(size, 1., 0);
+                frame.scene.add(Glass::new(Rect::new(0., 0., 260., 240.)));
+                frame.accents.add(Glass::new(Rect::new(85., 65., 82., 82.)));
+                let mut ink = &mut frame.ink;
+                for j in 2..depth {
+                    let layer = frame.push_layer();
+                    layer
+                        .scene
+                        .add(Glass::new(Rect::new(65. * j as f32, 90., 58., 58.)));
+                    ink = &mut layer.ink;
+                }
+                ink.dot(23. + i as f32, 20., 4., Ink(0xffffff, 1.));
+                let mut counter = Count(0);
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                studio.encode_traced(&gpu, &mut encoder, out.target(), &frame, &mut counter);
+                gpu.queue.submit([encoder.finish()]);
+                assert_eq!(counter.0, if i == 0 { depth } else { 1 }, "frame {i}");
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires a graphics adapter and Windows fonts"]

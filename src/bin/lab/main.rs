@@ -50,7 +50,7 @@ struct View {
     last: Option<Instant>,
     release_overlay_at: Option<Instant>,
     retry: Retry,
-    toast_clock: Instant,
+    toast_clock: Option<Instant>,
     previous: bool,
     fps: timing::Fps,
     trace: Option<timing::FrameLog>,
@@ -104,7 +104,7 @@ impl View {
             occluded: false,
             pad: interactive.then(Pad::new),
             last_poll: now,
-            toast_clock: now,
+            toast_clock: None,
             last: None,
             release_overlay_at: None,
             retry: Retry::default(),
@@ -317,9 +317,9 @@ impl View {
         }
         true
     }
-    fn pointer(&mut self, x: f64, y: f64) {
+    fn pointer(&mut self, x: f64, y: f64) -> bool {
         let pos = Vec2::new(x as f32, y as f32) / self.lab.layout.scale;
-        self.lab.move_to(pos);
+        let changed = self.lab.pointer_moved(pos);
         let icon = if self.lab.drag.is_some() {
             CursorIcon::Grabbing
         } else {
@@ -330,6 +330,14 @@ impl View {
             }
         };
         self.window.set_cursor(icon);
+        changed
+    }
+    fn next_poll(&self) -> Option<Instant> {
+        poll_deadline(
+            self.last_poll,
+            self.focus && self.pad.is_some(),
+            self.lab.pad,
+        )
     }
     fn refresh(&mut self) {
         if self.inactive() {
@@ -346,6 +354,20 @@ impl View {
         }
         self.window.request_redraw();
     }
+}
+
+// Keep foreground input latency unchanged. No pad timer is needed for an
+// unfocused window, offscreen smoke test or scripted display run.
+fn poll_deadline(last: Instant, listening: bool, connected: bool) -> Option<Instant> {
+    listening.then(|| last + Duration::from_millis(if connected { 9 } else { 250 }))
+}
+
+fn wake_for(deadlines: [Option<Instant>; 5]) -> ControlFlow {
+    deadlines
+        .into_iter()
+        .flatten()
+        .min()
+        .map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
 }
 
 #[derive(Default)]
@@ -465,12 +487,19 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(f) => {
+                if f == v.focus {
+                    return;
+                }
                 v.focus = f;
                 if !f {
                     v.lab.cancel_drag();
-                    if let Some(pad) = v.pad.as_mut() {
-                        pad.poll(false);
-                    }
+                }
+                if let Some(pad) = v.pad.as_mut() {
+                    // Disarm on blur. Drain stale events and require a neutral
+                    // sample immediately upon return, before normal polling.
+                    pad.poll(f);
+                    v.lab.pad = pad.connected();
+                    v.last_poll = Instant::now();
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -487,7 +516,11 @@ impl ApplicationHandler for App {
                 return;
             }
             _ if self.display_test.is_some() => return,
-            WindowEvent::CursorMoved { position, .. } => v.pointer(position.x, position.y),
+            WindowEvent::CursorMoved { position, .. } => {
+                if !v.pointer(position.x, position.y) {
+                    return;
+                }
+            }
             WindowEvent::MouseInput {
                 button: MouseButton::Left,
                 state,
@@ -580,32 +613,39 @@ impl ApplicationHandler for App {
             v.retry.deadline = None;
             v.refresh();
         }
-        let gap = Duration::from_millis(if v.lab.pad && v.focus { 9 } else { 250 });
-        if now >= v.last_poll + gap {
-            if let Some(p) = v.pad.as_mut() {
-                let keys = p.poll(v.focus);
-                let connection_changed = v.lab.pad != p.connected();
-                v.lab.pad = p.connected();
-                if connection_changed || !keys.is_empty() {
-                    for action in keys {
-                        v.lab.command(action);
-                    }
-                    v.refresh();
-                }
-            }
+        if v.next_poll().is_some_and(|at| now >= at)
+            && let Some(p) = v.pad.as_mut()
+        {
+            let keys = p.poll(true);
+            let mut changed = v.lab.pad != p.connected();
+            v.lab.pad = p.connected();
             v.last_poll = now;
+            for action in keys {
+                changed |= v.lab.pad_command(action);
+            }
+            if changed {
+                v.refresh();
+            }
         }
         if v.lab.message_time > 0. {
-            v.lab.message_time -= (now - v.toast_clock).as_secs_f32();
+            if let Some(last) = v.toast_clock.replace(now) {
+                v.lab.message_time -= (now - last).as_secs_f32();
+            }
             if v.lab.message_time <= 0. {
-                v.window.request_redraw();
+                v.toast_clock = None;
+                v.refresh();
             }
         }
-        v.toast_clock = now;
-        let next_poll = v.last_poll + gap;
-        el.set_control_flow(ControlFlow::WaitUntil(
-            v.retry.deadline.map_or(next_poll, |at| at.min(next_poll)),
-        ));
+        // Timers are independent of input. A window with no work can sleep
+        // until an OS event without missing a retry, overlay trim or log row.
+        el.set_control_flow(wake_for([
+            v.next_poll(),
+            v.retry.deadline,
+            v.release_overlay_at,
+            v.toast_clock
+                .map(|_| now + Duration::from_secs_f32(v.lab.message_time)),
+            v.trace.as_ref().map(|_| now + Duration::from_secs(1)),
+        ]));
     }
 }
 fn run() -> io::Result<()> {
@@ -666,5 +706,61 @@ fn main() -> std::process::ExitCode {
             eprintln!("{error}");
             std::process::ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn background_sleeps_but_other_deadlines_still_fire() {
+        let now = Instant::now();
+        let after = |ms| now + Duration::from_millis(ms);
+        for connected in [false, true] {
+            let poll = poll_deadline(now, false, connected);
+            assert_eq!(wake_for([poll, None, None, None, None]), ControlFlow::Wait);
+            assert_eq!(
+                wake_for([
+                    poll,
+                    None,
+                    Some(after(3000)),
+                    Some(after(400)),
+                    Some(after(1000))
+                ]),
+                ControlFlow::WaitUntil(after(400))
+            );
+        }
+        assert_eq!(poll_deadline(now, true, true), Some(after(9)));
+        assert_eq!(poll_deadline(now, true, false), Some(after(250)));
+        assert_eq!(
+            wake_for([Some(after(9)), Some(after(5)), None, None, None]),
+            ControlFlow::WaitUntil(after(5))
+        );
+    }
+
+    #[test]
+    fn settled_stick_and_frozen_pointer_do_not_wake_the_renderer() {
+        let mut lab = Lab::new((1600, 900));
+        for scene in 0..model::SCENES {
+            lab.activate(Hit::Tab(scene));
+            let right = Action::Move(1., 0.);
+            for _ in 0..240 {
+                lab.pad_command(right);
+                lab.update(1. / 120.);
+            }
+            assert!(!lab.update(1. / 120.), "scene {scene}");
+            assert!(!lab.pad_command(right), "scene {scene}");
+            assert!(lab.pad_command(Action::Move(-1., 0.)), "scene {scene}");
+            assert!(lab.update(1. / 120.), "scene {scene}");
+        }
+        lab.command(Action::Freeze);
+        let p = Vec2::new(171., 295.);
+        assert!(!lab.pointer_moved(p));
+        assert_eq!(lab.cursor, p);
+        assert!(!lab.pad_command(Action::Move(-1., 0.)));
+        assert!(lab.pad_command(Action::Freeze));
+        assert!(lab.pointer_moved(p));
+        assert!(!lab.pointer_moved(p));
     }
 }

@@ -251,6 +251,7 @@ struct Child {
 #[derive(Clone, Copy, Debug)]
 pub struct MotionGroup<const N: usize> {
     children: [Child; N],
+    settled: Option<bool>,
 }
 
 impl<const N: usize> Default for MotionGroup<N> {
@@ -261,6 +262,7 @@ impl<const N: usize> Default for MotionGroup<N> {
                 reveal: rest,
                 drag: [rest; 2],
             }; N],
+            settled: Some(false),
         }
     }
 }
@@ -275,6 +277,13 @@ impl<const N: usize> MotionGroup<N> {
         } else {
             Vec2::ZERO
         };
+        // A stopped group shares one target. Skip all child springs until
+        // the panel moves or the target changes. A constant nonzero velocity
+        // can also settle, but its offset must still unwind on release.
+        let stationary = v == Vec2::ZERO;
+        if stationary && self.settled == Some(transition.open()) {
+            return false;
+        }
         let mut moving = false;
         for (i, child) in self.children.iter_mut().enumerate() {
             let rank = i as f32 / N.saturating_sub(1).max(1) as f32;
@@ -288,6 +297,7 @@ impl<const N: usize> MotionGroup<N> {
                 moving |= motion.step(dt);
             }
         }
+        self.settled = (stationary && !moving).then_some(transition.open());
         moving
     }
 

@@ -18,7 +18,7 @@ fn edge_area(d: f32, normal: vec2f) -> f32 {
 // A short directional filter keeps a thin rail legible at grazing incidence.
 // Clear upper planes can use it without allocating a frost pyramid.
 fn ray_sample(uv: vec2f, axis: vec2f, sigma: f32) -> vec3f {
-    if viewport.w > 0.5 && sigma > 0.16 {
+    if frame.viewport.w > 0.5 && sigma > 0.16 {
         let span = axis * min(1.45, sigma - 0.16);
         return (textureSampleLevel(background, filtering, uv-span, 0.).rgb
               + textureSampleLevel(background, filtering, uv+span, 0.).rgb) * 0.5;
@@ -28,10 +28,10 @@ fn ray_sample(uv: vec2f, axis: vec2f, sigma: f32) -> vec3f {
 
 @fragment
 fn enhanced(v: Vertex) -> @location(0) vec4f {
-    let p = v.position.xy;
+    let p = v.position.xy + frame.tile.xy;
     let layer = sheets[v.index];
     let f = field(p, layer);
-    let pt = viewport.z;
+    let pt = frame.viewport.z;
     let n = f.normal;
     let facing = dot(n, layer.light.xy);
     var coverage = 1.;
@@ -57,9 +57,9 @@ fn enhanced(v: Vertex) -> @location(0) vec4f {
     let dome = max(0., 1.-inset/radius);
     let lip = max(0.85, 0.24*depth + 0.017*min(radius, 2.*depth));
     let t = inset/lip;
-    let frost = layer.material.z * mix(0.34,0.64,smoothstep(0.75,3.,layer.material.z/pt));
-    let axis = n/viewport.xy;
-    let center = p/viewport.xy;
+    let frost = v.frost;
+    let axis = n/frame.viewport.xy;
+    let center = p/frame.viewport.xy;
     let interior = min(0.043*radius, 0.105*depth)*power*dome;
     let base = center - axis*interior;
     var light: vec3f;
@@ -76,12 +76,7 @@ fn enhanced(v: Vertex) -> @location(0) vec4f {
         // Snell at three indices. Red travels closest to the incident ray.
         // tan(i-r) = sin(i)*(k-cos(i))/(cos(i)*k+sin(i)^2),
         // with k = index*cos(r). No inverse trig or branch at dispersion=0.
-        let delta = 0.61 * power;
-        // Make small values legible on a thin bevel without increasing the
-        // maximum separation at the far end of the slider.
-        let dispersion = layer.material.w * (1.66 - 0.66*layer.material.w);
-        let index = 1. + delta * (vec3f(1.) + vec3f(-0.42, 0., 0.57)*dispersion);
-        let k = sqrt(index*index - si*si);
+        let k = sqrt(v.indices*v.indices - si*si);
         let slope = si*(k-ci)/(ci*k+si*si);
         let bend = depth*slope;
         // Project the size of one pixel through the green ray. Keep the
@@ -104,8 +99,7 @@ fn enhanced(v: Vertex) -> @location(0) vec4f {
             // Schlick reflectance is evaluated only on the meniscus. Mix a
             // real sample from outside the silhouette, filtered like the
             // transmitted ray. A flat field keeps its original colour.
-            let r0 = delta/(2.+delta);
-            let f0 = r0*r0;
+            let f0 = v.f0;
             let g = 1.-ci;
             let g2 = g*g;
             let fresnel = f0 + (1.-f0)*g2*g2*g;

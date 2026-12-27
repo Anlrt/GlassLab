@@ -59,6 +59,13 @@ impl Quick {
     pub fn open(&self) -> bool {
         self.mixer.target > 0.
     }
+    pub fn stick_target(&self) -> Option<f32> {
+        match self.selected {
+            Hit::Level(i) => Some(self.levels[i].target),
+            Hit::Tile(i) => Some(self.tiles[i].target),
+            _ => None,
+        }
+    }
     fn expand(&mut self, open: bool) {
         self.mixer
             .animate_to(open as u8 as f32, Spring::new(0.47, 0.22));

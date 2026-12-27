@@ -496,6 +496,14 @@ impl Lab {
             _ => {}
         }
     }
+    // Keep pointer coordinates and the OS cursor up to date even on a paused
+    // frame. Outside a drag, only lighting and menu hover can change pixels.
+    pub fn pointer_moved(&mut self, p: Vec2) -> bool {
+        let before = (self.light.target, self.menu_motion.hovered);
+        self.move_to(p);
+        self.drag.is_some() || before != (self.light.target, self.menu_motion.hovered)
+    }
+
     pub fn move_to(&mut self, p: Vec2) {
         self.cursor = p;
         if self.active == 2
@@ -535,6 +543,27 @@ impl Lab {
         self.light
             .animate_to(-34. + v.x * 32. + v.y * 12., Spring::new(0.48, 0.));
     }
+    // A held stick is sampled continuously. Once a control reaches its stop,
+    // the in-flight spring schedules its own frames until it settles.
+    pub fn pad_command(&mut self, a: Action) -> bool {
+        if !matches!(a, Action::Move(..)) {
+            self.command(a);
+            return true;
+        }
+        let targets = |lab: &Self| {
+            (
+                lab.auto,
+                lab.lens[0].target,
+                lab.lens[1].target,
+                lab.switch.target,
+                lab.quick.stick_target(),
+            )
+        };
+        let before = targets(self);
+        self.command(a);
+        before != targets(self)
+    }
+
     pub fn command(&mut self, a: Action) {
         use Action::*;
         if self.help {

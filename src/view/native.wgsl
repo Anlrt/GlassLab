@@ -15,8 +15,15 @@ struct Part {
 struct Vertex {
     @builtin(position) position: vec4f,
     @location(0) @interpolate(flat) index: u32,
+    @location(1) @interpolate(flat) frost: f32,
+    @location(2) @interpolate(flat) indices: vec3f,
+    @location(3) @interpolate(flat) f0: f32,
 }
-@group(0) @binding(0) var<uniform> viewport: vec4f;
+struct FrameData {
+    viewport: vec4f,
+    tile: vec4f, // output origin in screen pixels and attachment dimensions
+}
+@group(0) @binding(0) var<uniform> frame: FrameData;
 @group(0) @binding(1) var<storage, read> sheets: array<Sheet>;
 @group(0) @binding(2) var<storage, read> parts: array<Part>;
 @group(0) @binding(3) var background: texture_2d<f32>;
@@ -33,15 +40,24 @@ fn fullscreen(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {
 
 @fragment
 fn copy_pixel(@builtin(position) p: vec4f) -> @location(0) vec4f {
-    return vec4f(textureLoad(background, vec2i(p.xy), 0).rgb, 1.);
+    return vec4f(textureLoad(background, vec2i(p.xy + frame.tile.xy), 0).rgb, 1.);
 }
 
 @vertex
 fn placement(@builtin(vertex_index) n: u32, @builtin(instance_index) index: u32) -> Vertex {
     let uv = vec2f(f32(n & 1u), f32(n >> 1u));
-    let bounds = sheets[index].bounds;
-    let p = mix(bounds.xy, bounds.zw, uv) / viewport.xy;
-    return Vertex(vec4f(p * vec2f(2,-2) + vec2f(-1,1), 0, 1), index);
+    let layer = sheets[index];
+    let bounds = layer.bounds;
+    let p = (mix(bounds.xy, bounds.zw, uv) - frame.tile.xy) / frame.tile.zw;
+    // Constant across the sheet. Preserve the final k² - sin² expression
+    // in the fragment so it can still use the same fused multiply-add.
+    let m = layer.material;
+    let frost = m.z * mix(0.34,0.64,smoothstep(0.75,3.,m.z/frame.viewport.z));
+    let delta = 0.61 * m.x;
+    let dispersion = m.w * (1.66 - 0.66*m.w);
+    let indices = 1. + delta * (vec3f(1.) + vec3f(-0.42, 0., 0.57)*dispersion);
+    let r0 = delta/(2.+delta);
+    return Vertex(vec4f(p * vec2f(2,-2) + vec2f(-1,1), 0, 1), index, frost, indices, r0*r0);
 }
 
 // Undo the stretch, then the signed shear. Use the transpose of the full
@@ -72,7 +88,8 @@ struct Surface {
 }
 
 fn field(p: vec2f, layer: Sheet) -> Surface {
-    var a = contour(p, parts[layer.spans.x]);
+    let head = parts[layer.spans.x];
+    var a = contour(p, head);
     if layer.spans.y == 1u { return Surface(a.x,a.yz,a.w,0.); }
     let influence = max(0.001, layer.shade.w);
     for (var i = 1u; i < layer.spans.y; i++) {
@@ -92,7 +109,9 @@ fn field(p: vec2f, layer: Sheet) -> Surface {
 // Reconstruct a smooth cubic B-spline at one integer mip using four pairs of
 // bilinear weights. Fractional levels have different texel centers.
 fn softLevel(uv: vec2f, level: u32) -> vec3f {
-    let size = vec2f(textureDimensions(diffuse, level));
+    // Frost mip zero starts at half resolution. Integer shifts give the
+    // same floor on odd extents without re-querying the texture per ray.
+    let size = vec2f(max(vec2u(frame.viewport.xy) >> vec2u(level + 1u), vec2u(1u)));
     let q = uv * size - 0.5;
     let f = fract(q);
     let t = 1. - f;
@@ -113,7 +132,7 @@ fn softLevel(uv: vec2f, level: u32) -> vec3f {
 }
 
 fn through(uv: vec2f, sigma: f32) -> vec3f {
-    if viewport.w > 0.5 || sigma <= 0.02 {
+    if frame.viewport.w > 0.5 || sigma <= 0.02 {
         return textureSampleLevel(background, filtering, uv, 0.).rgb;
     }
     // The first level is half-size. Account for both the downsample footprint
@@ -139,10 +158,10 @@ fn bell(v: f32) -> f32 { return exp2(-1.4427 * v * v); }
 
 @fragment
 fn optics(v: Vertex) -> @location(0) vec4f {
-    let p = v.position.xy;
+    let p = v.position.xy + frame.tile.xy;
     let layer = sheets[v.index];
     let f = field(p, layer);
-    let pt = viewport.z;
+    let pt = frame.viewport.z;
     let n = f.normal;
     let coverage = clamp(0.5 - f.distance / max(1., abs(n.x)+abs(n.y)), 0., 1.);
     var shadow = 0.;
@@ -172,13 +191,13 @@ fn optics(v: Vertex) -> @location(0) vec4f {
     let bend = depth*tangent;
     let interior = min(0.048*f.radius, 0.105*depth)*power*dome;
     let offset = bend + interior;
-    let frost = layer.material.z * mix(0.34,0.64,smoothstep(0.75,3.,layer.material.z/pt));
+    let frost = v.frost;
     // Estimate the source footprint of the rapidly reversing image in
     // the outer pixels. Use the existing pyramid rather than extra passes.
     let footprint = min(1.95, 0.56*depth*power/lip) * roll*roll;
     let sigma = max(frost, footprint);
-    let axis = n/viewport.xy;
-    let uv = p/viewport.xy - axis*offset;
+    let axis = n/frame.viewport.xy;
+    let uv = p/frame.viewport.xy - axis*offset;
     // Wavelength-dependent displacement belongs to the refracted ray only.
     // Keep fine color separation on an in-focus rim, taper it on wide frost.
     let spread = layer.material.w * (0.265*bend + 0.228*depth*power*sqrt(roll));
@@ -195,7 +214,7 @@ fn optics(v: Vertex) -> @location(0) vec4f {
     let key = dot(n, vec2f(-0.54,-0.841665));
     let facing = dot(n, layer.light.xy);
     if roll > 0.003 {
-        let outside = p/viewport.xy + axis*(0.6*depth*roll);
+        let outside = p/frame.viewport.xy + axis*(0.6*depth*roll);
         let reflected = through(outside, frost);
         let grazing = (1. - cosI);
         let reflectance = (0.14 + 0.48*glint)*(0.18*roll + 0.24*grazing*grazing);

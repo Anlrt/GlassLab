@@ -2,7 +2,14 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.3.3 · Unreleased
+## 0.3.4 · Unreleased
+
+- Large canvases render inner glass into a reusable tile. Rays and glyphs keep their full-resolution coordinates. The tile shrinks after sustained low use and is released on return to two layers. Smaller canvases retain alternating images to avoid extra passes.
+- The vertex shader computes frost, spectral indices and normal-incidence reflectance once per vertex. Cubic reconstruction derives mip dimensions from the viewport, including odd image sizes. Both optical models retain the same filtering and dispersion.
+- Stationary motion tracks skip integration. The viewer stops polling the gamepad while unfocused and samples it on focus return. Unchanged text and vector lists retain their geometry. Only the changed range of instances is uploaded.
+- `--stress` adds `passes.csv` for menu and mixer diagnostics. [Compare-GlassLab.ps1](tools/README.md) compares repeated runs across backends, sizes and control modes. Profiling is optional.
+
+## 0.3.3
 
 - The menu button unfolds into a panel with rounded shoulders. Its three dots become the colour swatches. Reversing mid-transition keeps the current shape, content positions and momentum.
 - The heading and rows have separate response times. Text bends and softens during motion, then returns to the original pixel-aligned glyphs. The glyph filter uses the existing atlas.

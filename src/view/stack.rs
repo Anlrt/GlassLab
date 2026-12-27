@@ -1,5 +1,5 @@
-//! A pass sees the flattened result of all preceding glass and ink. Keep at
-//! most two full-sized intermediate images, irrespective of optical depth.
+//! Keep two complete images for small targets. On large displays, render
+//! inner glass into a reusable tile while preserving the original UV grid.
 use super::{
     Drawing, Frame, Gpu, ImageTarget, Renderer, Size, frost::Frost, ink::Brush, native::PassKind,
     texture,
@@ -7,6 +7,30 @@ use super::{
 use crate::optics::Vec2;
 use std::ops::Range;
 use wgpu::{CommandEncoder, Device, TextureFormat, TextureUsages, TextureView};
+
+// Round up to avoid reallocating on every step of a resize animation.
+fn tile_size(current: Size, area: [u32; 4], canvas: Size) -> Size {
+    (
+        current.0.max(area[2].next_multiple_of(128)).min(canvas.0),
+        current.1.max(area[3].next_multiple_of(128)).min(canvas.1),
+    )
+}
+
+// Keep headroom through short reversals, but reclaim a large tile if a
+// smaller popup remains open. Count frames, so idle scenes need no timer.
+fn fit_tile(current: Size, needed: Size, small_frames: &mut u8) -> Size {
+    let pixels = |s: Size| u64::from(s.0) * u64::from(s.1);
+    if needed.0 <= current.0 && needed.1 <= current.1 && pixels(needed) * 4 < pixels(current) {
+        *small_frames += 1;
+        if *small_frames == 60 {
+            *small_frames = 0;
+            return needed;
+        }
+    } else {
+        *small_frames = 0;
+    }
+    (current.0.max(needed.0), current.1.max(needed.1))
+}
 
 pub(super) struct Bounds {
     min: Vec2,
@@ -18,23 +42,31 @@ impl Bounds {
         self.max = self.max.max(max);
     }
 
-    fn patch(stage: &Stage, ink: &Brush, size: Size) -> Option<[u32; 4]> {
+    fn glass(stage: &Stage) -> Self {
         let mut b = Self {
             min: Vec2::splat(f32::INFINITY),
             max: Vec2::splat(f32::NEG_INFINITY),
         };
         stage.renderer.extend_bounds(&mut b);
-        ink.extend_bounds(stage.ink.clone(), &mut b);
-        let [x, y] = (b.min - 1.).as_uvec2().to_array();
-        let [right, bottom] = (b.max.ceil() + 1.).as_uvec2().to_array();
+        b
+    }
+
+    fn pixels(self, size: Size) -> Option<[u32; 4]> {
+        // Allow one pixel of rasterisation fringe on both sides.
+        let [x, y] = (self.min - 1.).as_uvec2().to_array();
+        let [right, bottom] = (self.max.ceil() + 1.).as_uvec2().to_array();
         let w = right.min(size.0).saturating_sub(x);
         let h = bottom.min(size.1).saturating_sub(y);
-        // Prefer a discard over a large load. An empty patch is rare (all
-        // geometry culled) and can safely fall back to a normal copy.
-        (w > 0
-            && h > 0
-            && u64::from(w) * u64::from(h) * 4 < u64::from(size.0) * u64::from(size.1) * 3)
-            .then_some([x, y, w, h])
+        (w > 0 && h > 0).then_some([x, y, w, h])
+    }
+
+    fn patch(stage: &Stage, ink: &Brush, size: Size) -> Option<[u32; 4]> {
+        let mut b = Self::glass(stage);
+        ink.extend_bounds(stage.ink.clone(), &mut b);
+        // Prefer a discard over a large load.
+        let area @ [_, _, w, h] = b.pixels(size)?;
+        (u64::from(w) * u64::from(h) * 4 < u64::from(size.0) * u64::from(size.1) * 3)
+            .then_some(area)
     }
 }
 
@@ -43,6 +75,7 @@ struct Stage {
     planes: Range<usize>,
     ink: Range<u32>,
     ink_same: bool,
+    area: [u32; 4],
 }
 impl Stage {
     fn new(renderer: Renderer) -> Self {
@@ -51,6 +84,7 @@ impl Stage {
             planes: 0..0,
             ink: 0..0,
             ink_same: false,
+            area: [0; 4],
         }
     }
 }
@@ -59,8 +93,10 @@ pub(super) struct Stack {
     stages: Vec<Stage>,
     ink: Brush,
     upper_frost: Frost,
-    images: [Option<ImageTarget>; 2],
-    // Which complete prefix of the previous drawing is still in each image?
+    canvas: Option<ImageTarget>,
+    scratch: Option<ImageTarget>,
+    small_frames: u8,
+    // Last complete prefix on each image. A local tile never owns one.
     resident: [Option<usize>; 2],
     source: Option<TextureView>,
     size: Size,
@@ -90,7 +126,9 @@ impl Stack {
             upper_frost: base.shared_frost(),
             stages: vec![Stage::new(base)],
             ink,
-            images: [None, None],
+            canvas: None,
+            scratch: None,
+            small_frames: 0,
             resident: [None, None],
             source: None,
             size: (0, 0),
@@ -99,7 +137,9 @@ impl Stack {
 
     pub fn release_overlay(&mut self) {
         self.stages.truncate(1);
-        self.images = [None, None];
+        self.canvas = None;
+        self.scratch = None;
+        self.small_frames = 0;
         self.resident = [None, None];
         self.upper_frost.release();
     }
@@ -142,11 +182,15 @@ impl Stack {
             spare.renderer.release_targets();
         }
         // A two-plane scene can stay visible indefinitely after leaving the
-        // mixer. Give its second scratch image back immediately. For a single
+        // mixer. Release its scratch image immediately. For a single
         // plane the app's short Tab grace period ends in release_overlay().
-        if count == 2 && self.images[1].take().is_some() {
-            self.upper_frost.release();
+        if count == 2 {
+            self.scratch = None;
             self.resident[1] = None;
+            self.small_frames = 0;
+            if self.stages[1].renderer.max_frost() == 0. {
+                self.upper_frost.release();
+            }
         }
         count
     }
@@ -157,6 +201,7 @@ impl Stack {
         encoder: &mut CommandEncoder,
         frame: &Drawing,
         input: Frame<'_>,
+        trace: &mut impl super::profiling::Trace,
     ) {
         let size = frame.size;
         if self.size != size {
@@ -171,15 +216,48 @@ impl Stack {
         let count = self.prepare(gpu, frame);
         let last = count - 1;
         let format = self.stages[0].renderer.format;
-        for image in self.images.iter_mut().take(last) {
-            image.get_or_insert_with(|| {
+        // At 1080p and below, extra transitions and an ink pass cost more than
+        // a second full image in our measurements. Pick once
+        // per size. The choice cannot change a material or its sampling.
+        let compact = u64::from(size.0) * u64::from(size.1) > 2048 * 1280;
+        if last > 0 {
+            self.canvas.get_or_insert_with(|| {
                 texture(
                     &gpu.device,
                     size,
                     format,
-                    TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                    TextureUsages::RENDER_ATTACHMENT
+                        | TextureUsages::TEXTURE_BINDING
+                        | TextureUsages::COPY_DST,
                 )
             });
+        }
+        let current = self
+            .scratch
+            .as_ref()
+            .map_or((0, 0), |s| (s.texture.width(), s.texture.height()));
+        let tile = if compact && last > 1 {
+            let mut needed = (0, 0);
+            for stage in self.stages.iter_mut().take(last).skip(1) {
+                stage.area = Bounds::glass(stage).pixels(size).unwrap_or([0, 0, 1, 1]);
+                needed = tile_size(needed, stage.area, size);
+            }
+            fit_tile(current, needed, &mut self.small_frames)
+        } else {
+            size
+        };
+        if last > 1 && tile != current {
+            self.scratch = Some(texture(
+                &gpu.device,
+                tile,
+                format,
+                TextureUsages::RENDER_ATTACHMENT
+                    | if compact {
+                        TextureUsages::COPY_SRC
+                    } else {
+                        TextureUsages::TEXTURE_BINDING
+                    },
+            ));
         }
 
         // Reuse the deepest complete prefix that survived the previous frame.
@@ -191,34 +269,38 @@ impl Stack {
             .count();
         let mut start = 0;
         for slot in &mut self.resident {
-            if let Some(i) = *slot
-                && i < prefix
-            {
+            *slot = slot.filter(|&i| i < prefix);
+            if let Some(i) = *slot {
                 start = start.max(i + 1);
-            } else {
-                *slot = None;
             }
         }
 
         for i in start..count {
+            let inner = compact && i > 0 && i < last;
+            let slot = if compact { 0 } else { i % 2 };
             let content = if i == 0 {
                 input.content
+            } else if !compact && slot == 0 {
+                &self.scratch.as_ref().unwrap().view
             } else {
-                &self.images[(i - 1) % 2].as_ref().unwrap().view
+                &self.canvas.as_ref().unwrap().view
             };
             let target = if i == last {
                 input.target
+            } else if inner || slot == 1 {
+                &self.scratch.as_ref().unwrap().view
             } else {
-                &self.images[i % 2].as_ref().unwrap().view
+                &self.canvas.as_ref().unwrap().view
             };
             let pass_kind = if i == 0 {
                 PassKind::Base {
                     retained: retained && last > 0,
                 }
             } else {
-                // In the alternating pair, image i-2 agrees with image i-1
-                // everywhere except the latter's painted glass, shadows and ink.
-                let patch = if i < last && i >= 2 && self.resident[i % 2] == Some(i - 2) {
+                // When alternating full images, only the previous stage
+                // can differ from the image two passes back.
+                let patch = if !compact && i < last && i >= 2 && self.resident[slot] == Some(i - 2)
+                {
                     Bounds::patch(&self.stages[i - 1], &self.ink, size)
                 } else {
                     None
@@ -226,6 +308,7 @@ impl Stack {
                 PassKind::Upper {
                     frost: &mut self.upper_frost,
                     patch,
+                    tile: inner.then_some((self.stages[i].area, tile)),
                 }
             };
             let surface = Frame {
@@ -236,17 +319,79 @@ impl Stack {
                 content_changed: if i == 0 { changed } else { i > start },
             };
             let stage = &mut self.stages[i];
-            if let Some(mut pass) =
+            let rendered = if let Some(mut pass) =
                 stage
                     .renderer
-                    .encode(&gpu.device, &gpu.queue, encoder, &surface, pass_kind)
+                    .encode(&gpu.device, &gpu.queue, encoder, &surface, pass_kind, trace)
             {
-                self.ink.paint(&mut pass, stage.ink.clone());
+                if !inner {
+                    self.ink.paint(&mut pass, stage.ink.clone());
+                }
+                true
+            } else {
+                false
+            };
+            if inner {
+                // Commit only the freshly shaded rectangle. Ink keeps its
+                // original projection and may extend well outside this tile.
+                let canvas = self.canvas.as_ref().unwrap();
+                let [x, y, width, height] = stage.area;
+                let mut dest = canvas.texture.as_image_copy();
+                dest.origin = wgpu::Origin3d { x, y, z: 0 };
+                encoder.copy_texture_to_texture(
+                    self.scratch.as_ref().unwrap().texture.as_image_copy(),
+                    dest,
+                    wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                trace.mark(encoder, super::GpuPhase::Copy);
+                if !stage.ink.is_empty() {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Glass Lab inner ink"),
+                        color_attachments: &[Some(super::attachment(
+                            &canvas.view,
+                            wgpu::LoadOp::Load,
+                        ))],
+                        ..Default::default()
+                    });
+                    self.ink.paint(&mut pass, stage.ink.clone());
+                }
+            }
+            if rendered {
+                trace.mark(encoder, super::GpuPhase::Ink);
             }
             if i < last {
-                self.upper_frost.invalidate_source(target);
-                self.resident[i % 2] = Some(i);
+                self.upper_frost
+                    .invalidate_source(if inner { content } else { target });
+                self.resident[slot] = Some(i);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tile_grows_immediately_and_reclaims_unused_area_after_motion() {
+        let mut quiet = 0;
+        let full = (3839, 2159);
+        let small = tile_size((0, 0), [30, 50, 201, 97], full);
+        assert_eq!(small, (256, 128));
+        assert_eq!(tile_size(small, [0, 0, 3839, 2159], full), full);
+        assert_eq!(fit_tile(small, full, &mut quiet), full);
+        for _ in 0..59 {
+            assert_eq!(fit_tile(full, small, &mut quiet), full);
+        }
+        assert_eq!(fit_tile(full, full, &mut quiet), full);
+        assert_eq!(quiet, 0);
+        for _ in 0..59 {
+            assert_eq!(fit_tile(full, small, &mut quiet), full);
+        }
+        assert_eq!(fit_tile(full, small, &mut quiet), small);
     }
 }

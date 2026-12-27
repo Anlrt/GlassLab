@@ -1,0 +1,80 @@
+#requires -Version 5.1
+# Synthetic reports. No driver, GPU, compiled binaries or network required.
+$ErrorActionPreference = 'Stop'
+$tool = Join-Path $PSScriptRoot 'Compare-GlassLab.ps1'
+$root = Join-Path ([IO.Path]::GetTempPath()) ('glass-lab-' + [guid]::NewGuid().ToString('N'))
+$before = Join-Path $root baseline
+$after = Join-Path $root candidate
+$noise = Join-Path $root outlier
+$frames = 'backend,width,height,scene,layered,mean_ms,slowest_batch_ms,variant,optics'
+$menu = 'DX12,1920,1080,3,true,1.00,1.1,menu,Enhanced'
+$flat = 'DX12,1920,1080,3,false,0.10,0.2,menu,Enhanced'
+$gpu = 'backend,width,height,scene,samples,median_gpu_ms,p95_gpu_ms,max_gpu_ms,optics'
+
+function Write-Fixture($Directory, $Lines, $Name = 'bench.csv') {
+    Set-Content -LiteralPath (Join-Path $Directory $Name) -Value $Lines -Encoding ASCII
+}
+
+function Assert-Comparison($Label, $Expected, $Pattern, $Options = @{}) {
+    if (!$Options.ContainsKey('Candidate')) { $Options.Candidate = $after }
+    $result = & $tool -Baseline $before @Options 2>&1 3>&1
+    $code = $LASTEXITCODE
+    if ($code -ne $Expected -or ($result -join ' ') -notmatch $Pattern) {
+        throw "$Label expected exit $Expected and '$Pattern', got $code. $result"
+    }
+    Write-Output "Pass - $Label"
+}
+
+try {
+    $dirs = New-Item -ItemType Directory -Path $before, $after, $noise
+    Write-Fixture $before @($frames, $menu, $flat)
+    Write-Fixture $after @($frames, $flat.Replace('0.10,','0.11,'), $menu.Replace('1.00,','1.04,'))
+    Assert-Comparison 'Reordered rows below one of the two limits' 0 '2 matched, 0 unmatched, 0 regressions'
+    Assert-Comparison 'Lower absolute threshold' 1 'SLOW.*\+10.00%.*flat' @{ToleranceMs='0.005'}
+    Write-Fixture $after @($frames, $menu.Replace('1.00,','1.20,'), $flat)
+    Assert-Comparison 'Known slowdown' 1 'SLOW.*\+0.20000.*\+20.00%'
+    Assert-Comparison 'Tolerance boundary' 0 '0 regressions' @{TolerancePercent='20'}
+    Write-Fixture $after @($frames, $menu, $flat)
+    Write-Fixture $noise @($frames, $menu.Replace('1.00,','8.00,'), $flat)
+    $repeat = Join-Path $root repeat
+    $dirs += New-Item -ItemType Directory -Path $repeat
+    Write-Fixture $repeat @($frames, $menu, $flat)
+    Assert-Comparison 'One outlier across three runs' 0 '1/3' @{Candidate=@($after, $noise, $repeat)}
+
+    Write-Fixture $after @($frames, $menu.Replace('Enhanced','Classic'))
+    Assert-Comparison 'No common optical model' 2 'No matching configurations'
+    Write-Fixture $after @($frames, $menu)
+    Assert-Comparison 'Incomplete frame data' 0 '1 matched, 1 unmatched'
+    Assert-Comparison 'Strict coverage' 2 'Incompatible reports' @{Strict=$true}
+    Write-Fixture $after @($frames, $menu, $menu)
+    Assert-Comparison 'Duplicate configuration' 2 'Duplicate Frame'
+    Write-Fixture $after @($frames, $menu.Replace('1.00,','NaN,'))
+    Assert-Comparison 'Malformed timing' 2 'Invalid timing'
+    Write-Fixture $after @($frames, $menu, $flat)
+    Write-Fixture $before @($gpu, 'DX12,1920,1080,menu,32,1,1,1,Enhanced') 'gpu.csv'
+    Write-Fixture $after @($gpu, 'DX12,1920,1080,menu,0,,,,Enhanced') 'gpu.csv'
+    Assert-Comparison 'GPU timestamps unavailable' 0 '2 matched, 1 unmatched, 0 regressions'
+    Write-Fixture $after @($gpu, 'DX12,1920,1080,menu,32,1.25,1.3,1.5,Enhanced') 'gpu.csv'
+    Assert-Comparison 'GPU regression separate from frame times' 1 'SLOW.*\+25.00%.*GPU'
+    $partial = Join-Path $after 'vulkan-bench'
+    $dirs += New-Item -ItemType Directory -Path $partial
+    Write-Fixture $partial @($frames, 'VULKAN,1920,1080,3,true,')
+    Write-Fixture $after 'vulkan bench exit=1' 'status.txt'
+    Assert-Comparison 'Unsupported backend reported' 1 'Backend or test unavailable'
+    Write-Fixture $before @('DX12   DiscreteGpu   Device A', 'Driver 1') 'results.txt'
+    Write-Fixture $after @('DX12   DiscreteGpu   Device B', 'Driver 2') 'results.txt'
+    Assert-Comparison 'Hardware warning' 1 'adapter mismatch'
+    Assert-Comparison 'Driver mismatch takes precedence in strict mode' 2 'driver mismatch' @{Strict=$true}
+} finally {
+    # Delete only the generated fixture files. Never recursively delete a temp path.
+    [array]::Reverse($dirs)
+    foreach ($dir in $dirs) {
+        foreach ($name in 'bench.csv', 'gpu.csv', 'status.txt', 'results.txt') {
+            $file = Join-Path $dir.FullName $name
+            if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
+        }
+        [IO.Directory]::Delete($dir.FullName)
+    }
+    if (Test-Path -LiteralPath $root) { [IO.Directory]::Delete($root) }
+}
+exit 0

@@ -179,6 +179,58 @@ fn deep_stack_matches_separate_passes() -> io::Result<()> {
 
 #[test]
 #[ignore = "requires a graphics adapter and Windows fonts"]
+fn moving_tile_matches_full_source_at_odd_edges() -> io::Result<()> {
+    let gpu = Gpu::new(&view::instance(), None)?;
+    let mut cached = Studio::new(&gpu.device, view::RGBA);
+    let mut reference = Studio::new(&gpu.device, view::RGBA);
+    let size = (2049, 1301);
+    let a = Capture::new(&gpu, size);
+    let b = Capture::new(&gpu, size);
+    let source = surface(&gpu, size);
+    reference.draw(&gpu, &source, &Drawing::new(size, 1., 2));
+    for model in [view::OpticalModel::Enhanced, view::OpticalModel::Classic] {
+        cached.set_optical_model(model);
+        reference.set_optical_model(model);
+        for (x, y, width, frost) in [
+            (409.25, 318.25, 72., 0.),
+            (650.75, 4.25, 399., 0.),
+            (1977.5, 1242.5, 73., 0.),
+            (-18.25, -7.5, 73., 0.),
+            (1100.25, 122.25, 72., 0.7),
+            (630.75, 542.5, 81., 8.),
+        ] {
+            let frame = || {
+                let mut f = Drawing::new(size, 1., 2);
+                f.underlay
+                    .line([0., 0.], [2048., 1300.], 2., Ink(0xff6027, 1.));
+                let mat = Material {
+                    frost,
+                    dispersion: 1.,
+                    ..Material::clear()
+                };
+                f.accents
+                    .add(Glass::new(Rect::new(x, y, width, 78.)).material(mat));
+                f.ink.dot(26., 510., 7., Ink(0xff0000, 0.9));
+                f.push_layer()
+                    .scene
+                    .add(Glass::new(Rect::new(12., 500., 55., 55.)));
+                f
+            };
+            cached.draw_over(&gpu, a.target(), &frame(), &source, false);
+            full(&gpu, &mut reference, &b, frame(), &source);
+            let actual = a.read(&gpu)?;
+            let expected = b.read(&gpu)?;
+            let mismatch = actual
+                .enumerate_pixels()
+                .find(|&(i, j, p)| *p != expected[(i, j)]);
+            assert!(mismatch.is_none(), "{model:?} ({x},{y}) {mismatch:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and Windows fonts"]
 fn moving_text_softens_and_returns_to_the_exact_static_pixels() -> io::Result<()> {
     let gpu = Gpu::new(&view::instance(), None)?;
     let mut studio = Studio::new(&gpu.device, view::RGBA);

@@ -95,6 +95,11 @@ impl Keys {
 
 fn stick(x: i16, y: i16) -> (f32, f32) {
     const DEAD: f32 = 0.21;
+    // The entire square lies inside the radial dead zone, including its
+    // corners. Leave the exact hypot test in place near the boundary.
+    if x.unsigned_abs() <= 4096 && y.unsigned_abs() <= 4096 {
+        return (0., 0.);
+    }
     let (x, y) = (x as f32 / 32767., y as f32 / 32767.);
     let radius = x.hypot(y);
     if radius <= DEAD {

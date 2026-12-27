@@ -203,7 +203,7 @@ impl Frost {
         size: Size,
         dirty: bool,
         filter: Filter,
-    ) -> &TextureView {
+    ) -> (&TextureView, bool) {
         let rebuild = self.cache.as_ref().is_none_or(|old| old.size != size);
         if rebuild {
             self.cache = Some(self.allocate(device, backdrop, size));
@@ -230,7 +230,8 @@ impl Frost {
             chain.regions = bounds;
             chain.valid = 0;
         }
-        if chain.valid < needed {
+        let generated = chain.valid < needed;
+        if generated {
             for (level, (group, output)) in chain
                 .steps
                 .iter()
@@ -254,7 +255,7 @@ impl Frost {
             }
             chain.valid = needed;
         }
-        &chain.blurred
+        (&chain.blurred, generated)
     }
 }
 
