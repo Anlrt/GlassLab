@@ -1,8 +1,9 @@
 mod comparison;
+mod composition;
 mod gpu;
 mod stress;
 
-use super::model::{Hit, Lab, SCENES};
+use super::model::{Hit, Lab};
 use glass_lab::optics::Vec2;
 use glass_lab::view::{self, Capture, Gpu, OpticalModel, Studio};
 use std::io::{self, Write};
@@ -11,7 +12,9 @@ use std::time::Instant;
 
 // Scene, variant, and simulated ticks before warmup. Keep all 216 ticks
 // of a benchmark inside the collapsed (0–3 s) or expanded (3–7 s) phase.
-const BENCHMARKS: [(usize, &str, u32); SCENES + 1] = [
+// Keep the historical workload comparable. The new host-owned workload
+// has a separate report under --stress.
+const BENCHMARKS: [(usize, &str, u32); 6] = [
     (0, "lens", 0),
     (1, "merge", 0),
     (2, "menu", 0),
@@ -65,6 +68,8 @@ pub fn run(mode: &str, out: &Path, model: OpticalModel) -> io::Result<()> {
     if mode == "--stress" {
         stress::run(&gpu, &mut stage, out, &mut report)?;
         gpu::profile(&gpu, &mut stage, out, &mut report)?;
+        drop(stage);
+        composition::run(&gpu, out, model, &mut report)?;
         return writeln!(report, "Completed --stress");
     }
     if mode == "--bench" {
@@ -224,6 +229,36 @@ pub fn run(mode: &str, out: &Path, model: OpticalModel) -> io::Result<()> {
         stage.draw(&gpu, image.target(), &app.draw(&gpu.name));
         image.save(&gpu, out.join("Controls.png"))?;
         comparison::render(&gpu, &mut stage, &out.join("Optics.png"))?;
+        let mut demo = Lab::new(size);
+        demo.extended_nav = true;
+        demo.optical_model = model;
+        demo.activate(Hit::Tab(crate::showcase::INDEX));
+        let mut wallpaper = crate::live::LiveBackdrop::new(&gpu.device);
+        for (i, name) in ["Composition", "Sunset", "Tide"].iter().enumerate() {
+            demo.activate(Hit::Palette(i as u32));
+            for _ in 0..180 {
+                demo.update(1. / 120.);
+            }
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            wallpaper.set_palette(i as u32);
+            let source = wallpaper.encode(
+                &gpu.device,
+                &gpu.queue,
+                &mut encoder,
+                size,
+                demo.show.seconds as f32,
+            );
+            stage.encode_over(
+                &gpu,
+                &mut encoder,
+                image.target(),
+                &demo.draw(&gpu.name),
+                source,
+                true,
+            );
+            gpu.queue.submit([encoder.finish()]);
+            image.save(&gpu, out.join(format!("{name}.png")))?;
+        }
         app.profile.specular = 0.86;
         std::fs::write(out.join("material.json"), app.profile.to_json()?)?;
     }

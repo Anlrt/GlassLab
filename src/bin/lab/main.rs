@@ -2,12 +2,14 @@
 
 mod draw;
 mod fluid;
+mod live;
 mod menu;
 mod model;
 mod pad;
 mod quick;
 mod recovery;
 mod report;
+mod showcase;
 mod timing;
 use glass_lab::{
     Profile,
@@ -86,6 +88,7 @@ impl View {
         let size = (sz.width.max(1), sz.height.max(1));
         let graphics = Graphics::new(&window, size)?;
         let mut lab = Lab::new(size);
+        lab.extended_nav = interactive;
         if interactive
             && let Some(local) = std::env::var_os("LOCALAPPDATA")
             && let Ok(profile) = read_profile(&PathBuf::from(local).join("GlassLab/material.json"))
@@ -128,6 +131,7 @@ impl View {
         self.stop_clock();
         self.release_overlay_at = None;
         if let Some(g) = &mut self.graphics {
+            g.live = None;
             g.studio.release_targets();
             g.reconfigure = true;
         }
@@ -230,7 +234,36 @@ impl View {
         } else {
             self.release_overlay_at = None;
         }
-        g.studio.draw(&g.gpu, &target, &snapshot);
+        if self.lab.active == showcase::INDEX {
+            let mut encoder = g.gpu.device.create_command_encoder(&Default::default());
+            let live = g
+                .live
+                .get_or_insert_with(|| live::LiveBackdrop::new(&g.gpu.device));
+            let time = self.lab.show.seconds as f32;
+            let revision = (self.lab.show.palette, time.to_bits());
+            live.set_palette(self.lab.show.palette);
+            let src = live.encode(
+                &g.gpu.device,
+                &g.gpu.queue,
+                &mut encoder,
+                snapshot.size,
+                time,
+            );
+            g.studio.encode_over(
+                &g.gpu,
+                &mut encoder,
+                &target,
+                &snapshot,
+                src,
+                g.revision != Some(revision),
+            );
+            g.gpu.queue.submit([encoder.finish()]);
+            g.revision = Some(revision);
+        } else {
+            g.live = None;
+            g.revision = None;
+            g.studio.draw(&g.gpu, &target, &snapshot);
+        }
         g.check()?;
         self.window.pre_present_notify();
         let submitted = acquired.map(|_| Instant::now());
@@ -268,6 +301,10 @@ impl View {
             self.photo_path = Some(file.to_owned());
             self.lab.photo = true;
             self.lab.backdrop = 3;
+            if self.lab.active == showcase::INDEX {
+                self.lab.activate(Hit::Tab(0));
+                self.lab.message("Фотография открыта в сцене «Линза»");
+            }
         } else {
             self.lab
                 .message("Выберите изображение PNG, JPEG или профиль JSON");
@@ -297,6 +334,7 @@ impl View {
             Period => l.command(Action::Step),
             Digit4 => l.activate(Hit::Tab(3)),
             Digit5 => l.activate(Hit::Tab(4)),
+            Digit6 => l.activate(Hit::Tab(showcase::INDEX)),
             KeyF => l.activate(Hit::Wallpaper),
             KeyL => l.command(Action::ToggleLayers),
             KeyV => l.command(Action::ToggleOptics),
@@ -324,7 +362,7 @@ impl View {
             CursorIcon::Grabbing
         } else {
             match self.lab.hit(pos) {
-                Some(Hit::Lens | Hit::Switch | Hit::Menu) => CursorIcon::Grab,
+                Some(Hit::Lens | Hit::Switch | Hit::Menu | Hit::Seek) => CursorIcon::Grab,
                 Some(_) => CursorIcon::Pointer,
                 None => CursorIcon::Default,
             }
@@ -420,9 +458,21 @@ impl ApplicationHandler for App {
                                 "Optical model switch after recovery failed",
                             ));
                         }
+                        v.lab.activate(Hit::Tab(showcase::INDEX));
+                        v.lab.activate(Hit::Palette(1));
+                        if !v.repaint()? {
+                            return Err(io::Error::other("Live composition frame was skipped"));
+                        }
+                        v.check_recovery()?;
                     }
                     el.exit();
                 } else {
+                    if std::env::args_os()
+                        .nth(1)
+                        .is_some_and(|s| s == "--composition")
+                    {
+                        v.lab.activate(Hit::Tab(showcase::INDEX));
+                    }
                     if self.display_test.is_some() {
                         v.lab.activate(Hit::Fullscreen);
                         v.lab.activate(Hit::Auto);
@@ -678,11 +728,14 @@ fn run() -> io::Result<()> {
     } else {
         None
     };
-    if mode.starts_with("--") && !matches!(mode, "--smoke" | "--smoke-recovery") && log.is_none() {
+    if mode.starts_with("--")
+        && !matches!(mode, "--smoke" | "--smoke-recovery" | "--composition")
+        && log.is_none()
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
-                "Unknown option {mode}. Expected --preview, --sequence, --bench, --stress, --frame-log, --display-test, --smoke or --smoke-recovery"
+                "Unknown option {mode}. Expected --composition, --preview, --sequence, --bench, --stress, --frame-log, --display-test, --smoke or --smoke-recovery"
             ),
         ));
     }

@@ -48,7 +48,7 @@ impl Recorder {
     }
 }
 
-fn percentiles(times: &mut [f64]) -> (f64, f64) {
+pub(super) fn percentiles(times: &mut [f64]) -> (f64, f64) {
     times.sort_unstable_by(f64::total_cmp);
     let n = times.len();
     (

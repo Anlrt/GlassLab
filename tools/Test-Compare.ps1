@@ -56,6 +56,16 @@ try {
     Assert-Comparison 'GPU timestamps unavailable' 0 '2 matched, 1 unmatched, 0 regressions'
     Write-Fixture $after @($gpu, 'DX12,1920,1080,menu,32,1.25,1.3,1.5,Enhanced') 'gpu.csv'
     Assert-Comparison 'GPU regression separate from frame times' 1 'SLOW.*\+25.00%.*GPU'
+    $composition = 'backend,width,height,case,optics,source,moving_glass,sim_hz,warmup_frames,batches,frames_per_batch,limited,mean_ms,median_batch_ms_per_frame,p95_batch_ms_per_frame'
+    $live = 'DX12,1920,1080,live,Enhanced,dynamic,true,60,4,20,4,false,1.3,1.00,1.6'
+    Write-Fixture $before @($composition, $live) 'composition.csv'
+    Write-Fixture $after @($composition, $live.Replace('1.00','1.20')) 'composition.csv'
+    Assert-Comparison 'Composition uses batch medians only' 1 'SLOW.*\+20.00%.*Composition' @{Composition=$true}
+    Write-Fixture $after @($composition, $live.Replace('20,4,false','10,4,true')) 'composition.csv'
+    Assert-Comparison 'Composition requires the same batch count' 2 'No matching configurations' @{Composition=$true}
+    Write-Fixture $after @($composition, $live.Replace('20,4,false','0,4,true')) 'composition.csv'
+    Assert-Comparison 'Composition rejects invalid counts' 2 'Invalid batches' @{Composition=$true}
+    Assert-Comparison 'Default comparison preserves legacy metrics' 1 '3 matched, 0 unmatched, 1 regressions'
     $partial = Join-Path $after 'vulkan-bench'
     $dirs += New-Item -ItemType Directory -Path $partial
     Write-Fixture $partial @($frames, 'VULKAN,1920,1080,3,true,')
@@ -69,7 +79,7 @@ try {
     # Delete only the generated fixture files. Never recursively delete a temp path.
     [array]::Reverse($dirs)
     foreach ($dir in $dirs) {
-        foreach ($name in 'bench.csv', 'gpu.csv', 'status.txt', 'results.txt') {
+        foreach ($name in 'bench.csv', 'gpu.csv', 'composition.csv', 'status.txt', 'results.txt') {
             $file = Join-Path $dir.FullName $name
             if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
         }

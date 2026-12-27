@@ -83,6 +83,23 @@ enum Item {
 #[derive(Default)]
 pub struct Canvas(Vec<Item>);
 impl Canvas {
+    pub(super) fn local(&mut self, origin: Vec2, paint: impl FnOnce(&mut Self)) -> bool {
+        let start = self.0.len();
+        paint(self);
+        if origin != Vec2::ZERO {
+            for item in self.0.iter_mut().skip(start) {
+                match item {
+                    Item::Stroke(r, ..) | Item::Thumb(r, ..) => {
+                        r.x += origin.x;
+                        r.y += origin.y;
+                    }
+                    Item::Label(_, p, ..) => *p += origin,
+                }
+            }
+        }
+        self.0.len() > start
+    }
+
     pub fn fill(&mut self, rect: Rect, r: f32, c: Ink) {
         self.0.push(Item::Stroke(rect, r, 0., 0., c.linear()));
     }

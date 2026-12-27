@@ -648,7 +648,11 @@ mod tests {
         assert_eq!(lab.focus, None);
         assert_eq!(lab.quick.selected, Hit::Level(4));
         lab.command(Action::Next);
+        assert_eq!(lab.active, 5);
+        lab.command(Action::Next);
         assert_eq!(lab.active, 0);
+        lab.command(Action::Prev);
+        assert_eq!(lab.active, 5);
         lab.command(Action::Prev);
         assert_eq!(lab.active, 4);
         assert!(lab.quick.open());

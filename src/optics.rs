@@ -102,6 +102,16 @@ pub struct Glass {
     z: i32,
 }
 impl Glass {
+    // Container IDs belong to one Scene. Composition assigns fresh IDs
+    // in the destination pass, even when reusing an existing glass value.
+    #[cfg(feature = "drawing")]
+    pub(crate) fn placed(mut self, origin: Vec2) -> Self {
+        self.rect.x += origin.x;
+        self.rect.y += origin.y;
+        self.group = None;
+        self
+    }
+
     pub fn new(rect: Rect) -> Self {
         Self {
             rect,

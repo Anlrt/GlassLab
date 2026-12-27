@@ -15,6 +15,8 @@ pub(super) struct Graphics {
     pub surface: Surface<'static>,
     pub gpu: Gpu,
     pub studio: Studio,
+    pub live: Option<super::live::LiveBackdrop>,
+    pub revision: Option<(u32, u32)>,
     config: SurfaceConfiguration,
     pub reconfigure: bool,
     // One signal per device. A callback from a retired device must never
@@ -52,6 +54,8 @@ impl Graphics {
             config,
             gpu,
             studio,
+            live: None,
+            revision: None,
             reconfigure: true,
             fault,
         };
@@ -88,6 +92,7 @@ impl super::View {
                 v.lab.quick.open(),
                 v.lab.photo,
                 v.lab.backdrop,
+                v.lab.show.palette,
                 v.lab.layout.size,
                 v.lab.profile,
                 v.lab.optical_model,

@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory)][string[]]$Candidate,
     [string]$TolerancePercent = '5',
     [string]$ToleranceMs = '0.02',
-    [switch]$Strict
+    [switch]$Strict,
+    [switch]$Composition
 )
 $ErrorActionPreference = 'Stop'
 $invariant = [Globalization.CultureInfo]::InvariantCulture
@@ -20,10 +21,11 @@ function Get-ReportMedian($Samples) {
 
 function Read-GlassReport($Path, $Side, $Identities) {
     $samples = @{}
+    $reports = if ($Composition) { 'composition.csv' } else { 'bench.csv', 'gpu.csv' }
     $files = foreach ($root in (Get-Item -LiteralPath $Path)) {
         if ($root.PSIsContainer) {
             Get-ChildItem -LiteralPath $root.FullName -Recurse -File |
-                Where-Object { $_.Name -in 'bench.csv', 'gpu.csv', 'status.txt' }
+                Where-Object { $_.Name -in $reports -or $_.Name -eq 'status.txt' }
         } else {
             $root
         }
@@ -41,7 +43,7 @@ function Read-GlassReport($Path, $Side, $Identities) {
     }
     foreach ($file in $files) {
         if ($file.Name -eq 'status.txt' -or $failed[$file.DirectoryName]) { continue }
-        if ($file.Name -notin 'bench.csv','gpu.csv') { throw "Expected bench.csv or gpu.csv at $Path" }
+        if ($file.Name -notin $reports) { throw "Expected $($reports -join ' or ') at $Path" }
         $gpu = $file.Name -eq 'gpu.csv'
         $metadata = Join-Path $file.DirectoryName 'results.txt'
         $device = $driver = ''
@@ -54,7 +56,17 @@ function Read-GlassReport($Path, $Side, $Identities) {
 
         $seen = @{}
         foreach ($row in (Import-Csv -LiteralPath $file.FullName -Encoding UTF8)) {
-            if ($gpu) {
+            if ($Composition) {
+                $kind = 'Composition'
+                $variant = $row.case
+                $value = $row.median_batch_ms_per_frame
+                foreach ($field in 'sim_hz','warmup_frames','batches','frames_per_batch') {
+                    if ($row.$field -notmatch '^[1-9]\d*$') { throw "Invalid $field in $file" }
+                }
+                if ($row.source -notin 'versioned','dynamic' -or $row.moving_glass -notin 'true','false' -or
+                    $row.limited -notin 'true','false') { throw "Invalid composition mode in $file" }
+                $layer = "$($row.source) moving=$($row.moving_glass) $($row.sim_hz)Hz warmup=$($row.warmup_frames) $($row.batches)x$($row.frames_per_batch) limited=$($row.limited)"
+            } elseif ($gpu) {
                 $kind = 'GPU'
                 $variant = $row.scene
                 $layer = 'full'
@@ -89,7 +101,7 @@ function Read-GlassReport($Path, $Side, $Identities) {
             if (!$samples.ContainsKey($key)) { $samples[$key] = [Collections.Generic.List[decimal]]::new() }
             $samples[$key].Add($ms)
         }
-        if (!$seen.Count -and !$gpu) { throw "Empty bench.csv in $($file.DirectoryName)" }
+        if (!$seen.Count -and !$gpu) { throw "Empty $($file.Name) in $($file.DirectoryName)" }
     }
     if (!$samples.Count) { throw "No usable timings for $Side in $Path" }
     return $samples

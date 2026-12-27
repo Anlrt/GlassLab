@@ -7,12 +7,14 @@ use glass_lab::{
 };
 use std::io;
 
-pub const SCENES: usize = 5;
+pub const SCENES: usize = 6;
 pub const TRAVEL: f32 = 120.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
     Tab(usize),
+    Palette(u32),
+    Seek,
     Wallpaper,
     Fullscreen,
     Auto,
@@ -72,6 +74,8 @@ impl Layout {
 pub struct Lab {
     pub layout: Layout,
     pub reference_layout: bool,
+    pub extended_nav: bool,
+    pub show: super::showcase::State,
     pub refresh_millihertz: u32,
     pub quick: Quick,
     pub active: usize,
@@ -122,6 +126,8 @@ impl Lab {
         Self {
             layout,
             reference_layout: false,
+            extended_nav: false,
+            show: Default::default(),
             refresh_millihertz: 0,
             quick: Quick::default(),
             active: 0,
@@ -327,6 +333,13 @@ impl Lab {
         match h {
             Hit::Tab(i) => {
                 if self.active != i {
+                    if self.active == super::showcase::INDEX {
+                        self.auto = self.show.previous_auto;
+                    }
+                    if i == super::showcase::INDEX {
+                        self.show.previous_auto = self.auto;
+                        self.auto |= self.extended_nav;
+                    }
                     self.aim(self.layout.center);
                     self.timer = 0.;
                     self.focus = None;
@@ -343,6 +356,13 @@ impl Lab {
                     .animate_to(if i == 3 { 1. } else { 0. }, Spring::new(0.46, 0.12));
                 self.menu.set(i == 2);
             }
+            Hit::Palette(i) => {
+                self.frozen = false;
+                self.show.select(i);
+            }
+            Hit::Wallpaper if self.active == super::showcase::INDEX => {
+                self.activate(Hit::Palette(self.show.palette + 1));
+            }
             Hit::Wallpaper => self.backdrop = (self.backdrop + 1) % if self.photo { 4 } else { 3 },
             Hit::Paper(id) => {
                 self.backdrop = id;
@@ -350,9 +370,17 @@ impl Lab {
                 self.auto = false;
             }
             Hit::Fullscreen => self.fullscreen = !self.fullscreen,
-            Hit::Auto if self.frozen => self.frozen = false,
+            Hit::Auto if self.frozen => {
+                self.frozen = false;
+                if self.active == super::showcase::INDEX && self.auto {
+                    self.show.resume_sweep();
+                }
+            }
             Hit::Auto if self.auto => self.pause(),
             Hit::Auto => {
+                if self.active == super::showcase::INDEX {
+                    self.show.resume_sweep();
+                }
                 self.auto = true;
                 self.timer = 0.;
             }
@@ -360,6 +388,9 @@ impl Lab {
                 self.cancel_drag();
                 if self.active == 4 {
                     self.quick = Quick::default();
+                }
+                if self.active == super::showcase::INDEX {
+                    self.show.reset();
                 }
                 self.set_switch(true);
                 self.set_profile(Profile::default());
@@ -388,7 +419,7 @@ impl Lab {
                 self.quick.activate(h);
             }
             Hit::Hide => {
-                if self.active == 4 || matches!(self.drag, Some((Hit::Slider(_), _))) {
+                if self.active >= 4 || matches!(self.drag, Some((Hit::Slider(_), _))) {
                     self.cancel_drag();
                 }
                 self.targets.clear();
@@ -441,6 +472,7 @@ impl Lab {
             self.focus = None;
         }
         match h {
+            Some(Hit::Seek) => self.showcase_press(),
             Some(hit @ Hit::Level(i)) => {
                 self.activate(hit);
                 let rail = self.quick.rail(i, self.layout, self.hidden);
@@ -520,6 +552,7 @@ impl Lab {
         }
         if let Some((hit, offset)) = self.drag {
             match hit {
+                Hit::Seek => self.show.set((p.x - offset.x) / offset.y),
                 Hit::Level(i) => self.quick.adjust(i, (p.x - offset.x) / offset.y),
                 Hit::Slider(i) => self.adjust(i, self.layout.slider(p)),
                 Hit::Lens => self.aim(p - offset),
@@ -557,6 +590,7 @@ impl Lab {
                 lab.lens[1].target,
                 lab.switch.target,
                 lab.quick.stick_target(),
+                lab.show.position.target,
             )
         };
         let before = targets(self);
@@ -573,6 +607,9 @@ impl Lab {
             return;
         }
         if self.active == 4 && self.quick_command(a) {
+            return;
+        }
+        if self.active == super::showcase::INDEX && self.showcase_command(a) {
             return;
         }
         if self.active == 2 && self.menu.open() && !self.auto && self.focus.is_none() {
@@ -699,6 +736,13 @@ impl Lab {
     }
 
     fn tick(&mut self, dt: f32, t: f32, speed: &[f32; 5]) -> bool {
+        if self.active == super::showcase::INDEX {
+            return self
+                .show
+                .step(dt, self.auto, matches!(self.drag, Some((Hit::Seek, _))))
+                | self.light.step(dt)
+                | self.tab.step(dt);
+        }
         if self.auto {
             if self.active == 4 {
                 self.quick.demo(t);
@@ -1059,8 +1103,9 @@ mod tests {
     #[test]
     fn switch_input_and_cancel() {
         let mut lab = Lab::new((1600, 900));
-        lab.command(Action::Prev);
-        lab.command(Action::Prev);
+        for _ in 3..SCENES {
+            lab.command(Action::Prev);
+        }
         assert_eq!(lab.active, 3);
         for _ in 0..120 {
             lab.update(1. / 60.);
@@ -1154,9 +1199,9 @@ mod tests {
     #[test]
     fn controller_paper() {
         let mut lab = Lab::new((1920, 1080));
-        lab.command(Action::Prev);
-        lab.command(Action::Prev);
-        lab.command(Action::Prev);
+        for _ in 2..SCENES {
+            lab.command(Action::Prev);
+        }
         lab.command(Action::Down);
         lab.command(Action::Confirm);
         assert_eq!(lab.backdrop, 1);
@@ -1165,9 +1210,9 @@ mod tests {
     #[test]
     fn tab_and_menu() {
         let mut l = Lab::new((1920, 1080));
-        l.command(Action::Prev);
-        l.command(Action::Prev);
-        l.command(Action::Prev);
+        for _ in 2..SCENES {
+            l.command(Action::Prev);
+        }
         assert!(l.menu.open());
         l.command(Action::Back);
         assert!(!l.menu.open());
@@ -1175,6 +1220,8 @@ mod tests {
         assert_eq!(l.active, 3);
         l.command(Action::Next);
         assert_eq!(l.active, 4);
+        l.command(Action::Next);
+        assert_eq!(l.active, 5);
         l.command(Action::Next);
         assert_eq!(l.active, 0);
         for _ in 0..100 {

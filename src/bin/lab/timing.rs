@@ -179,7 +179,7 @@ fn percentile_ms(sorted: &[Duration], percent: usize) -> f64 {
         .map_or(0., |d| d.as_secs_f64() * 1000.)
 }
 
-/// Four complete intervals per phase, eight for the full Quick Settings cycle.
+/// Four complete intervals per phase, eight for Quick Settings and the live scene.
 /// The test never injects keystrokes or changes monitor settings.
 #[derive(Default)]
 pub(super) struct DisplayTest {
@@ -199,14 +199,16 @@ impl DisplayTest {
             12 => lab.activate(Hit::Tab(2)),
             16 => lab.activate(Hit::Tab(3)),
             20 => lab.activate(Hit::Tab(4)),
-            28 => lab.activate(Hit::Auto),
+            28 => lab.activate(Hit::Tab(super::showcase::INDEX)),
+            32 => lab.activate(Hit::Palette(2)),
+            36 => lab.activate(Hit::Auto),
             _ => return false,
         }
         true
     }
 
     pub fn complete(&self) -> bool {
-        self.samples >= 32
+        self.samples >= 40
     }
 }
 
@@ -221,11 +223,11 @@ mod tests {
         let mut lab = Lab::new((1920, 1080));
         lab.activate(Hit::Auto);
         let mut test = DisplayTest::default();
-        for i in 0..32 {
+        for i in 0..40 {
             assert!(!test.complete());
-            assert_eq!(lab.active, [0, 0, 1, 2, 3, 4, 4, 4][i / 4]);
+            assert_eq!(lab.active, [0, 0, 1, 2, 3, 4, 4, 5, 5, 5][i / 4]);
             assert_eq!(lab.hidden, (4..8).contains(&i));
-            assert_eq!(lab.playing(), i < 28);
+            assert_eq!(lab.playing(), i < 36);
             test.step(&mut lab);
         }
         assert!(test.complete());

@@ -51,6 +51,15 @@ pub(super) fn icon(c: &mut Canvas, name: &str, x: f32, y: f32, s: f32, ink: Ink)
         c.outline(box_at(cx, cy, 2. * r, 2. * r), r, s * 0.081, ink);
     };
     match name {
+        "layers" => {
+            path(
+                c,
+                &[[-10., -4.], [0., -9.], [10., -4.], [0., 1.], [-10., -4.]],
+            );
+            for y in [0., 4.] {
+                path(c, &[[-10., y], [0., y + 5.], [10., y]]);
+            }
+        }
         "panel" => {
             for (u, v) in [(-6., 3.), (0., -4.), (6., 1.)] {
                 path(c, &[[u, -9.], [u, 9.]]);
@@ -244,11 +253,17 @@ impl Lab {
     pub fn draw(&mut self, api: &str) -> Drawing {
         let l = self.layout;
         let (w, h) = (l.w, l.h);
-        let mut f = Drawing::new(l.size, l.scale, self.backdrop);
         self.targets.clear();
+        let show = self.active == super::showcase::INDEX;
+        let extended = show || self.extended_nav;
+        let mut f = if show {
+            self.composition().into_drawing()
+        } else {
+            Drawing::new(l.size, l.scale, self.backdrop)
+        };
         f.scene.set_light_angle(self.light.value);
         f.accents.set_light_angle(self.light.value);
-        if self.active != 4 {
+        if self.active < 4 {
             self.sample(&mut f);
         }
         // Keep the original framing of the four reference captures.
@@ -258,13 +273,20 @@ impl Lab {
             icon(c, "brand", 62., 59., 44., MINT);
             c.text("Glass Lab", [96., 57.], 29., WHITE, true, 0.);
             let cx = w * 0.5;
-            let count = if full_nav { 5 } else { 4 };
-            let start_x = cx - 73. * (count - 1) as f32;
-            let bar = box_at(cx, 59., 12. + 146. * count as f32, 62.);
+            let count = if extended {
+                6
+            } else if full_nav {
+                5
+            } else {
+                4
+            };
+            let span = if extended { 122. } else { 146. };
+            let start_x = cx - span * 0.5 * (count - 1) as f32;
+            let bar = box_at(cx, 59., 12. + span * count as f32, 62.);
             panel(s, bar, 31.);
-            let sx = start_x + 146. * self.tab.value;
+            let sx = start_x + span * self.tab.value;
             let stretch = self.tab.velocity.abs().min(9.) * 3.;
-            let tab = box_at(sx, 59., 144. + stretch, 48. - stretch * 0.17);
+            let tab = box_at(sx, 59., span - 2. + stretch, 48. - stretch * 0.17);
             f.underlay.fill(tab, 24., Ink(0x74dcea, 0.19));
             if self.layered {
                 f.accents.add(accent(tab, 10.));
@@ -275,17 +297,18 @@ impl Lab {
                 ("menu", "Меню"),
                 ("switch", "Тумблер"),
                 ("panel", "Панель"),
+                ("layers", "Слои"),
             ]
             .into_iter()
             .take(count)
             .enumerate()
             {
-                let x = start_x + i as f32 * 146.;
+                let x = start_x + i as f32 * span;
                 let color = if i == self.active { MINT } else { SOFT };
                 let start = x - if i == 1 || i == 3 || i == 4 { 48. } else { 38. };
                 icon(c, glyph, start, 59., 21., color);
                 c.text(label, [start + 19., 58.], 18., color, true, 0.);
-                self.targets.push((box_at(x, 59., 146., 55.), Hit::Tab(i)));
+                self.targets.push((box_at(x, 59., span, 55.), Hit::Tab(i)));
             }
             for (x, r, hit, name) in [
                 (w - 160., 54., Hit::Wallpaper, "paper"),
@@ -306,7 +329,9 @@ impl Lab {
                 }
                 self.targets.push((rect, hit));
             }
-            self.inspector(s, c, &mut f.underlay, &mut f.accents);
+            if !show {
+                self.inspector(s, c, &mut f.underlay, &mut f.accents);
+            }
             let play = b(42., h - 87., 165., 50.);
             panel(s, play, 25.);
             icon(
@@ -338,6 +363,8 @@ impl Lab {
                 } else {
                     "Точка — шаг    P — продолжить"
                 }
+            } else if show {
+                "← →  Положение      ↑ ↓  Палитра      L  Стекло"
             } else if self.auto {
                 if self.pad {
                     "Треугольник / Y — пауза"
@@ -379,6 +406,8 @@ impl Lab {
         }
         let c = if self.active == 4 {
             self.quick_draw(&mut f)
+        } else if let Some(top) = f.layers.last_mut() {
+            &mut top.ink
         } else {
             &mut f.ink
         };
@@ -391,7 +420,9 @@ impl Lab {
             icon(c, "close", x + 503., y + 45., 25., SOFT);
             let shortcuts = [
                 (
-                    if full_nav {
+                    if extended {
+                        "1  /  2  /  3  /  4  /  5  /  6"
+                    } else if full_nav {
                         "1  /  2  /  3  /  4  /  5"
                     } else {
                         "1  /  2  /  3  /  4"
@@ -400,7 +431,9 @@ impl Lab {
                 ),
                 (
                     "Enter  /  A",
-                    if full_nav {
+                    if show {
+                        "Сменить палитру"
+                    } else if full_nav {
                         "Тумблер или микшер"
                     } else {
                         "Переключить тумблер"
@@ -409,7 +442,11 @@ impl Lab {
                 ("Пробел", "Анимация"),
                 ("P  /  R3", "Пауза или продолжение"),
                 ("Точка  /  L3", "Шаг на 1/60 секунды"),
-                ("M  /  F", "Материал  /  фон"),
+                if show {
+                    ("← →  /  ↑ ↓", "Положение  /  палитра")
+                } else {
+                    ("M  /  F", "Материал  /  фон")
+                },
                 ("L  /  View, Create", "Стекло на элементах управления"),
                 ("Tab  /  F11", "Скрыть панели  /  полный экран"),
                 ("S  /  R", "Сохранить профиль  /  сбросить"),

@@ -2,7 +2,13 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.3.4 · Unreleased
+## 0.4.0 · Unreleased
+
+- [Composition API](docs/composition.md) for applications that own their wgpu render loop. `Composition` builds glass, text and vector graphics in local coordinates. `Compositor` records them into the application's encoder, checks the frame descriptors and reuses layers when the source stays unchanged. The [example](examples/composition.rs) runs with just the `drawing` feature.
+- Press **6** or launch with `--composition` for Layers. Move the glass slider over a scale and switch between three animated backgrounds. The new scene participates in device recovery, the preview gallery and the 40-second display test.
+- `--stress` adds [composition measurements](docs/composition.md#performance) with and without a moving backdrop. `Compare-GlassLab.ps1 -Composition` compares similar runs. Existing benchmarks and reference layouts remain available for comparisons with 0.3.4.
+
+## 0.3.4
 
 - Large canvases render inner glass into a reusable tile. Rays and glyphs keep their full-resolution coordinates. The tile shrinks after sustained low use and is released on return to two layers. Smaller canvases retain alternating images to avoid extra passes.
 - The vertex shader computes frost, spectral indices and normal-incidence reflectance once per vertex. Cubic reconstruction derives mip dimensions from the viewport, including odd image sizes. Both optical models retain the same filtering and dispersion.

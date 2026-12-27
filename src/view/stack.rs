@@ -1,12 +1,12 @@
 //! Keep two complete images for small targets. On large displays, render
 //! inner glass into a reusable tile while preserving the original UV grid.
 use super::{
-    Drawing, Frame, Gpu, ImageTarget, Renderer, Size, frost::Frost, ink::Brush, native::PassKind,
+    Drawing, Frame, ImageTarget, Renderer, Size, frost::Frost, ink::Brush, native::PassKind,
     texture,
 };
 use crate::optics::Vec2;
 use std::ops::Range;
-use wgpu::{CommandEncoder, Device, TextureFormat, TextureUsages, TextureView};
+use wgpu::{CommandEncoder, Device, Queue, TextureFormat, TextureUsages, TextureView};
 
 // Round up to avoid reallocating on every step of a resize animation.
 fn tile_size(current: Size, area: [u32; 4], canvas: Size) -> Size {
@@ -150,13 +150,13 @@ impl Stack {
         self.source = None;
     }
 
-    fn prepare(&mut self, gpu: &Gpu, frame: &Drawing) -> usize {
-        self.ink.prepare(&gpu.device, &gpu.queue, frame);
+    fn prepare(&mut self, device: &Device, queue: &Queue, frame: &Drawing) -> usize {
+        self.ink.prepare(device, queue, frame);
         let mut count = 0;
         let mut planes = frame.planes().enumerate().peekable();
         while let Some((start, (scene, _))) = planes.next() {
             if count == self.stages.len() {
-                let top = self.stages[0].renderer.clear_layer(&gpu.device);
+                let top = self.stages[0].renderer.clear_layer(device);
                 self.stages.push(Stage::new(top));
             }
             let stage = &mut self.stages[count];
@@ -197,7 +197,8 @@ impl Stack {
 
     pub fn encode(
         &mut self,
-        gpu: &Gpu,
+        device: &Device,
+        queue: &Queue,
         encoder: &mut CommandEncoder,
         frame: &Drawing,
         input: Frame<'_>,
@@ -213,7 +214,7 @@ impl Stack {
             self.resident = [None, None];
             self.source = Some(input.content.clone());
         }
-        let count = self.prepare(gpu, frame);
+        let count = self.prepare(device, queue, frame);
         let last = count - 1;
         let format = self.stages[0].renderer.format;
         // At 1080p and below, extra transitions and an ink pass cost more than
@@ -223,7 +224,7 @@ impl Stack {
         if last > 0 {
             self.canvas.get_or_insert_with(|| {
                 texture(
-                    &gpu.device,
+                    device,
                     size,
                     format,
                     TextureUsages::RENDER_ATTACHMENT
@@ -248,7 +249,7 @@ impl Stack {
         };
         if last > 1 && tile != current {
             self.scratch = Some(texture(
-                &gpu.device,
+                device,
                 tile,
                 format,
                 TextureUsages::RENDER_ATTACHMENT
@@ -319,10 +320,9 @@ impl Stack {
                 content_changed: if i == 0 { changed } else { i > start },
             };
             let stage = &mut self.stages[i];
-            let rendered = if let Some(mut pass) =
-                stage
-                    .renderer
-                    .encode(&gpu.device, &gpu.queue, encoder, &surface, pass_kind, trace)
+            let rendered = if let Some(mut pass) = stage
+                .renderer
+                .encode(device, queue, encoder, &surface, pass_kind, trace)
             {
                 if !inner {
                     self.ink.paint(&mut pass, stage.ink.clone());

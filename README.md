@@ -32,6 +32,7 @@ The app prefers hardware DirectX 12. To try Vulkan, set `$env:WGPU_BACKEND = 'vu
 | **3** | Menu | Press **Enter** to open or close. Use the pointer or **↑** and **↓** to move the lens. Confirm to apply a background. Drag the title to see the rows follow. |
 | **4** | Switch | Drag the glass knob across the track and reverse direction midway. |
 | **5** | Quick Settings | Open the mixer and adjust a slider to see several layers of glass interact. |
+| **6** | Layers | Drag the slider or use **← / →**. Change the live backdrop with **↑ / ↓** or **F**. **Tab** hides the lab controls while keeping the glass deck interactive. |
 
 Press **Space** to start a demo, **P** to pause and `.` to advance by 1/60 of a second. Press **V** or **Start/Menu** to compare Enhanced and Classic optics on the same frame. **Tab** hides the controls, **L** simplifies their rendering and **M** switches between clear and frosted glass. Drop a PNG or JPEG into the window to try your own background.
 
@@ -49,7 +50,7 @@ glass-lab = { path = "../GlassLab", default-features = false, features = ["drawi
 | Features | Available components |
 | --- | --- |
 | No default features | Material profiles (`Profile`), [transitions](src/transition.rs), [motion](src/fluid.rs), [optics](src/optics.rs) and a re-export of `wgpu` |
-| `drawing` | `view::Renderer`, `view::Studio`, canvas, text and PNG capture |
+| `drawing` | `view::Composition`, `view::Compositor`, `view::Renderer`, `view::Studio`, canvas, text and PNG capture |
 | `desktop` (default) | `drawing` plus the winit desktop app and Windows resources. SDL3 and XInput handling live in the app. |
 
 ### Apply a material
@@ -119,7 +120,38 @@ Use the same centers to position the row contents and pointer targets. Each `Con
 
 The renderer prepares both pipelines at startup and runs only the selected one per pass. Switching refreshes retained layers and their blur while keeping the original background. The switch requires no extra full-size textures. The app remembers the selection for the current session and keeps it separate from the material profile.
 
-### Compose a frame
+### Add glass to your render loop
+
+Create one `Compositor::new(device, format)?` per output and keep it across frames. Draw your background first, then call this function with the same encoder. The application submits and presents the result. The [standalone example](examples/composition.rs) renders a frame without a window or the desktop feature.
+
+```powershell
+cargo run --release --no-default-features --features drawing --example composition -- frame.png
+```
+
+```rust
+use glass_lab::{
+    optics::{Glass, Rect},
+    view::{Backdrop, Composition, Compositor, Ink},
+    wgpu::{CommandEncoder, Queue, TextureView},
+};
+
+fn encode_ui(
+    glass: &mut Compositor, queue: &Queue, encoder: &mut CommandEncoder,
+    source: &TextureView, target: &TextureView,
+) -> Result<(), glass_lab::view::ComposeError> {
+    let mut scene = Composition::new((1920, 1080), 1.0);
+    scene.root().surface(Glass::new(Rect::new(560., 330., 800., 420.)), |panel| {
+        panel.content(|c| c.fill(Rect::new(130., 160., 540., 16.), 8., Ink(0x54dbc7, 1.)));
+        panel.glass(Glass::new(Rect::new(380., 140., 80., 56.)));
+        panel.content(|c| c.text("60 %", [480., 168.], 22., Ink(0xffffff, 1.), true, 0.));
+    });
+    glass.encode(queue, encoder, Backdrop::dynamic(source), target, scene.drawing())
+}
+```
+
+Coordinates inside `surface` are relative to its top-left. The panel and track form the first layer. The thumb refracts them, and the final text stays sharp. For static backgrounds, pass `Backdrop::versioned(source, revision)` and change the revision when the pixels change. See [integration and caching](docs/composition.md) for view requirements, fonts and recovery.
+
+### Set up layers manually
 
 `Studio::new` loads Segoe UI on Windows. To supply your own fonts, pass the bytes of a regular and a semibold face as two `Vec<u8>` values to `Studio::with_fonts(device, format, regular, semibold)`. This skips system font lookup.
 
@@ -172,15 +204,18 @@ Get-Content target/timing/results.txt
 
 | Command | Output |
 | --- | --- |
-| `--preview <dir>` | 11 PNGs and a sample JSON profile. Nine images retain the reference layout. `Controls.png` shows the current inspector and `Optics.png` compares both models. |
+| `--composition` | Opens the interactive Layers scene directly. |
+| `--preview <dir>` | 14 PNGs and a sample JSON profile. Eleven reference images retain their layouts. `Composition.png`, `Sunset.png` and `Tide.png` show the live scene in three palettes. |
 | `--sequence <dir>` | 690 frames at 1440 × 810, with a 1/60 s step and the original four-tab layout. Allow about 1 GB of disk space. |
 | `--smoke [image]` | Draws a frame in a hidden window and optionally tests image import. |
 | `--smoke-recovery [image]` | Also rebuilds textures, destroys the test window’s GPU device and checks that rendering resumes. |
 | `--bench <dir>` | Runs six scene variants with full and simplified controls across three resolutions. |
-| `--stress <dir>` | Measures object load and memory. With GPU timestamps it also writes frame costs in `gpu.csv`, paired model timings in `optics.csv` and a separate pass breakdown in `passes.csv`. |
-| `--display-test <new.csv>` | Runs a fullscreen sequence with vertical sync and records frame intervals. |
+| `--stress <dir>` | Measures object load and memory. Writes the three Layers workloads to `composition.csv` at 1080p and 4K. With GPU timestamps it also writes frame costs in `gpu.csv`, paired model timings in `optics.csv` and a separate pass breakdown in `passes.csv`. |
+| `--display-test <new.csv>` | Runs a 40-second fullscreen sequence with vertical sync and records frame intervals. |
 
 Append `--classic` after the directory for `--preview`, `--sequence`, `--bench` or `--stress`. The comparison image and `optics.csv` always include both models.
+
+Scene 6 has its own test. `composition.csv` separates foreground animation, moving glass and a full update including the backdrop. Times include CPU work and one GPU wait per four frames. The median and p95 summarize batch averages. Use [the comparison script](tools/README.md) with `-Composition` to compare equal workloads.
 
 In `bench.csv`, scenes 1–4 match the table above. Scene 5 has two variants, `quick-settings` and `mixer`. Each configuration runs eight batches of 24 frames after warmup and waits for the GPU at the end of each batch. The report lists mean frame time and the slowest batch average. These offscreen measurements exclude presentation, vertical sync, image decoding and physical input. For display timing run `.\dist\Test-GlassLab.cmd` on the target machine. Add `--offscreen` to skip fullscreen tests.
 

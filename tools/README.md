@@ -8,6 +8,8 @@ Place the baseline captures from `Test-GlassLab.cmd` under `before` and the cand
 
 Each argument accepts a directory, an individual `bench.csv` or `gpu.csv`, or a PowerShell array of paths. The script searches directories recursively. It reads local reports only.
 
+For two builds from 0.4.0 onwards, run the command again with `-Composition` to read only `composition.csv`. This compares the median batch time per frame, including scene construction, submission and the wait at the end of each batch. Source type, motion, simulation rate, warmup, batch count, batch size and the time-limit flag must match. The default comparison still works with older builds.
+
 - **Frame** compares `bench.csv` mean milliseconds per offscreen frame. **GPU** compares `gpu.csv` median GPU milliseconds. Display pacing is outside this check.
 - Each row matches the metric, backend, resolution, scene variant, optical model and control mode. GPU captures use full controls. `Runs` gives the baseline and candidate sample counts. The table shows the median across runs for each build and the candidate's absolute and percentage change.
 - **SLOW** means the time increase exceeds both `-TolerancePercent 5` and `-ToleranceMs 0.02`. Adjust either limit to the observed noise on the test machine.

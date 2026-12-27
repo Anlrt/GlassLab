@@ -1,11 +1,15 @@
 //! Small renderer shared by the standalone lab and offscreen integration tests.
 //! No window, controller or event loop is created here.
+mod composition;
 mod frost;
+mod host;
 mod ink;
 mod native;
 mod profiling;
 mod stack;
 use crate::optics::Scene;
+pub use composition::{Composition, Group};
+pub use host::{Backdrop, ComposeError, Compositor};
 pub use ink::{Canvas, Ink};
 pub use native::{Frame, OpticalModel, Renderer};
 pub use profiling::GpuPhase;
@@ -392,7 +396,8 @@ impl Studio {
             self.cache = Some(key);
         }
         self.stack.encode(
-            gpu,
+            device,
+            queue,
             encoder,
             frame,
             Frame {
@@ -437,7 +442,8 @@ impl Studio {
         self.backdrop = None;
         self.cache = None;
         self.stack.encode(
-            gpu,
+            &gpu.device,
+            &gpu.queue,
             encoder,
             frame,
             Frame {
@@ -516,7 +522,9 @@ impl Capture {
                 &gpu.device,
                 size,
                 RGBA,
-                TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+                TextureUsages::RENDER_ATTACHMENT
+                    | TextureUsages::COPY_SRC
+                    | TextureUsages::COPY_DST,
             ),
         }
     }
