@@ -27,7 +27,7 @@ The app prefers hardware DirectX 12. To try Vulkan, set `$env:WGPU_BACKEND = 'vu
 
 Open `dist\GlassControls.exe` to try the [standalone settings panel](examples/controls.rs). Change its depth, blur, wallpaper, light angle and dispersion. The controls affect the example only. Use the pointer, arrow keys or a gamepad D-pad. Enter or the south button confirms a choice. Escape or the east button cancels a drag. **Reduce motion** removes interpolation without changing the other values.
 
-[Build your own panel](docs/controls.md) · [Control benchmark](docs/controls.md#control-benchmark)
+[Build your own panel](docs/controls.md) · [Layout and text](docs/layout.md) · [Control benchmark](docs/controls.md#control-benchmark)
 
 ### Custom surfaces
 

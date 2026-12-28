@@ -1,0 +1,30 @@
+# Layout in logical points
+
+The core layout API works without desktop or drawing features. An item fills available space on both axes by default. Give siblings durable local names so reordering or inserting one leaves the others' keys intact.
+
+```rust
+use glass_lab::{layout::{Align, Item, Layout, Length, Placed}, optics::Rect};
+
+let panel = Placed::root(Rect::new(100., 40., 620., 190.));
+let [tiles, volume] = Layout::column().gap(10.).padding(8.).place(
+    panel, [Item::new("tiles"), Item::new("volume")],
+);
+let tiles = Layout::row().gap(12.).place(
+    tiles, ["wifi", "bluetooth", "hdr"].map(Item::new),
+);
+let [track, button] = Layout::row().gap(12.).align(Align::Start, Align::Center)
+    .place(volume, [
+        Item::new("track").height(Length::fixed(8.)).hit_margin(6.),
+        Item::new("mix").width(Length::fixed(52.)).optical_overflow(10.),
+    ]);
+assert_eq!(tiles[0].rect.width, tiles[1].rect.width);
+assert!(track.hit.height > track.rect.height);
+assert_eq!(button.key, volume.key.child("mix"));
+```
+
+- Use `local` in a drawing group at the parent origin. Use `rect`, `hit` and `visual` for absolute layout, picking and damage bounds. A shadow never expands another target. The host chooses how to clip overflow.
+- Rows and columns reserve padding, gaps, fixed sizes and minimum sizes first. `Length::flex(2.)` gets two shares of the remaining space. `.limits(min, max)` returns excess to the other children. If minima cannot fit, children extend past the end. Overlays align each item separately within the same area.
+- Passing a placed item as a parent scopes child keys to its path. Duplicate sibling keys trigger a debug assertion. Use unique names within each parent and keep the original identifiers for persistent storage.
+- Measure a label with `studio.text_metrics().measure_text(text, size, bold, scale)`. Use its logical size in `Item::fixed`, or `ellipsize(text, size, bold, scale, width)` to fit a single line. Both use the same glyph advances and pixel rounding as Canvas. Truncation respects Unicode scalar boundaries. This API does not perform complex text shaping.
+- Hosts without a renderer can provide a `MeasureText` implementation, or enable `drawing` and use `TextMetrics::with_fonts`. Missing system fonts return an error. Recalculate text sizes after a font or scale change.
+- [Quick Settings](../src/bin/lab/quick.rs) caches its fixed logical grid. A volume change or a moving panel only changes paint, local motion and the absolute origin. Resize clears stale targets before the next draw.

@@ -4,6 +4,7 @@ mod composition;
 mod frost;
 mod host;
 mod ink;
+mod measure;
 mod native;
 mod profiling;
 mod stack;
@@ -11,6 +12,7 @@ use crate::optics::Scene;
 pub use composition::{Composition, Group};
 pub use host::{Backdrop, ComposeError, Compositor};
 pub use ink::{Canvas, Ink};
+pub use measure::TextMetrics;
 pub use native::{Frame, OpticalModel, Renderer};
 pub use profiling::GpuPhase;
 use std::io;
@@ -160,6 +162,11 @@ fn segoe_ui() -> io::Result<[Vec<u8>; 2]> {
 }
 
 impl Studio {
+    /// Borrow the parsed faces used by this studio for CPU text layout.
+    pub fn text_metrics(&self) -> &TextMetrics {
+        self.stack.text_metrics()
+    }
+
     /// Convenience constructor for the Windows lab. Requires the system Segoe UI fonts.
     /// Use [`Self::with_fonts`] to provide your own fonts or handle invalid input.
     pub fn new(device: &Device, format: TextureFormat) -> Self {

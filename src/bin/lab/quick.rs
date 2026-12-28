@@ -6,6 +6,7 @@ use super::{
 };
 use glass_lab::{
     controls::{Event, GlassPanel, GlassTile, Paint, Slider},
+    layout::{Align, Item, Layout as Flow, Length, Placed},
     optics::{Animated, Color, Glass, Material, Rect, Shape, Spring, Vec2},
     view::{Canvas, Drawing, Ink},
 };
@@ -22,41 +23,85 @@ const ORDER: [Hit; 9] = [
     Hit::Level(4),
 ];
 const COLORS: [u32; 5] = [0xffdb94, MINT.0, 0xbfb1ff, 0x7adfff, 0xffafad];
-// Shared panel-local geometry for glass, pointer targets and gamepad focus.
+// The demo's logical width is constant. Resizing changes the panel origin
+// and device scale, never the spacing between children.
 const PANEL_WIDTH: f32 = 620.;
 const GUTTER: f32 = 28.;
-const FULL_WIDTH: f32 = PANEL_WIDTH - 2. * GUTTER;
 const TILE_GAP: f32 = 12.;
-const TILE_WIDTH: f32 = (FULL_WIDTH - 2. * TILE_GAP) / 3.;
 #[cfg(test)]
 const TILE_RADIUS: f32 = 28.;
-const TILE_Y: f32 = 117.;
 const ICON_X: f32 = 44.;
 const PILL_HEIGHT: f32 = 82.;
-const BRIGHTNESS_Y: f32 = 213.;
-const VOLUME_Y: f32 = 309.;
-const CHEVRON_X: f32 = PANEL_WIDTH - GUTTER - 40.;
 const APP_PITCH: f32 = 54.;
 const EXPANSION: f32 = 3. * APP_PITCH + 10.;
 
-fn tile_box(i: usize) -> Rect {
-    let x = GUTTER + i as f32 * (TILE_WIDTH + TILE_GAP);
-    Rect::new(x, TILE_Y - PILL_HEIGHT * 0.5, TILE_WIDTH, PILL_HEIGHT)
+struct PanelLayout {
+    tiles: [Placed; 3],
+    brightness: Placed,
+    volume: Placed,
+    rails: [Placed; 5],
+    disclosure: Rect,
+    height: f32,
 }
+impl PanelLayout {
+    fn new(width: f32) -> Self {
+        let header = 76.;
+        let gap = 14.;
+        let height = header + 3. * PILL_HEIGHT + 2. * gap + GUTTER;
+        let root = Placed::root(Rect::new(0., 0., width, height));
+        let [tiles, brightness, volume] = Flow::column()
+            .gap(gap)
+            .insets(GUTTER, header, GUTTER, GUTTER)
+            .place(root, ["tiles", "brightness", "volume"].map(Item::new));
+        let tiles = Flow::row().gap(TILE_GAP).place(
+            tiles,
+            ["wifi", "bluetooth", "hdr"].map(|id| Item::new(id).optical_overflow(9.)),
+        );
+        let [disclosure] = Flow::overlay()
+            .align(Align::End, Align::Center)
+            .insets(0., 0., 14., 0.)
+            .place(volume, [Item::new("disclosure").fixed(Vec2::splat(52.))]);
+        let apps = Flow::column().insets(0., PILL_HEIGHT - 2., 0., 0.).place(
+            volume,
+            ["music", "web", "chat"].map(|id| Item::new(id).height(Length::fixed(APP_PITCH))),
+        );
+        let rails = [brightness, volume, apps[0], apps[1], apps[2]];
+        let right = volume.rect.width - disclosure.local.x + 26.;
+        let rails = std::array::from_fn(|i| {
+            let app = i >= 2;
+            Flow::row()
+                .align(Align::Start, Align::Center)
+                .insets(
+                    if app { 108. } else { 84. },
+                    0.,
+                    if i == 0 { 41. } else { right },
+                    0.,
+                )
+                .place(
+                    rails[i],
+                    [Item::new("rail")
+                        .height(Length::fixed(if app { 7. } else { 8. }))
+                        .optical_overflow(18.)],
+                )[0]
+        });
+        Self {
+            tiles,
+            brightness,
+            volume,
+            rails,
+            disclosure: disclosure.rect,
+            height,
+        }
+    }
+}
+static PANEL: std::sync::LazyLock<PanelLayout> =
+    std::sync::LazyLock::new(|| PanelLayout::new(PANEL_WIDTH));
 
+fn tile_box(i: usize) -> Rect {
+    PANEL.tiles[i].rect
+}
 fn rail_box(i: usize) -> Rect {
-    let x = GUTTER + if i < 2 { 84. } else { 108. };
-    let end = if i == 0 {
-        PANEL_WIDTH - GUTTER - 41.
-    } else {
-        CHEVRON_X - 52.
-    };
-    let (y, h) = match i {
-        0 => (BRIGHTNESS_Y, 8.),
-        1 => (VOLUME_Y, 8.),
-        _ => (VOLUME_Y + 66. + (i - 2) as f32 * APP_PITCH, 7.),
-    };
-    Rect::new(x, y - h * 0.5, end - x, h)
+    PANEL.rails[i].rect
 }
 
 fn within(panel: Rect, local: Rect) -> Rect {
@@ -83,6 +128,7 @@ fn level_bounds(rail: Rect) -> Rect {
 }
 
 pub struct Quick {
+    pub metrics: Option<glass_lab::view::TextMetrics>,
     levels: [Slider; 5],
     tiles: [GlassTile<'static>; 3],
     mixer: Animated,
@@ -94,6 +140,7 @@ impl Default for Quick {
     fn default() -> Self {
         let at = |v| Animated::new(v, Spring::SNAPPY);
         Self {
+            metrics: None,
             levels: std::array::from_fn(|i| {
                 Slider::new([0.76, 0.58, 0.82, 0.36, 0.64][i])
                     .accent(COLORS[i])
@@ -160,35 +207,33 @@ impl Quick {
     // Panel-local centre and size. Retarget all four springs without
     // snapping when a second navigation input arrives during the first.
     fn marker_target(hit: Hit) -> [f32; 4] {
-        match hit {
-            Hit::Tile(i) => {
-                let r = tile_box(i);
-                [r.center().x, TILE_Y, r.width + 8., r.height + 8.]
-            }
-            Hit::Level(0) => [
-                PANEL_WIDTH * 0.5,
-                BRIGHTNESS_Y,
-                FULL_WIDTH + 8.,
-                PILL_HEIGHT + 8.,
-            ],
+        let r = match hit {
+            Hit::Tile(i) => tile_box(i),
+            Hit::Level(0) => PANEL.brightness.rect,
             Hit::Level(1) => {
-                // Leave the disclosure button outside the selected rail.
-                let end = CHEVRON_X - 26.;
-                [
-                    (GUTTER + end) * 0.5,
-                    VOLUME_Y,
-                    end - GUTTER,
-                    PILL_HEIGHT - 4.,
-                ]
+                let r = PANEL.volume.rect;
+                return [
+                    (r.x + PANEL.disclosure.x) * 0.5,
+                    r.center().y,
+                    PANEL.disclosure.x - r.x,
+                    r.height - 4.,
+                ];
             }
-            Hit::Level(i) => [
-                PANEL_WIDTH * 0.5,
-                rail_box(i).center().y,
-                FULL_WIDTH - 24.,
-                APP_PITCH - 6.,
-            ],
-            _ => [CHEVRON_X, VOLUME_Y, 52., 52.],
-        }
+            Hit::Level(i) => {
+                let r = PANEL.volume.rect;
+                return [
+                    r.center().x,
+                    rail_box(i).center().y,
+                    r.width - 24.,
+                    APP_PITCH - 6.,
+                ];
+            }
+            _ => {
+                let r = PANEL.disclosure;
+                return [r.center().x, r.center().y, r.width, r.height];
+            }
+        };
+        [r.center().x, r.center().y, r.width + 8., r.height + 8.]
     }
 
     fn highlight(&self, panel: Rect) -> (Rect, Vec2) {
@@ -247,7 +292,7 @@ impl Quick {
             x,
             layout.h / 2.,
             PANEL_WIDTH,
-            VOLUME_Y + PILL_HEIGHT * 0.5 + GUTTER + EXPANSION * self.mixer.value.max(0.),
+            PANEL.height + EXPANSION * self.mixer.value.max(0.),
         )
     }
 
@@ -354,15 +399,21 @@ impl Lab {
     }
 
     fn tile(&mut self, i: usize, c: &mut Canvas, r: Rect) {
-        self.quick.tiles[i].paint_icon(c, r, |c, p, size, ink| {
-            icon(c, ["wifi", "bluetooth", "hdr"][i], p.x, p.y, size, ink);
-        });
+        self.quick.tiles[i].paint_icon_fitted(
+            c,
+            r,
+            self.quick.metrics.as_ref(),
+            self.layout.scale,
+            |c, p, size, ink| {
+                icon(c, ["wifi", "bluetooth", "hdr"][i], p.x, p.y, size, ink);
+            },
+        );
         self.targets.push((r, Hit::Tile(i)));
     }
 
     fn mixer(&mut self, pill: Rect, c: &mut Canvas) {
-        let x = pill.x - GUTTER + CHEVRON_X;
-        let y = pill.y + PILL_HEIGHT * 0.5;
+        let x = pill.x - PANEL.volume.rect.x + PANEL.disclosure.center().x;
+        let y = pill.y + PANEL.disclosure.center().y - PANEL.volume.rect.y;
         let direction = 1. - 2. * self.quick.mixer.value.clamp(0., 1.);
         for d in [-1., 1.] {
             c.line(
@@ -419,13 +470,9 @@ impl Lab {
             plate(f, self.layered, r);
             r
         });
-        let brightness = box_at(p.center().x, y + BRIGHTNESS_Y, FULL_WIDTH, PILL_HEIGHT);
-        let volume = Rect::new(
-            x + GUTTER,
-            y + VOLUME_Y - PILL_HEIGHT * 0.5,
-            FULL_WIDTH,
-            p.height - GUTTER - (VOLUME_Y - PILL_HEIGHT * 0.5),
-        );
+        let brightness = within(p, PANEL.brightness.rect);
+        let mut volume = within(p, PANEL.volume.rect);
+        volume.height += p.height - PANEL.height;
         plate(f, self.layered, brightness);
         plate(f, self.layered, volume);
 
@@ -605,7 +652,7 @@ mod tests {
         q.advance(0.06, true);
         let y = q.marker[1].value;
         let v = q.marker[1].velocity;
-        assert!(y > TILE_Y && y < VOLUME_Y && v < 0.);
+        assert!(y > tile_box(0).center().y && y < rail_box(1).center().y && v < 0.);
         let (r, flow) = q.highlight(q.panel(Layout::new((1600, 900)), false));
         assert!(flow.x > 0. && flow.y < 0.);
         assert!(r.height > q.marker[3].value);
@@ -696,8 +743,39 @@ mod tests {
     }
 
     #[test]
+    fn cached_layout_survives_value_changes_and_invalidates_absolute_targets_on_resize() {
+        let mut lab = Lab::new((1200, 860));
+        lab.activate(Hit::Tab(4));
+        settle(&mut lab);
+        let sample = |lab: &mut Lab| {
+            lab.draw("DX12");
+            lab.targets
+                .iter()
+                .find(|(_, hit)| *hit == Hit::Tile(0))
+                .unwrap()
+                .0
+        };
+        let tile = sample(&mut lab);
+        lab.quick.adjust(0, 0.2);
+        settle(&mut lab);
+        assert_eq!(tile, sample(&mut lab));
+        lab.resize((2560, 1290));
+        assert!(lab.targets.is_empty());
+        assert_eq!(lab.layout.scale, 1.5);
+        let next = sample(&mut lab);
+        assert_ne!(tile.x, next.x);
+        assert_eq!(
+            next,
+            within(lab.quick.panel(lab.layout, lab.hidden), PANEL.tiles[0].hit)
+        );
+        let overflow = PANEL.tiles[0].visual;
+        assert!(overflow.width > tile.width);
+        assert_eq!(next.width, tile.width);
+    }
+
+    #[test]
     fn inline_mixer_keeps_disclosure_and_track_targets_separate() {
-        for size in [(1280, 720), (3840, 2160)] {
+        for size in [(936, 810), (1500, 1075), (2520, 1290), (3840, 2160)] {
             let mut lab = Lab::new(size);
             lab.activate(Hit::Tab(4));
             settle(&mut lab);
@@ -713,7 +791,7 @@ mod tests {
                 }
                 let volume = lab.quick.rail(1, lab.layout, lab.hidden);
                 let right = volume.x + volume.width;
-                let disclose = Vec2::new(panel.x + CHEVRON_X, volume.center().y);
+                let disclose = Vec2::new(panel.x + PANEL.disclosure.center().x, volume.center().y);
                 assert_eq!(lab.hit(disclose), Some(Hit::Mixer));
                 assert_eq!(
                     lab.hit(Vec2::new(right + 22., disclose.y)),

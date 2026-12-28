@@ -127,6 +127,20 @@ impl<'a> GlassTile<'a> {
         r: Rect,
         icon: impl FnOnce(&mut Canvas, Vec2, f32, Ink),
     ) {
+        self.paint_icon_fitted(c, r, None, 1., icon);
+    }
+
+    /// Keep a one-line caption and status within the right shoulder.
+    /// Without font metrics the host remains responsible for label length.
+    #[cfg(feature = "drawing")]
+    pub fn paint_icon_fitted(
+        &self,
+        c: &mut Canvas,
+        r: Rect,
+        metrics: Option<&crate::view::TextMetrics>,
+        scale: f32,
+        icon: impl FnOnce(&mut Canvas, Vec2, f32, Ink),
+    ) {
         let (p, s) = Self::geometry(r);
         let on = self.position().clamp(0., 1.);
         let opacity = if self.enabled() { 1. } else { 0.44 };
@@ -146,11 +160,22 @@ impl<'a> GlassTile<'a> {
             ink,
         );
         let left = p.x + 40. * s;
+        let fit = |text, size, bold| match metrics {
+            Some(fonts) => fonts.ellipsize(text, size, bold, scale, r.width - 100. * s),
+            None => std::borrow::Cow::Borrowed(text),
+        };
         if let Some(labels) = self.status {
-            c.text(self.title, [left, p.y - 12. * s], 16. * s, white, true, 0.);
+            c.text(
+                &fit(self.title, 16. * s, true),
+                [left, p.y - 12. * s],
+                16. * s,
+                white,
+                true,
+                0.,
+            );
             let status = labels[usize::from(on >= 0.5)];
             c.text(
-                status,
+                &fit(status, 15. * s, false),
                 [left, p.y + 10. * s],
                 15. * s,
                 Ink(0xd3e0f6, (2. * on - 1.).abs() * opacity),
@@ -158,7 +183,14 @@ impl<'a> GlassTile<'a> {
                 0.,
             );
         } else {
-            c.text(self.title, [left, p.y - s], 19. * s, white, true, 0.);
+            c.text(
+                &fit(self.title, 19. * s, true),
+                [left, p.y - s],
+                19. * s,
+                white,
+                true,
+                0.,
+            );
         }
     }
 }

@@ -111,6 +111,11 @@ pub struct Compositor {
 }
 
 impl Compositor {
+    /// Borrow the parsed faces used by this compositor for CPU text layout.
+    pub fn text_metrics(&self) -> &super::TextMetrics {
+        self.stack.text_metrics()
+    }
+
     /// Load the Windows Segoe UI faces. Returns an I/O error when the fonts
     /// are unavailable. Use [Self::with_fonts] to supply your own fonts.
     pub fn new(device: &Device, format: TextureFormat) -> io::Result<Self> {

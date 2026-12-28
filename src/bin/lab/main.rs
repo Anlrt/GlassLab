@@ -89,6 +89,7 @@ impl View {
         let size = (sz.width.max(1), sz.height.max(1));
         let graphics = Graphics::new(&window, size)?;
         let mut lab = Lab::new(size);
+        lab.quick.metrics = Some(graphics.studio.text_metrics().clone());
         lab.extended_nav = interactive;
         if interactive
             && let Some(local) = std::env::var_os("LOCALAPPDATA")

@@ -2,7 +2,12 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.5.1 · Unreleased
+## 0.5.2 · Unreleased
+
+- Added logical rows, columns and overlays with scoped keys, bounded flexible sizes and separate input and optical bounds. Quick Settings reuses one layout for tiles, sliders, mixer disclosure and gamepad focus.
+- Added CPU text measurement and single-line ellipsis using the same font faces and pixel rounding as the renderer.
+
+## 0.5.1
 
 - Added [`Surface`](docs/controls.md#custom-surfaces) for custom underlays, glass, foreground ink and nested content. Switching between flat, clear, frosted and custom materials preserves focus and capture.
 - Shared the press response between `GlassButton` and custom surfaces. Reset and Save in the inspector now commit on release inside the button. Dragging out and releasing cancels the action.

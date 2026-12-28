@@ -194,6 +194,10 @@ pub(super) struct Stack {
 }
 
 impl Stack {
+    pub(super) fn text_metrics(&self) -> &super::TextMetrics {
+        &self.ink.fonts
+    }
+
     pub fn optical_model(&self) -> super::OpticalModel {
         self.stages[0].renderer.optical_model()
     }

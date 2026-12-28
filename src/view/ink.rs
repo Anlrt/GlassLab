@@ -1,6 +1,6 @@
-use super::{ImageTarget, native::Part, texture};
+use super::{ImageTarget, TextMetrics, native::Part, texture};
 use crate::optics::{Glass, Rect, Vec2};
-use ab_glyph::{Font, FontArc, PxScale, ScaleFont, point};
+use ab_glyph::{Font, ScaleFont, point};
 use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, LazyLock};
@@ -264,7 +264,7 @@ fn patch_plane(
 }
 
 pub(super) struct Brush {
-    fonts: [FontArc; 2],
+    pub(super) fonts: TextMetrics,
     atlas: ImageTarget,
     cache: HashMap<(char, u32, bool), Glyph>,
     pen: [u32; 3],
@@ -296,16 +296,6 @@ fn mask_storage(device: &Device, pipeline: &RenderPipeline, capacity: u64) -> (B
     });
     (buffer, group)
 }
-fn parse_font(bytes: Vec<u8>, weight: &str) -> io::Result<FontArc> {
-    match FontArc::try_from_vec(bytes) {
-        Ok(font) if font.height_unscaled() > 0. => Ok(font),
-        _ => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("Invalid {weight} font"),
-        )),
-    }
-}
-
 impl Brush {
     pub fn new(
         device: &Device,
@@ -313,10 +303,7 @@ impl Brush {
         regular: Vec<u8>,
         semibold: Vec<u8>,
     ) -> io::Result<Self> {
-        let fonts = [
-            parse_font(regular, "regular")?,
-            parse_font(semibold, "semibold")?,
-        ];
+        let fonts = TextMetrics::with_fonts(regular, semibold)?;
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Glass Lab ink"),
             source: ShaderSource::Wgsl(
@@ -393,15 +380,10 @@ impl Brush {
         let Item::Label(text, at, size, color, bold, align, motion) = item else {
             return;
         };
-        let px = (size * scale).round().clamp(7., 180.) as u32;
+        let (px, f) = self.fonts.scaled(*size, *bold, scale);
         let LabelMotion { zoom, bend, .. } = *motion;
         let align_strength = motion.alignment();
         let (radius, margin) = motion.filter(px);
-        let font = &self.fonts[*bold as usize];
-        let f = font.as_scaled(
-            font.pt_to_px_scale(px as f32 * 0.75)
-                .unwrap_or(PxScale::from(px as f32)),
-        );
         let width = if *align == 0. && bend == 0. {
             0.
         } else {
@@ -429,8 +411,9 @@ impl Brush {
                 if ch == ' ' {
                     continue;
                 }
-                let Some(outline) =
-                    font.outline_glyph(id.with_scale_and_position(f.scale(), point(0., 0.)))
+                let Some(outline) = f
+                    .font
+                    .outline_glyph(id.with_scale_and_position(f.scale(), point(0., 0.)))
                 else {
                     continue;
                 };
@@ -789,17 +772,5 @@ mod tests {
             ..LabelMotion::STILL
         };
         assert_eq!(settling.alignment(), 0.5);
-    }
-
-    #[test]
-    fn malformed_fonts_report_the_weight_without_a_device() {
-        for (data, weight) in [
-            (Vec::new(), "regular"),
-            (b"not a font".to_vec(), "semibold"),
-        ] {
-            let err = parse_font(data, weight).unwrap_err();
-            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-            assert!(err.to_string().contains(weight));
-        }
     }
 }

@@ -2,6 +2,7 @@
 //! Disable default features to use this crate with an existing wgpu renderer.
 pub mod controls;
 pub mod fluid;
+pub mod layout;
 mod motion;
 pub mod optics;
 mod segment;
