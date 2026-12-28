@@ -174,7 +174,7 @@ pub(super) enum PassKind<'a> {
     },
     Upper {
         frost: &'a mut Frost,
-        tile: Option<([u32; 4], Size)>,
+        tile: Option<(&'a super::stack::Regions, Size)>,
         patch: Option<[u32; 4]>,
     },
 }
@@ -400,11 +400,8 @@ impl Renderer {
             .fold(0., f32::max)
     }
 
-    pub(super) fn extend_bounds(&self, bounds: &mut super::stack::Bounds) {
-        for surface in &self.batch.surfaces {
-            let [x, y, right, bottom] = surface.bounds;
-            bounds.include(Vec2::new(x, y), Vec2::new(right, bottom));
-        }
+    pub(super) fn surface_bounds(&self) -> impl ExactSizeIterator<Item = [f32; 4]> + '_ {
+        self.batch.surfaces.iter().map(|surface| surface.bounds)
     }
 
     // Only Studio's private intermediate texture may preserve old pixels.
@@ -460,7 +457,8 @@ impl Renderer {
             }
             view
         };
-        let ([x, y, ..], (w, h)) = tile.unwrap_or(([0; 4], frame.size));
+        let ([x, y, ..], (w, h)) =
+            tile.map_or(([0; 4], frame.size), |(regions, size)| (regions.area, size));
         let viewport = [
             frame.size.0 as f32,
             frame.size.1 as f32,
@@ -563,16 +561,23 @@ impl Renderer {
             color_attachments: &[Some(attachment(frame.target, load))],
             ..Default::default()
         });
-        if let Some([x, y, w, h]) = clip
-            .or(patch)
-            .or_else(|| tile.map(|([_, _, w, h], _)| [0, 0, w, h]))
-        {
+        if let Some([x, y, w, h]) = clip.or(patch) {
             pass.set_scissor_rect(x, y, w, h);
         }
         let bindings = self.bindings.as_ref().unwrap();
         pass.set_pipeline(&self.programs.backdrop);
         pass.set_bind_group(0, &bindings.backdrop, &[]);
-        pass.draw(0..3, 0..1);
+        if let Some((regions, _)) = tile {
+            // Only initialize pixels that will be copied back. All peers still
+            // sample the same unmodified source, in their original draw order.
+            for &[left, top, width, height] in regions.as_slice() {
+                pass.set_scissor_rect(left - x, top - y, width, height);
+                pass.draw(0..3, 0..1);
+            }
+            pass.set_scissor_rect(0, 0, regions.area[2], regions.area[3]);
+        } else {
+            pass.draw(0..3, 0..1);
+        }
         trace.in_pass(&mut pass, super::GpuPhase::Copy);
         if patch.is_some() {
             pass.set_scissor_rect(0, 0, frame.size.0, frame.size.1);

@@ -70,6 +70,18 @@ pub(super) fn profile(
         passes,
         "backend,width,height,scene,phase,samples,active_frames,median_gpu_ms,p95_gpu_ms,max_gpu_ms,optics"
     )?;
+    // Reset all three reports even if a different adapter previously wrote
+    // samples to this directory and the current one cannot time commands.
+    let mut csv = std::fs::File::create(out.join("gpu.csv"))?;
+    writeln!(
+        csv,
+        "backend,width,height,scene,samples,median_gpu_ms,p95_gpu_ms,max_gpu_ms,optics"
+    )?;
+    let mut comparison = std::fs::File::create(out.join("optics.csv"))?;
+    writeln!(
+        comparison,
+        "backend,width,height,scene,classic_samples,classic_median_ms,classic_p95_ms,enhanced_samples,enhanced_median_ms,enhanced_p95_ms"
+    )?;
     if !device
         .features()
         .contains(Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
@@ -78,7 +90,7 @@ pub(super) fn profile(
     {
         return writeln!(
             report,
-            "GPU timestamps unavailable. Skipped gpu.csv and optics.csv. No samples in passes.csv."
+            "GPU timestamps unavailable. No samples in gpu.csv, optics.csv or passes.csv."
         );
     }
     let timer = device.create_query_set(&QuerySetDescriptor {
@@ -107,17 +119,7 @@ pub(super) fn profile(
         resolve,
         read,
     };
-    let mut csv = std::fs::File::create(out.join("gpu.csv"))?;
-    writeln!(
-        csv,
-        "backend,width,height,scene,samples,median_gpu_ms,p95_gpu_ms,max_gpu_ms,optics"
-    )?;
     let current = stage.optical_model();
-    let mut comparison = std::fs::File::create(out.join("optics.csv"))?;
-    writeln!(
-        comparison,
-        "backend,width,height,scene,classic_samples,classic_median_ms,classic_p95_ms,enhanced_samples,enhanced_median_ms,enhanced_p95_ms"
-    )?;
     for size @ (w, h) in [(1920, 1080), (3840, 2160)] {
         let target = Capture::new(gpu, size);
         for (order, (scene, label, ticks)) in BENCHMARKS
@@ -210,31 +212,46 @@ pub(super) fn profile(
     )
 }
 
-// Preserve cache hits as zero work when aggregating across the frame. An
-// absent phase is distinct from an unavailable timestamp feature.
-fn intervals(phases: &[GpuPhase], ticks: &[u64]) -> Option<Vec<(GpuPhase, u64)>> {
-    if phases.len() != ticks.len()
-        || phases.first() != Some(&GpuPhase::Start)
+struct Interval {
+    phase: GpuPhase,
+    in_pass: bool,
+    ticks: u64,
+}
+
+fn intervals(marks: &[(GpuPhase, bool)], ticks: &[u64]) -> Option<Vec<Interval>> {
+    if marks.len() != ticks.len()
+        || marks.first() != Some(&(GpuPhase::Start, false))
         || !ticks.is_sorted()
         || ticks.last() == ticks.first()
     {
         return None;
     }
-    let mut result = vec![(GpuPhase::Start, ticks.last()? - ticks.first()?)];
+    let mut result = Vec::with_capacity(marks.len());
+    result.push(Interval {
+        phase: GpuPhase::Start,
+        in_pass: false,
+        ticks: ticks.last()? - ticks.first()?,
+    });
     result.extend(
-        phases[1..]
+        marks[1..]
             .iter()
             .zip(ticks.windows(2))
-            .map(|(&phase, pair)| (phase, pair[1] - pair[0])),
+            .map(|(&(phase, in_pass), pair)| Interval {
+                phase,
+                in_pass,
+                ticks: pair[1] - pair[0],
+            }),
     );
     Some(result)
 }
 
-fn phase_cost(frame: &[(GpuPhase, u64)], phase: GpuPhase) -> Option<u64> {
+// Aggregate actual intervals per frame before computing percentiles. A cache
+// hit has no interval, unlike a measured draw taking zero timestamp ticks.
+fn phase_cost(frame: &[Interval], phase: GpuPhase, in_pass: Option<bool>) -> Option<u64> {
     frame
         .iter()
-        .filter(|(k, _)| *k == phase)
-        .map(|(_, cost)| *cost)
+        .filter(|i| i.phase == phase && in_pass.is_none_or(|scope| i.in_pass == scope))
+        .map(|i| i.ticks)
         .reduce(|a, b| a + b)
 }
 
@@ -253,11 +270,25 @@ impl Recorder {
             .contains(Features::TIMESTAMP_QUERY_INSIDE_PASSES);
         let model = stage.optical_model();
         let to_ms = f64::from(gpu.queue.get_timestamp_period()) / 1e6;
-        let mut phases = vec![(Start, "frame"), (Background, "background"), (Blur, "blur")];
+        let mut phases = vec![
+            (Start, "frame", None),
+            (Background, "background", None),
+            (Blur, "blur", None),
+        ];
         if split {
-            phases.extend([(Copy, "copy"), (Glass, "glass"), (Ink, "ink")]);
+            phases.extend([
+                (Copy, "copy", None),
+                (Glass, "glass", None),
+                (Ink, "ink", None),
+                (Copy, "backdrop-draw", Some(true)),
+                (Copy, "tile-copy", Some(false)),
+            ]);
+            writeln!(
+                report,
+                "In passes.csv, copy includes backdrop-draw and tile-copy. Tile transfers include preceding render pass completion. Do not add these detail rows to copy or sum their percentiles."
+            )?;
         } else {
-            phases.push((Composite, "composite"));
+            phases.push((Composite, "composite", None));
             writeln!(
                 report,
                 "In-pass timestamps unavailable. Composite includes backdrop, glass, tile copies and ink."
@@ -310,7 +341,7 @@ impl Recorder {
                     }
                     app.update(1. / 120.);
                     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-                    let marks = stage.encode_profiled(
+                    let marks = stage.encode_profiled_scoped(
                         gpu,
                         &mut encoder,
                         target.target(),
@@ -336,12 +367,12 @@ impl Recorder {
                     })
                     .collect();
                 let mut ranked = Vec::new();
-                for &(phase, name) in &phases {
+                for &(phase, name, in_pass) in &phases {
                     let mut active = 0;
                     let mut times: Vec<_> = frames
                         .iter()
                         .map(|frame| {
-                            let cost = phase_cost(frame, phase);
+                            let cost = phase_cost(frame, phase, in_pass);
                             active += usize::from(cost.is_some());
                             cost.unwrap_or(0) as f64 * to_ms
                         })
@@ -358,7 +389,7 @@ impl Recorder {
                         "{median:.6},{p95:.6},{:.6},{model:?}",
                         times[count - 1]
                     )?;
-                    if phase != Start && active > 0 {
+                    if phase != Start && in_pass.is_none() && active > 0 {
                         ranked.push((name, median));
                     }
                 }
@@ -384,24 +415,78 @@ mod tests {
     use GpuPhase::*;
 
     #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn device_without_queries_clears_previous_samples() -> io::Result<()> {
+        use glass_lab::view;
+        // Request the same device features as normal interactive rendering.
+        let gpu = Gpu::new(&view::instance(), None)?;
+        let mut stage = Studio::new(&gpu.device, view::RGBA);
+        let dir = std::env::temp_dir().join(format!(
+            "glass-lab-no-queries-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir)?;
+        let files = ["passes.csv", "gpu.csv", "optics.csv"].map(|name| dir.join(name));
+        for path in &files {
+            std::fs::write(path, "old header\nold samples\n")?;
+        }
+        let mut report = Vec::new();
+        profile(&gpu, &mut stage, &dir, &mut report)?;
+        assert!(String::from_utf8_lossy(&report).contains("timestamps unavailable"));
+        for path in files {
+            let contents = std::fs::read_to_string(&path)?;
+            assert!(contents.starts_with("backend,width,height,"));
+            assert_eq!(contents.lines().count(), 1);
+            std::fs::remove_file(path)?;
+        }
+        std::fs::remove_dir(dir)
+    }
+
+    #[test]
     fn totals_count_repeated_passes_and_distinguish_cached_work() {
-        let phases = [Start, Copy, Glass, Ink, Blur, Copy, Glass, Ink];
-        let costs = intervals(&phases, &[10, 12, 15, 16, 24, 27, 34, 34]).unwrap();
-        assert_eq!(phase_cost(&costs, Start), Some(24));
-        assert_eq!(phase_cost(&costs, Glass), Some(10));
-        assert_eq!(phase_cost(&costs, Copy), Some(5));
-        assert_eq!(phase_cost(&costs, Ink), Some(1));
-        assert_eq!(phase_cost(&costs, Background), None);
+        let marks = [
+            (Start, false),
+            (Copy, true),
+            (Glass, true),
+            (Ink, false),
+            (Blur, false),
+            (Copy, true),
+            (Glass, true),
+            (Copy, false),
+            (Ink, false),
+        ];
+        let costs = intervals(&marks, &[10, 12, 15, 16, 24, 27, 34, 38, 38]).unwrap();
+        assert_eq!(phase_cost(&costs, Start, None), Some(28));
+        assert_eq!(phase_cost(&costs, Glass, None), Some(10));
+        assert_eq!(phase_cost(&costs, Copy, None), Some(9));
+        assert_eq!(phase_cost(&costs, Copy, Some(true)), Some(5));
+        assert_eq!(phase_cost(&costs, Copy, Some(false)), Some(4));
+        assert_eq!(phase_cost(&costs, Ink, None), Some(1));
+        assert_eq!(phase_cost(&costs, Background, None), None);
+    }
+
+    #[test]
+    fn no_tile_transfer_is_distinct_from_a_zero_duration_draw() {
+        let marks = [(Start, false), (Copy, true), (Ink, false)];
+        let costs = intervals(&marks, &[10, 10, 12]).unwrap();
+        assert_eq!(phase_cost(&costs, Copy, None), Some(0));
+        assert_eq!(phase_cost(&costs, Copy, Some(true)), Some(0));
+        assert_eq!(phase_cost(&costs, Copy, Some(false)), None);
     }
 
     #[test]
     fn missing_or_nonmonotonic_marks_never_create_fake_durations() {
-        let phases = [Start, Blur, Composite];
+        let phases = [(Start, false), (Blur, false), (Composite, false)];
         for ticks in [&[10, 12][..], &[10, 9, 13], &[10, 10, 10]] {
             assert!(intervals(&phases, ticks).is_none());
         }
         let costs = intervals(&phases, &[10, 10, 15]).unwrap();
-        assert_eq!(phase_cost(&costs, Blur), Some(0));
-        assert_eq!(phase_cost(&costs, Composite), Some(5));
+        assert_eq!(phase_cost(&costs, Blur, None), Some(0));
+        assert_eq!(phase_cost(&costs, Composite, None), Some(5));
+        assert_eq!(phase_cost(&costs, Copy, None), None);
     }
 }

@@ -15,6 +15,93 @@ const BATCHES: u32 = 20;
 const FRAMES: u32 = 4;
 const SOFT_LIMIT: Duration = Duration::from_secs(1);
 
+fn wait(gpu: &Gpu) -> io::Result<()> {
+    gpu.device
+        .poll(PollType::Wait {
+            submission_index: None,
+            timeout: Some(Duration::from_secs(10)),
+        })
+        .map_err(io::Error::other)?;
+    Ok(())
+}
+
+fn ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.
+}
+
+// Keep first-use costs out of the steady-state batches. The 4K case goes
+// first so it sees the first LiveBackdrop of this process. Driver caches
+// are intentionally left alone at both resolutions.
+fn profile_entry(gpu: &Gpu, out: &Path, report: &mut impl Write) -> io::Result<()> {
+    let mut csv = std::fs::File::create(out.join("entry.csv"))?;
+    writeln!(
+        csv,
+        "backend,width,height,case,setup_ms,texture_ms,encode_ms,submit_ms,wait_ms,total_ms"
+    )?;
+    writeln!(
+        report,
+        "entry.csv measures one isolated live backdrop draw per case, 4K first. No glass or presentation.\n\
+         cold creates a new pipeline with existing driver caches. prewarmed excludes the startup draw below.\n\
+         warm reuses the full-size texture. reentry retains the pipeline and recreates the texture.\n\
+         CPU wall times include a final GPU wait. Deferred work can fall under submit or wait."
+    )?;
+    let device = &gpu.device;
+    let queue = &gpu.queue;
+    wait(gpu)?;
+    for size @ (width, height) in [(3840, 2160), (1920, 1080)] {
+        let mut live = None;
+        for (case, seconds) in [
+            ("cold", 0.),
+            ("prewarmed", 0.),
+            ("warm", 1. / SIM_HZ as f32),
+            ("reentry", 1. / SIM_HZ as f32),
+        ] {
+            if case == "prewarmed" {
+                drop(live.take());
+                let start = Instant::now();
+                live = Some(LiveBackdrop::warmed(device, queue));
+                wait(gpu)?;
+                writeln!(
+                    report,
+                    "{width}x{height} live startup including 4x4 draw and wait: {:.3} ms",
+                    ms(start.elapsed())
+                )?;
+            }
+            let start = Instant::now();
+            let backdrop = live.get_or_insert_with(|| LiveBackdrop::new(device));
+            let ready = Instant::now();
+            backdrop.prepare_frame(device, size);
+            let allocated = Instant::now();
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let (_, changed) = backdrop.encode_frame(device, queue, &mut encoder, size, seconds);
+            if !changed {
+                return Err(io::Error::other("Entry benchmark reused cached pixels"));
+            }
+            let commands = encoder.finish();
+            let encoded = Instant::now();
+            queue.submit([commands]);
+            let submitted = Instant::now();
+            wait(gpu)?;
+            let done = Instant::now();
+            writeln!(
+                csv,
+                "{},{width},{height},{case},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}",
+                gpu.name,
+                ms(ready - start),
+                ms(allocated - ready),
+                ms(encoded - allocated),
+                ms(submitted - encoded),
+                ms(done - submitted),
+                ms(done - start)
+            )?;
+            if case == "warm" {
+                backdrop.release_frame();
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 enum Case {
     Foreground,
@@ -46,6 +133,7 @@ pub(super) fn run(
     model: OpticalModel,
     report: &mut impl Write,
 ) -> io::Result<()> {
+    profile_entry(gpu, out, report)?;
     let mut csv = std::fs::File::create(out.join("composition.csv"))?;
     writeln!(
         csv,
@@ -100,15 +188,10 @@ pub(super) fn run(
                         .map_err(io::Error::other)?;
                     queue.submit([encoder.finish()]);
                 }
-                device
-                    .poll(PollType::Wait {
-                        submission_index: None,
-                        timeout: Some(Duration::from_secs(10)),
-                    })
-                    .map_err(io::Error::other)?;
+                wait(gpu)?;
                 if batch != 0 {
                     let duration = start.elapsed();
-                    timings.push(duration.as_secs_f64() * 1000. / f64::from(FRAMES));
+                    timings.push(ms(duration) / f64::from(FRAMES));
                     elapsed += duration;
                     if elapsed >= SOFT_LIMIT {
                         break;

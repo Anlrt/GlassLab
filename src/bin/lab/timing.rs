@@ -56,6 +56,8 @@ pub(super) struct FrameLog {
     frames: u32,
     interrupted: bool,
     peaks: [Duration; 4],
+    first_gap: Option<Duration>,
+    first_encode: Option<Duration>,
     gaps: Vec<Duration>,
 }
 
@@ -79,7 +81,7 @@ impl FrameLog {
         )?;
         writeln!(
             file,
-            "time_ms,interval_ms,scene,auto,ui_visible,layered,focused,occluded,width,height,tab_repeats,presents,fps,max_gap_ms,max_acquire_ms,max_encode_ms,max_present_ms,p95_gap_ms,p99_gap_ms,interrupted,refresh_millihertz,mixer_open,optics"
+            "time_ms,interval_ms,scene,auto,ui_visible,layered,focused,occluded,width,height,tab_repeats,presents,fps,max_gap_ms,max_acquire_ms,max_encode_ms,max_present_ms,p95_gap_ms,p99_gap_ms,interrupted,refresh_millihertz,mixer_open,optics,first_gap_ms,first_encode_ms"
         )?;
         let start = Instant::now();
         Ok(Self {
@@ -92,6 +94,8 @@ impl FrameLog {
             frames: 0,
             interrupted: false,
             peaks: [Duration::ZERO; 4],
+            first_gap: None,
+            first_encode: None,
             gaps: Vec::with_capacity(256),
         })
     }
@@ -108,6 +112,12 @@ impl FrameLog {
     }
 
     pub fn presented(&mut self, start: Instant, acquired: Instant, encoded: Instant, end: Instant) {
+        // The display test changes scenes exactly between logging intervals.
+        // Preserve the actual first frame separately from unrelated peak gaps.
+        if self.frames == 0 {
+            self.first_gap = self.last.map(|last| end - last);
+            self.first_encode = Some(encoded - acquired);
+        }
         let gap = if let Some(last) = self.last.replace(end) {
             self.gaps.push(end - last);
             end - last
@@ -140,9 +150,12 @@ impl FrameLog {
             self.interrupt();
         }
         lab.refresh_millihertz = hz;
+        let ms = |sample: Option<Duration>| {
+            sample.map_or_else(String::new, |d| format!("{:.3}", d.as_secs_f64() * 1000.))
+        };
         writeln!(
             self.file,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{fps:.2},{gap:.3},{wait:.3},{encode:.3},{present:.3},{p95:.3},{p99:.3},{},{hz},{},{:?}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{fps:.2},{gap:.3},{wait:.3},{encode:.3},{present:.3},{p95:.3},{p99:.3},{},{hz},{},{:?},{},{}",
             (now - self.start).as_millis(),
             interval.as_millis(),
             lab.active + 1,
@@ -157,7 +170,9 @@ impl FrameLog {
             self.frames,
             self.interrupted || occluded,
             lab.active == 4 && lab.quick.open(),
-            lab.optical_model
+            lab.optical_model,
+            ms(self.first_gap.take()),
+            ms(self.first_encode.take())
         )?;
         self.gaps.clear();
         self.interrupted = false;
@@ -179,7 +194,7 @@ fn percentile_ms(sorted: &[Duration], percent: usize) -> f64 {
         .map_or(0., |d| d.as_secs_f64() * 1000.)
 }
 
-/// Four complete intervals per phase, eight for Quick Settings and the live scene.
+/// Four complete intervals per phase. Revisit Layers after releasing its source.
 /// The test never injects keystrokes or changes monitor settings.
 #[derive(Default)]
 pub(super) struct DisplayTest {
@@ -201,14 +216,16 @@ impl DisplayTest {
             20 => lab.activate(Hit::Tab(4)),
             28 => lab.activate(Hit::Tab(super::showcase::INDEX)),
             32 => lab.activate(Hit::Palette(2)),
-            36 => lab.activate(Hit::Auto),
+            36 => lab.activate(Hit::Tab(4)),
+            40 => lab.activate(Hit::Tab(super::showcase::INDEX)),
+            44 => lab.activate(Hit::Auto),
             _ => return false,
         }
         true
     }
 
     pub fn complete(&self) -> bool {
-        self.samples >= 40
+        self.samples >= 48
     }
 }
 
@@ -223,11 +240,11 @@ mod tests {
         let mut lab = Lab::new((1920, 1080));
         lab.activate(Hit::Auto);
         let mut test = DisplayTest::default();
-        for i in 0..40 {
+        for i in 0..48 {
             assert!(!test.complete());
-            assert_eq!(lab.active, [0, 0, 1, 2, 3, 4, 4, 5, 5, 5][i / 4]);
+            assert_eq!(lab.active, [0, 0, 1, 2, 3, 4, 4, 5, 5, 4, 5, 5][i / 4]);
             assert_eq!(lab.hidden, (4..8).contains(&i));
-            assert_eq!(lab.playing(), i < 36);
+            assert_eq!(lab.playing(), i < 44);
             test.step(&mut lab);
         }
         assert!(test.complete());

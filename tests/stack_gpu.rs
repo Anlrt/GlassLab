@@ -210,6 +210,14 @@ fn moving_tile_matches_full_source_at_odd_edges() -> io::Result<()> {
                 };
                 f.accents
                     .add(Glass::new(Rect::new(x, y, width, 78.)).material(mat));
+                // Alternate dense and sparse copies. Include overlapping peers
+                // and clipped shadows while reusing the same scratch texture.
+                if y > 100. {
+                    for (left, top) in [(12.5, 1100.5), (46., 1110.), (2015., -4.25)] {
+                        f.accents
+                            .add(Glass::new(Rect::new(left, top, 89., 78.)).material(mat));
+                    }
+                }
                 f.ink.dot(26., 510., 7., Ink(0xff0000, 0.9));
                 f.push_layer()
                     .scene

@@ -35,27 +35,28 @@ struct Markers<'a> {
     queries: &'a QuerySet,
     next: u32,
     split: bool,
-    phases: Vec<GpuPhase>,
+    phases: Vec<(GpuPhase, bool)>,
 }
 
 impl Trace for Markers<'_> {
     fn mark(&mut self, encoder: &mut CommandEncoder, phase: GpuPhase) {
         encoder.write_timestamp(self.queries, self.next);
         self.next += 1;
-        self.phases.push(
+        self.phases.push((
             if !self.split && matches!(phase, GpuPhase::Ink | GpuPhase::Copy) {
                 GpuPhase::Composite
             } else {
                 phase
             },
-        );
+            false,
+        ));
     }
 
     fn in_pass(&mut self, pass: &mut RenderPass<'_>, phase: GpuPhase) {
         if self.split {
             pass.write_timestamp(self.queries, self.next);
             self.next += 1;
-            self.phases.push(phase);
+            self.phases.push((phase, true));
         }
     }
 }
@@ -76,6 +77,25 @@ impl Studio {
         queries: &QuerySet,
         first: u32,
     ) -> io::Result<Vec<GpuPhase>> {
+        let marks = self.encode_profiled_scoped(gpu, encoder, target, frame, queries, first)?;
+        Ok(marks.into_iter().map(|(phase, _)| phase).collect())
+    }
+
+    /// Like [Self::encode_profiled], keeping each timestamp's scope. The
+    /// second value is true when the marker was issued inside a render pass.
+    /// A [GpuPhase::Copy] inside a pass measures the backdrop draw. Outside
+    /// a pass it includes the tile transfer and preceding pass completion.
+    /// Without in-pass timestamps both are part of [GpuPhase::Composite].
+    /// This uses the same queries and ordering as [Self::encode_profiled].
+    pub fn encode_profiled_scoped(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut CommandEncoder,
+        target: &TextureView,
+        frame: &Drawing,
+        queries: &QuerySet,
+        first: u32,
+    ) -> io::Result<Vec<(GpuPhase, bool)>> {
         let features = gpu.device.features();
         if !features.contains(Features::TIMESTAMP_QUERY_INSIDE_ENCODERS) {
             return Err(io::Error::new(

@@ -211,11 +211,15 @@ Get-Content target/timing/results.txt
 | `--smoke-recovery [image]` | Also rebuilds textures, destroys the test window’s GPU device and checks that rendering resumes. |
 | `--bench <dir>` | Runs six scene variants with full and simplified controls across three resolutions. |
 | `--stress <dir>` | Measures object load and memory. Writes the three Layers workloads to `composition.csv` at 1080p and 4K. With GPU timestamps it also writes frame costs in `gpu.csv`, paired model timings in `optics.csv` and a separate pass breakdown in `passes.csv`. |
-| `--display-test <new.csv>` | Runs a 40-second fullscreen sequence with vertical sync and records frame intervals. |
+| `--display-test <new.csv>` | Runs a 48-second fullscreen sequence with vertical sync. Enters Layers twice and records frame intervals. |
 
 Append `--classic` after the directory for `--preview`, `--sequence`, `--bench` or `--stress`. The comparison image and `optics.csv` always include both models.
 
 Scene 6 has its own test. `composition.csv` separates foreground animation, moving glass and a full update including the backdrop. Times include CPU work and one GPU wait per four frames. The median and p95 summarize batch averages. Use [the comparison script](tools/README.md) with `-Composition` to compare equal workloads.
+
+`--stress` also writes `entry.csv`. It times the live backdrop alone on first use, after a 4×4 warmup, with a retained texture and after recreating that texture. Each sample includes a GPU wait. For visible transitions, compare data rows 29 and 41 in the display test. `first_gap_ms` and `first_encode_ms` isolate the first frame of each interval. Missing values are blank.
+
+With in-pass timestamps, `passes.csv` splits `copy` into `backdrop-draw` and `tile-copy`. The latter includes completion of the preceding render pass. These detail rows are already included in `copy`. See the [0.4.1 measurements](docs/performance-0.4.1.md).
 
 In `bench.csv`, scenes 1–4 match the table above. Scene 5 has two variants, `quick-settings` and `mixer`. Each configuration runs eight batches of 24 frames after warmup and waits for the GPU at the end of each batch. The report lists mean frame time and the slowest batch average. These offscreen measurements exclude presentation, vertical sync, image decoding and physical input. For display timing run `.\dist\Test-GlassLab.cmd` on the target machine. Add `--offscreen` to skip fullscreen tests.
 

@@ -47,7 +47,9 @@ impl Bounds {
             min: Vec2::splat(f32::INFINITY),
             max: Vec2::splat(f32::NEG_INFINITY),
         };
-        stage.renderer.extend_bounds(&mut b);
+        for [x, y, right, bottom] in stage.renderer.surface_bounds() {
+            b.include(Vec2::new(x, y), Vec2::new(right, bottom));
+        }
         b
     }
 
@@ -67,6 +69,95 @@ impl Bounds {
         let area @ [_, _, w, h] = b.pixels(size)?;
         (u64::from(w) * u64::from(h) * 4 < u64::from(size.0) * u64::from(size.1) * 3)
             .then_some(area)
+    }
+}
+
+type PixelRect = [u32; 4];
+const MAX_REGIONS: usize = 8;
+
+/// Absolute pixel coordinates. Keep the original tile projection even when
+/// the backdrop and transfer skip the space between distant surfaces.
+pub(super) struct Regions {
+    pub(super) area: PixelRect,
+    rects: [PixelRect; MAX_REGIONS],
+    len: usize,
+}
+
+fn pixels([_, _, w, h]: PixelRect) -> u64 {
+    u64::from(w) * u64::from(h)
+}
+
+impl Regions {
+    fn plan(area: PixelRect, bounds: impl ExactSizeIterator<Item = [f32; 4]>, size: Size) -> Self {
+        // A zero length selects the single dense rectangle. Limit both CPU
+        // planning and GPU commands even for adversarial user drawings.
+        let mut result = Self {
+            area,
+            rects: [[0; 4]; MAX_REGIONS],
+            len: 0,
+        };
+        // These are pixel-count heuristics. Neither the sampling resolution
+        // nor the scratch texture dimensions depend on which plan wins.
+        const MIN_SAVING: u64 = 128 * 1024;
+        if pixels(area) < MIN_SAVING || !(2..=32).contains(&bounds.len()) {
+            return result;
+        }
+        for [x, y, right, bottom] in bounds {
+            let b = Bounds {
+                min: Vec2::new(x, y),
+                max: Vec2::new(right, bottom),
+            };
+            if let Some(rect) = b.pixels(size)
+                && !result.insert(rect)
+            {
+                result.len = 0;
+                return result;
+            }
+        }
+        let covered: u64 = result.as_slice().iter().copied().map(pixels).sum();
+        if covered + MIN_SAVING > pixels(area) || covered * 10 > pixels(area) * 7 {
+            result.len = 0;
+        }
+        result
+    }
+
+    fn insert(&mut self, mut rect: PixelRect) -> bool {
+        let mut i = 0;
+        while i < self.len {
+            let [x, y, w, h] = rect;
+            let other @ [u, v, a, b] = self.rects[i];
+            let (left, top) = (x.min(u), y.min(v));
+            let union = [
+                left,
+                top,
+                (x + w).max(u + a) - left,
+                (y + h).max(v + b) - top,
+            ];
+            let overlaps = x < u + a && u < x + w && y < v + b && v < y + h;
+            // Amortize an extra draw and transfer for nearby controls.
+            if overlaps || pixels(union) <= (pixels(rect) + pixels(other)) * 115 / 100 + 8192 {
+                self.len -= 1;
+                self.rects[i] = self.rects[self.len];
+                rect = union;
+                i = 0; // A larger union can now intersect an earlier rectangle.
+            } else {
+                i += 1;
+            }
+        }
+        if self.len == MAX_REGIONS {
+            return false;
+        }
+        self.rects[self.len] = rect;
+        self.len += 1;
+        true
+    }
+
+    pub(super) fn as_slice(&self) -> &[PixelRect] {
+        if self.len == 0 {
+            std::slice::from_ref(&self.area)
+        } else {
+            &self.rects[..self.len]
+        }
     }
 }
 
@@ -293,6 +384,10 @@ impl Stack {
             } else {
                 &self.canvas.as_ref().unwrap().view
             };
+            let regions = inner.then(|| {
+                let stage = &self.stages[i];
+                Regions::plan(stage.area, stage.renderer.surface_bounds(), size)
+            });
             let pass_kind = if i == 0 {
                 PassKind::Base {
                     retained: retained && last > 0,
@@ -309,7 +404,7 @@ impl Stack {
                 PassKind::Upper {
                     frost: &mut self.upper_frost,
                     patch,
-                    tile: inner.then_some((self.stages[i].area, tile)),
+                    tile: regions.as_ref().map(|plan| (plan, tile)),
                 }
             };
             let surface = Frame {
@@ -331,22 +426,29 @@ impl Stack {
             } else {
                 false
             };
-            if inner {
-                // Commit only the freshly shaded rectangle. Ink keeps its
+            if let Some(plan) = regions {
+                // Commit only the freshly shaded regions. Ink keeps its
                 // original projection and may extend well outside this tile.
                 let canvas = self.canvas.as_ref().unwrap();
-                let [x, y, width, height] = stage.area;
-                let mut dest = canvas.texture.as_image_copy();
-                dest.origin = wgpu::Origin3d { x, y, z: 0 };
-                encoder.copy_texture_to_texture(
-                    self.scratch.as_ref().unwrap().texture.as_image_copy(),
-                    dest,
-                    wgpu::Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                );
+                for &[x, y, width, height] in plan.as_slice() {
+                    let mut src = self.scratch.as_ref().unwrap().texture.as_image_copy();
+                    src.origin = wgpu::Origin3d {
+                        x: x - stage.area[0],
+                        y: y - stage.area[1],
+                        z: 0,
+                    };
+                    let mut dest = canvas.texture.as_image_copy();
+                    dest.origin = wgpu::Origin3d { x, y, z: 0 };
+                    encoder.copy_texture_to_texture(
+                        src,
+                        dest,
+                        wgpu::Extent3d {
+                            width,
+                            height,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                }
                 trace.mark(encoder, super::GpuPhase::Copy);
                 if !stage.ink.is_empty() {
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -375,6 +477,37 @@ impl Stack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_regions_preserve_fringe_and_coalesce_a_bridge() {
+        let area = [0, 0, 2049, 1301];
+        let bounds = [
+            [0., 0., 50., 70.],
+            [2015., 1210.5, 2049., 1301.],
+            [640., 0., 720.2, 70.],
+            [49., 0., 641., 70.],
+        ];
+        let plan = Regions::plan(area, bounds.into_iter(), (2049, 1301));
+        assert_eq!(plan.as_slice().len(), 2);
+        assert!(plan.as_slice().contains(&[0, 0, 722, 71]));
+        assert!(plan.as_slice().contains(&[2014, 1209, 35, 92]));
+    }
+
+    #[test]
+    fn dense_or_fragmented_tiles_use_a_single_copy() {
+        let area = [0, 0, 3840, 2160];
+        let dense = [[0., 0., 3840., 1100.], [0., 1090., 3840., 2160.]];
+        let fragmented = (0..9).map(|i| {
+            let x = i as f32 * 450.;
+            [x, 0., x + 24., 2160.]
+        });
+        for plan in [
+            Regions::plan(area, dense.into_iter(), (3840, 2160)),
+            Regions::plan(area, fragmented, (3840, 2160)),
+        ] {
+            assert_eq!(plan.as_slice(), &[area]);
+        }
+    }
 
     #[test]
     fn tile_grows_immediately_and_reclaims_unused_area_after_motion() {

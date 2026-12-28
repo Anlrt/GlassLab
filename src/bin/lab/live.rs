@@ -105,6 +105,23 @@ impl LiveBackdrop {
         }
     }
 
+    /// Exercise the pipeline before the first interactive frame. Some drivers
+    /// defer work until the first draw. Queue ordering is sufficient here.
+    pub fn warmed(device: &Device, queue: &Queue) -> Self {
+        let mut live = Self::new(device);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        live.encode(device, queue, &mut encoder, (4, 4), 0.);
+        queue.submit([encoder.finish()]);
+        live.release_frame();
+        live
+    }
+
+    /// Free only the size-dependent image. The pipeline and its bindings
+    /// remain valid for the lifetime of the parent graphics device.
+    pub fn release_frame(&mut self) {
+        self.frame = None;
+    }
+
     /// Aurora, sunset and tide. Changing the palette also refreshes a paused scene.
     pub fn set_palette(&mut self, palette: u32) {
         let next = palette as usize % PALETTES.len();
@@ -116,16 +133,7 @@ impl LiveBackdrop {
         }
     }
 
-    /// Record at most once per submission. Repeating the same simulation
-    /// time at a fixed size reuses the previous pixels, even while UI moves.
-    pub fn encode(
-        &mut self,
-        device: &Device,
-        queue: &Queue,
-        encoder: &mut CommandEncoder,
-        size: (u32, u32),
-        time: f32,
-    ) -> &TextureView {
+    pub fn prepare_frame(&mut self, device: &Device, size: (u32, u32)) {
         let (width, height) = (size.0.max(1), size.1.max(1));
         if self
             .frame
@@ -152,14 +160,39 @@ impl LiveBackdrop {
                 seconds: None,
             });
         }
+    }
+
+    pub fn encode(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        encoder: &mut CommandEncoder,
+        size: (u32, u32),
+        time: f32,
+    ) -> &TextureView {
+        self.encode_frame(device, queue, encoder, size, time).0
+    }
+
+    /// Record at most once per submission. The boolean tells the compositor
+    /// whether we produced new pixels, including after a trim or resize.
+    pub fn encode_frame(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        encoder: &mut CommandEncoder,
+        size: (u32, u32),
+        time: f32,
+    ) -> (&TextureView, bool) {
+        self.prepare_frame(device, size);
         let frame = self.frame.as_mut().unwrap();
+        let (width, height) = frame.size;
         let seconds = if time.is_finite() {
             time.rem_euclid(48.)
         } else {
             0.
         };
         if frame.seconds == Some(seconds) {
-            return &frame.view;
+            return (&frame.view, false);
         }
 
         // All oscillations are integer harmonics of a common clock. Keep
@@ -189,6 +222,33 @@ impl LiveBackdrop {
         pass.set_bind_group(0, &self.group, &[]);
         pass.draw(0..3, 0..1);
         frame.seconds = Some(seconds);
-        &frame.view
+        (&frame.view, true)
     }
+}
+
+#[test]
+#[ignore = "requires a graphics adapter"]
+fn paused_live_source_refreshes_after_palette_change_resize_and_trim() -> std::io::Result<()> {
+    use glass_lab::view;
+    let gpu = view::Gpu::new(&view::instance(), None)?;
+    let (device, queue) = (&gpu.device, &gpu.queue);
+    let mut live = LiveBackdrop::warmed(device, queue);
+    assert!(live.frame.is_none());
+    let draw = |live: &mut LiveBackdrop, size| {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let (_, changed) = live.encode_frame(device, queue, &mut encoder, size, 0.);
+        queue.submit([encoder.finish()]);
+        changed
+    };
+    assert!(draw(&mut live, (81, 47)));
+    assert!(!draw(&mut live, (81, 47)));
+    live.set_palette(1);
+    assert!(draw(&mut live, (81, 47)));
+    live.set_palette(1);
+    assert!(!draw(&mut live, (81, 47)));
+    assert!(draw(&mut live, (80, 48)));
+    live.release_frame();
+    assert!(live.frame.is_none());
+    assert!(draw(&mut live, (80, 48)));
+    Ok(())
 }

@@ -131,7 +131,7 @@ impl View {
         self.stop_clock();
         self.release_overlay_at = None;
         if let Some(g) = &mut self.graphics {
-            g.live = None;
+            g.live.release_frame();
             g.studio.release_targets();
             g.reconfigure = true;
         }
@@ -236,32 +236,19 @@ impl View {
         }
         if self.lab.active == showcase::INDEX {
             let mut encoder = g.gpu.device.create_command_encoder(&Default::default());
-            let live = g
-                .live
-                .get_or_insert_with(|| live::LiveBackdrop::new(&g.gpu.device));
-            let time = self.lab.show.seconds as f32;
-            let revision = (self.lab.show.palette, time.to_bits());
-            live.set_palette(self.lab.show.palette);
-            let src = live.encode(
+            g.live.set_palette(self.lab.show.palette);
+            let (src, changed) = g.live.encode_frame(
                 &g.gpu.device,
                 &g.gpu.queue,
                 &mut encoder,
                 snapshot.size,
-                time,
+                self.lab.show.seconds as f32,
             );
-            g.studio.encode_over(
-                &g.gpu,
-                &mut encoder,
-                &target,
-                &snapshot,
-                src,
-                g.revision != Some(revision),
-            );
+            g.studio
+                .encode_over(&g.gpu, &mut encoder, &target, &snapshot, src, changed);
             g.gpu.queue.submit([encoder.finish()]);
-            g.revision = Some(revision);
         } else {
-            g.live = None;
-            g.revision = None;
+            g.live.release_frame();
             g.studio.draw(&g.gpu, &target, &snapshot);
         }
         g.check()?;

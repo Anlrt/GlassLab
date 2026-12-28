@@ -15,8 +15,7 @@ pub(super) struct Graphics {
     pub surface: Surface<'static>,
     pub gpu: Gpu,
     pub studio: Studio,
-    pub live: Option<super::live::LiveBackdrop>,
-    pub revision: Option<(u32, u32)>,
+    pub live: super::live::LiveBackdrop,
     config: SurfaceConfiguration,
     pub reconfigure: bool,
     // One signal per device. A callback from a retired device must never
@@ -49,13 +48,13 @@ impl Graphics {
             let _ = error.set(format!("GPU error: {e}"));
         }));
         let studio = Studio::new(&gpu.device, config.format);
+        let live = super::live::LiveBackdrop::warmed(&gpu.device, &gpu.queue);
         let mut graphics = Self {
             surface,
             config,
             gpu,
             studio,
-            live: None,
-            revision: None,
+            live,
             reconfigure: true,
             fault,
         };

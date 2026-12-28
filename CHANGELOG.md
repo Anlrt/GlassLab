@@ -2,7 +2,14 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.4.0 · Unreleased
+## 0.4.1 · Unreleased
+
+- Layers prepares the live backdrop pipeline during graphics initialization and reuses it on subsequent visits. Leaving the scene releases the full-size image. Rebuilding the device also prepares the replacement pipeline.
+- Large canvases can draw and transfer several disjoint regions of an intermediate layer. Dense and small layers retain a single rectangle. The optical shaders, sampling grid and paint order are unchanged.
+- `--stress` adds `entry.csv` and splits the existing `copy` measurement into backdrop draws and tile transfers when supported. Reusing an output directory on a device without timestamps clears stale GPU samples.
+- The display test enters Layers twice. The log now includes the first frame gap and encoding time of each interval. See the [measurements and verification](docs/performance-0.4.1.md).
+
+## 0.4.0
 
 - [Composition API](docs/composition.md) for applications that own their wgpu render loop. `Composition` builds glass, text and vector graphics in local coordinates. `Compositor` records them into the application's encoder, checks the frame descriptors and reuses layers when the source stays unchanged. The [example](examples/composition.rs) runs with just the `drawing` feature.
 - Press **6** or launch with `--composition` for Layers. Move the glass slider over a scale and switch between three animated backgrounds. The new scene participates in device recovery, the preview gallery and the 40-second display test.
