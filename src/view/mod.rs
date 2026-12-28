@@ -2,6 +2,7 @@
 //! No window, controller or event loop is created here.
 mod composition;
 mod frost;
+mod grouping;
 mod host;
 mod ink;
 mod measure;
@@ -10,6 +11,7 @@ mod profiling;
 mod stack;
 use crate::optics::Scene;
 pub use composition::{Composition, Group};
+pub use grouping::GlassGrouping;
 pub use host::{Backdrop, ComposeError, Compositor};
 pub use ink::{Canvas, Ink};
 pub use measure::TextMetrics;

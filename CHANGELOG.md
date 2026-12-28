@@ -2,7 +2,12 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.5.2 · Unreleased
+## 0.5.3 · Unreleased
+
+- Added keyed layout motion with reversible geometry, fading exits, immediate placement and retained child animation across reordering. The mixer and menu use the new APIs.
+- Added independent, fused and shared glass groups. The layout gap, fusion distance and padding can be adjusted separately.
+
+## 0.5.2
 
 - Added logical rows, columns and overlays with scoped keys, bounded flexible sizes and separate input and optical bounds. Quick Settings reuses one layout for tiles, sliders, mixer disclosure and gamepad focus.
 - Added CPU text measurement and single-line ellipsis using the same font faces and pixel rounding as the renderer.

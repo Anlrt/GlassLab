@@ -2,6 +2,8 @@
 //! Disable default features to use this crate with an existing wgpu renderer.
 pub mod controls;
 pub mod fluid;
+pub mod keyed;
+pub use keyed::{KeyedMotion, Pose};
 pub mod layout;
 mod motion;
 pub mod optics;
@@ -15,7 +17,9 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read};
 /// The original name for [Transition], retained for existing applications.
 pub use transition::Transition as Reveal;
-pub use transition::{ContentMotion, Morph, MotionGroup, Transition, TransitionProfile};
+pub use transition::{
+    ContentMotion, KeyedContent, Morph, MotionGroup, Transition, TransitionProfile,
+};
 pub use wgpu;
 
 #[cfg(feature = "drawing")]

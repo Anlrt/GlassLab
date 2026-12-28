@@ -356,6 +356,9 @@ impl Lab {
                 if matches!(h, Hit::Paper(_)) && (self.active != 2 || !self.menu.open()) {
                     return false;
                 }
+                if matches!(h, Hit::Level(2..)) && !self.quick.open() {
+                    return false;
+                }
                 if matches!(h, Hit::Lens | Hit::Menu | Hit::Switch) {
                     return self.surface(*r).contains(p)
                         || (*h == Hit::Switch && Glass::new(self.layout.track()).contains(p));

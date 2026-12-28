@@ -5,7 +5,9 @@ use super::{
     pad::Action,
 };
 use glass_lab::{
+    KeyedMotion, Pose,
     controls::{Event, GlassPanel, GlassTile, Paint, Slider},
+    layout::Key,
     layout::{Align, Item, Layout as Flow, Length, Placed},
     optics::{Animated, Color, Glass, Material, Rect, Shape, Spring, Vec2},
     view::{Canvas, Drawing, Ink},
@@ -127,11 +129,60 @@ fn level_bounds(rail: Rect) -> Rect {
     box_at(rail.center().x, rail.center().y, rail.width, 38.)
 }
 
+// Match the enclosing sheet by its layout key. Rows are removed from
+// interaction on close but retained for painting until their fade finishes.
+struct Mixer {
+    motion: KeyedMotion<Key>,
+    open: bool,
+    moving: bool,
+}
+impl Default for Mixer {
+    fn default() -> Self {
+        let mut mixer = Self {
+            motion: KeyedMotion::default().with_spring(Spring::new(0.47, 0.22)),
+            open: false,
+            moving: true,
+        };
+        mixer.advance(0., true);
+        mixer
+    }
+}
+impl Mixer {
+    fn advance(&mut self, dt: f32, reduced: bool) -> bool {
+        if !self.moving {
+            return false;
+        }
+        let mut sheet = PANEL.volume.rect;
+        if self.open {
+            sheet.height += EXPANSION;
+        }
+        let volume = (PANEL.volume.key, Pose::new(sheet, PILL_HEIGHT * 0.5));
+        let rows = PANEL.rails[2..]
+            .iter()
+            .take(if self.open { 3 } else { 0 })
+            .map(|r| (r.key, Pose::new(r.rect, r.rect.height * 0.5)));
+        self.moving = self
+            .motion
+            .sync(std::iter::once(volume).chain(rows), dt, reduced);
+        self.moving
+    }
+    fn extent(&self) -> f32 {
+        let sheet = self
+            .motion
+            .get(PANEL.volume.key)
+            .expect("persistent volume sheet");
+        (sheet.rect.height - PILL_HEIGHT).max(0.)
+    }
+    fn progress(&self) -> f32 {
+        self.extent() / EXPANSION
+    }
+}
+
 pub struct Quick {
     pub metrics: Option<glass_lab::view::TextMetrics>,
     levels: [Slider; 5],
     tiles: [GlassTile<'static>; 3],
-    mixer: Animated,
+    mixer: Mixer,
     selected: Hit,
     marker: [Animated; 4],
     strength: Animated,
@@ -152,7 +203,7 @@ impl Default for Quick {
                 GlassTile::new("Bluetooth", true).status("Выкл.", "DualSense"),
                 GlassTile::new("HDR", false),
             ],
-            mixer: at(0.),
+            mixer: Mixer::default(),
             selected: Hit::Level(1),
             marker: Self::marker_target(Hit::Level(1)).map(at),
             strength: at(0.),
@@ -162,7 +213,7 @@ impl Default for Quick {
 
 impl Quick {
     pub fn open(&self) -> bool {
-        self.mixer.target > 0.
+        self.mixer.open
     }
     pub fn stick_target(&self) -> Option<f32> {
         match self.selected {
@@ -172,8 +223,13 @@ impl Quick {
         }
     }
     fn expand(&mut self, open: bool) {
-        self.mixer
-            .animate_to(open as u8 as f32, Spring::new(0.47, 0.22));
+        if !open {
+            for (i, slider) in self.levels.iter_mut().enumerate().skip(2) {
+                slider.interact(level_bounds(rail_box(i)), Event::Cancel);
+            }
+        }
+        self.mixer.moving |= self.mixer.open != open;
+        self.mixer.open = open;
         self.selected = if open { Hit::Level(2) } else { Hit::Mixer };
     }
     pub fn activate(&mut self, hit: Hit) {
@@ -254,7 +310,7 @@ impl Quick {
     }
 
     pub fn advance(&mut self, dt: f32, show_focus: bool) -> bool {
-        let mut moving = self.mixer.step(dt);
+        let mut moving = self.mixer.advance(dt, false);
         if show_focus {
             for (motion, target) in self
                 .marker
@@ -292,12 +348,20 @@ impl Quick {
             x,
             layout.h / 2.,
             PANEL_WIDTH,
-            PANEL.height + EXPANSION * self.mixer.value.max(0.),
+            PANEL.height + self.mixer.extent(),
         )
     }
 
     pub fn rail(&self, i: usize, layout: Layout, hidden: bool) -> Rect {
-        within(self.panel(layout, hidden), rail_box(i))
+        let r = if i < 2 {
+            rail_box(i)
+        } else {
+            self.mixer
+                .motion
+                .get(PANEL.rails[i].key)
+                .map_or(rail_box(i), |p| p.rect)
+        };
+        within(self.panel(layout, hidden), r)
     }
 }
 
@@ -414,7 +478,7 @@ impl Lab {
     fn mixer(&mut self, pill: Rect, c: &mut Canvas) {
         let x = pill.x - PANEL.volume.rect.x + PANEL.disclosure.center().x;
         let y = pill.y + PANEL.disclosure.center().y - PANEL.volume.rect.y;
-        let direction = 1. - 2. * self.quick.mixer.value.clamp(0., 1.);
+        let direction = 1. - 2. * self.quick.mixer.progress().clamp(0., 1.);
         for d in [-1., 1.] {
             c.line(
                 [x + d * 8., y - 4. * direction],
@@ -427,9 +491,12 @@ impl Lab {
         // Reveal the application tracks in the expanding volume capsule.
         // Each needs enough space for its icon before it can take a click.
         for i in 2..COLORS.len() {
+            let Some(pose) = self.quick.mixer.motion.get(PANEL.rails[i].key) else {
+                continue;
+            };
             let rail = self.quick.rail(i, self.layout, self.hidden);
             let room = pill.y + pill.height - rail.center().y;
-            let opacity = ((room - 17.) / 20.).clamp(0., 1.);
+            let opacity = ((room - 17.) / 20.).clamp(0., pose.opacity);
             if opacity >= 0.01 {
                 self.level(i, c, opacity);
             }
@@ -860,6 +927,38 @@ mod tests {
     }
 
     #[test]
+    fn collapse_cancels_pending_drag_and_reversal_keeps_sheet_and_ink() {
+        let mut lab = Lab::new((1500, 1075));
+        lab.activate(Hit::Tab(4));
+        lab.activate(Hit::Mixer);
+        settle(&mut lab);
+        lab.draw("test");
+        let point = lab.quick.rail(2, lab.layout, false).center();
+        let committed = lab.quick.levels[2].value();
+        lab.move_to(point);
+        lab.press();
+        assert!(lab.quick.levels[2].pressed());
+        lab.command(Action::Back);
+        assert!(!lab.quick.levels[2].pressed());
+        assert_ne!(lab.hit(point), Some(Hit::Level(2)));
+        lab.release();
+        assert_eq!(lab.quick.levels[2].value(), committed);
+        lab.update(0.06);
+        let key = PANEL.rails[2].key;
+        let before = lab.quick.mixer.motion.get(key).unwrap();
+        assert!(!lab.quick.mixer.motion.interactive(key));
+        let extent = lab.quick.mixer.extent();
+        lab.resize((2560, 1290));
+        lab.activate(Hit::Mixer);
+        lab.quick.mixer.advance(0., false);
+        assert_eq!(lab.quick.mixer.motion.get(key), Some(before));
+        assert_eq!(lab.quick.mixer.extent(), extent);
+        assert!(!lab.quick.mixer.advance(0., true));
+        assert_eq!(lab.quick.mixer.extent(), EXPANSION);
+        assert!(lab.quick.mixer.motion.interactive(key));
+    }
+
+    #[test]
     fn keyboard_and_controller_share_the_mixer_and_focus() {
         let mut lab = Lab::new((1280, 720));
         assert!(View::keyboard(&mut lab, KeyCode::Digit5, false));
@@ -876,13 +975,13 @@ mod tests {
         assert_eq!(lab.quick.selected, Hit::Mixer);
         lab.command(Action::Confirm);
         lab.update(0.08);
-        let mid = lab.quick.mixer.value;
+        let mid = lab.quick.mixer.progress();
         assert!(mid > 0. && mid < 1.);
         lab.command(Action::Freeze);
         assert!(!lab.update(0.4));
-        assert_eq!(lab.quick.mixer.value, mid);
+        assert_eq!(lab.quick.mixer.progress(), mid);
         lab.command(Action::Back);
-        assert_eq!(lab.quick.mixer.value, mid);
+        assert_eq!(lab.quick.mixer.progress(), mid);
         assert!(!lab.quick.open());
         lab.command(Action::Confirm);
         settle(&mut lab);

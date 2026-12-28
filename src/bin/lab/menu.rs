@@ -4,7 +4,7 @@ use super::{
     model::{Hit, Lab},
 };
 use glass_lab::{
-    Morph, MotionGroup,
+    KeyedContent, Morph,
     controls::MenuMarker,
     optics::{Glass, Rect, Vec2},
     view::{Drawing, Ink},
@@ -15,10 +15,10 @@ const HEIGHT: f32 = 292.;
 const ROW_PITCH: f32 = 63.;
 const ROW_SIZE: Vec2 = Vec2::new(318., 54.);
 const ANCHOR: Vec2 = Vec2::new(0., 100.);
-const ITEMS: [(&str, u32); 3] = [
-    ("Аврора", 0x83ddff),
-    ("Закат", 0xff9b82),
-    ("Координатная сетка", 0x7b88ae),
+const ITEMS: [(Slot, &str, u32); 3] = [
+    (Slot::Aurora, "Аврора", 0x83ddff),
+    (Slot::Sunset, "Закат", 0xff9b82),
+    (Slot::Grid, "Координатная сетка", 0x7b88ae),
 ];
 
 fn smooth(t: f32) -> f32 {
@@ -36,9 +36,17 @@ fn swatch(rgb: u32, amount: f32) -> u32 {
 
 #[derive(Default)]
 pub struct MenuMotion {
-    children: MotionGroup<4>,
+    children: KeyedContent<Slot, 4>,
     marker: MenuMarker,
     pub hovered: Option<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Heading,
+    Aurora,
+    Sunset,
+    Grid,
 }
 
 impl Lab {
@@ -74,7 +82,12 @@ impl Lab {
         } else {
             Vec2::ZERO
         };
-        motion.marker.step(dt) | motion.children.advance(dt, &self.menu, v)
+        // The palette ID follows its label, independently of display order.
+        let [a, b, c] = ITEMS.map(|(slot, ..)| slot);
+        motion.marker.step(dt)
+            | motion
+                .children
+                .sync([Slot::Heading, a, b, c], dt, &self.menu, v, false)
     }
 
     pub fn draw_menu(&mut self, f: &mut Drawing, parent: &Glass, morph: f32, slide: f32) {
@@ -119,7 +132,7 @@ impl Lab {
             }
 
             let j = i - 1;
-            let (name, color) = ITEMS[j];
+            let (_, name, color) = ITEMS[j];
             let row = Rect::centered(at(0.), ROW_SIZE * unit);
             rows[j] = row;
             // The ellipsis itself becomes the three swatches. Fan out early

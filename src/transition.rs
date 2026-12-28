@@ -164,6 +164,12 @@ impl Transition {
     pub fn advance(&mut self, dt: f32) -> bool {
         self.body.step(dt) | self.span.step(dt) | self.ink.step(dt)
     }
+    /// Finish an interrupted reveal in the requested state immediately.
+    pub fn settle(&mut self) {
+        self.body.snap(self.body.target);
+        self.span.snap(self.span.target);
+        self.ink.snap(self.ink.target);
+    }
     /// Vertical progress including rebound above 1.
     pub fn progress(&self) -> f32 {
         bounded(self.body.value).max(0.)
@@ -246,6 +252,71 @@ struct Child {
     drag: [Animated; 2],
 }
 
+/// A fixed set of ink slots attached to an anchored [Transition]. Identify
+/// each slot by content so changing order keeps the reveal and drag velocity.
+/// For independently appearing and disappearing surfaces use [crate::KeyedMotion].
+#[derive(Clone, Debug)]
+pub struct KeyedContent<K, const N: usize> {
+    keys: Option<[K; N]>,
+    motion: MotionGroup<N>,
+}
+
+impl<K, const N: usize> Default for KeyedContent<K, N> {
+    fn default() -> Self {
+        Self {
+            keys: None,
+            motion: MotionGroup::default(),
+        }
+    }
+}
+
+impl<K: Copy + Eq, const N: usize> KeyedContent<K, N> {
+    /// Supply the current visual order. A new key starts from rest and
+    /// removed keys release their slots immediately. Advance the parent first.
+    pub fn sync(
+        &mut self,
+        keys: [K; N],
+        dt: f32,
+        transition: &Transition,
+        velocity: Vec2,
+        reduced: bool,
+    ) -> bool {
+        if self.keys.as_ref() != Some(&keys) {
+            debug_assert!(
+                keys.iter().enumerate().all(|(i, k)| !keys[..i].contains(k)),
+                "duplicate content key"
+            );
+            if let Some(old) = self.keys {
+                let prev = self.motion;
+                let mut next = MotionGroup::default();
+                for (i, key) in keys.iter().enumerate() {
+                    if let Some(j) = old.iter().position(|k| k == key) {
+                        next.children[i] = prev.children[j];
+                    }
+                }
+                next.settled = None;
+                self.motion = next;
+            }
+            self.keys = Some(keys);
+        }
+        if reduced {
+            for child in &mut self.motion.children {
+                child.reveal.snap(transition.body.target);
+                for axis in &mut child.drag {
+                    axis.snap(0.);
+                }
+            }
+            self.motion.settled = Some(transition.open());
+            return false;
+        }
+        self.motion.advance(dt, transition, velocity)
+    }
+    /// Poses are returned in the order of the last sync.
+    pub fn sample(&self, transition: &Transition, travel: Vec2) -> [ContentMotion; N] {
+        self.motion.sample(transition, travel)
+    }
+}
+
 /// A stack of independently damped children sharing a [Transition].
 /// Storage is fixed at creation. No allocation or graphics context is needed.
 #[derive(Clone, Copy, Debug)]
@@ -320,5 +391,31 @@ impl<const N: usize> MotionGroup<N> {
                 softness: activity,
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod content_tests {
+    use super::*;
+    #[test]
+    fn reorder_reversal_and_settle_preserve_attachment() {
+        let mut panel = Transition::default();
+        let mut children = KeyedContent::default();
+        panel.set(true);
+        panel.advance(0.12);
+        let v = Vec2::new(95., -250.);
+        children.sync(["title", "icon"], 0.12, &panel, v, false);
+        let [title, icon] = children.sample(&panel, Vec2::Y * 100.);
+        assert_ne!(title, icon);
+        panel.set(false);
+        children.sync(["icon", "title"], 0., &panel, v, false);
+        assert_eq!(children.sample(&panel, Vec2::Y * 100.), [icon, title]);
+        panel.settle();
+        assert!(!children.sync(["icon", "title"], 0., &panel, v, true));
+        for item in children.sample(&panel, Vec2::Y * 100.) {
+            assert_eq!(item.offset, Vec2::ZERO);
+            assert_eq!(item.opacity, 0.);
+            assert_eq!(item.bend, 0.);
+        }
     }
 }
