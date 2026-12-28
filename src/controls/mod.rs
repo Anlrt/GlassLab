@@ -1,5 +1,6 @@
 //! Host-driven controls in logical points. Input and motion work without
 //! the drawing feature. The application owns focus, routing and timing.
+//! Use [Surface] to add the same input and press response to custom content.
 //!
 //! Feed pointer events in the same local coordinates as the control bounds.
 //! Forward moves and releases while pressed even outside those bounds.
@@ -184,12 +185,14 @@ mod button;
 mod menu;
 mod segmented;
 mod slider;
+mod surface;
 mod switch;
 mod tile;
 pub use button::{GlassButton, GlassPanel};
 pub use menu::{GlassMenu, MenuMarker};
 pub use segmented::{SegmentTrack, SegmentedControl};
 pub use slider::{GlassSlider, Slider, SliderControl};
+pub use surface::Surface;
 pub use switch::GlassSwitch;
 pub use tile::GlassTile;
 

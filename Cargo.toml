@@ -1,6 +1,6 @@
 [package]
 name = "glass-lab"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 rust-version = "1.99"
 description = "GPU glass surfaces and transition playground for Windows"
@@ -38,6 +38,10 @@ required-features = ["drawing"]
 
 [[example]]
 name = "controls"
+required-features = ["drawing"]
+
+[[example]]
+name = "surfaces"
 required-features = ["drawing"]
 
 [build-dependencies]

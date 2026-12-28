@@ -75,11 +75,48 @@ try {
     Write-Fixture $after @('DX12   DiscreteGpu   Device B', 'Driver 2') 'results.txt'
     Assert-Comparison 'Hardware warning' 1 'adapter mismatch'
     Assert-Comparison 'Driver mismatch takes precedence in strict mode' 2 'driver mismatch' @{Strict=$true}
+
+    $controls = 'backend,width,height,controls,passes,frames,host_us,wall_ms'
+    $legacy = @($controls) + @(10,50,100,500 | ForEach-Object { "DX12,1920,1080,$_,2,80,10,0.2" })
+    $modern = @("$controls,adapter,driver,workload") + @($legacy[1..4] | ForEach-Object { "$_,Device A,1,switches-v1" })
+    $meta = Join-Path $before 'dx12-bench'
+    $dirs += New-Item -ItemType Directory -Path $meta
+    Write-Fixture $meta @('DX12   DiscreteGpu   Device A', 'Driver 1') 'results.txt'
+    Write-Fixture $before $legacy 'dx12-controls.csv'
+    Write-Fixture $after $modern 'dx12-controls.csv'
+    Write-Fixture $after 'dx12 controls exit=0' 'status.txt'
+    $opts = @{Controls=$true;Strict=$true}
+    Assert-Comparison 'Use legacy sibling metadata' 0 '4 configurations matched' $opts
+    Write-Fixture $after ($modern -replace ',10,0.2,',',35,0.2,') 'dx12-controls.csv'
+    Assert-Comparison 'Host microseconds use converted limit' 1 'host_us=10/35 SLOW' $opts
+    Write-Fixture $after ($modern -replace ',2,80,',',3,80,') 'dx12-controls.csv'
+    Assert-Comparison 'Optical pass increase' 1 'passes=2/3 MORE' $opts
+    Write-Fixture $after ($modern -replace 'Device A','Device B') 'dx12-controls.csv'
+    Assert-Comparison 'Never mix controls adapters' 2 'missing from' $opts
+    Write-Fixture $after $modern[0..3] 'dx12-controls.csv'
+    Assert-Comparison 'Incomplete controls capture' 2 'missing controls=500' $opts
+    Write-Fixture $after 'dx12 controls exit=1' 'status.txt'
+    Assert-Comparison 'Failed controls capture' 2 'failed or unsupported' $opts
+
+    $head = '# Glass Lab 0.4.0 | DX12 | Device A | 60000 mHz'
+    $columns = 'scene,auto,ui_visible,layered,focused,occluded,width,height,presents,max_gap_ms,max_encode_ms,p95_gap_ms,p99_gap_ms,interrupted,refresh_millihertz,mixer_open,optics'
+    $sample = '6,true,true,true,true,false,1920,1080,60,18,3,16,17,false,60000,false,Enhanced'
+    $steps = $sample,$sample,('5'+$sample.Substring(1)),$sample,($sample -replace 'false,60000','true,60000')
+    Write-Fixture $before (@($head,$columns) + $steps) 'dx12-frames.csv'
+    $display = @($head,"$columns,first_gap_ms,first_encode_ms") + @($steps | ForEach-Object { "$_,16,2" })
+    Write-Fixture $after $display 'dx12-frames.csv'
+    $opts = @{Display=$true;Strict=$true}
+    Assert-Comparison 'Display phase, excluded row and legacy metrics' 0 'excluded 1 interrupted.*re-entry.*first_gap_ms=n/a/16.*steady' $opts
+    Write-Fixture $after ($display -replace ',60000,',',120000,') 'dx12-frames.csv'
+    Assert-Comparison 'Do not mix observed refresh rates' 2 'missing from' $opts
+    Write-Fixture $before (@($head,$columns) + $steps[0..2]) 'dx12-frames.csv'
+    Write-Fixture $after $display 'dx12-frames.csv'
+    Assert-Comparison 'Show candidate-only re-entry on legacy comparison' 0 're-entry.*max_gap_ms=n/a/18' @{Display=$true}
 } finally {
     # Delete only the generated fixture files. Never recursively delete a temp path.
     [array]::Reverse($dirs)
     foreach ($dir in $dirs) {
-        foreach ($name in 'bench.csv', 'gpu.csv', 'composition.csv', 'status.txt', 'results.txt') {
+        foreach ($name in 'bench.csv', 'gpu.csv', 'composition.csv', 'status.txt', 'results.txt', 'dx12-controls.csv', 'dx12-frames.csv') {
             $file = Join-Path $dir.FullName $name
             if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
         }

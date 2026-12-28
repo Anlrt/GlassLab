@@ -29,6 +29,16 @@ Open `dist\GlassControls.exe` to try the [standalone settings panel](examples/co
 
 [Build your own panel](docs/controls.md) · [Control benchmark](docs/controls.md#control-benchmark)
 
+### Custom surfaces
+
+Use [`Surface`](docs/controls.md#custom-surfaces) for a custom icon, label or group. Change the material or turn off the lens while keeping focus and presses. The inspector uses flat surfaces for Reset and Save. Both act on release inside the button.
+
+The [drawing-only example](examples/surfaces.rs) renders a small playback panel with a circular lens, a tinted progress display and a flat button.
+
+```powershell
+cargo run --release --no-default-features --features drawing --example surfaces -- surfaces.png
+```
+
 ## Try the scenes
 
 | Key | Scene | What to try |

@@ -3,10 +3,11 @@
 
 use glass_lab::{
     controls::{
-        GlassButton, GlassPanel, GlassSlider, GlassSwitch, Paint, SegmentedControl, paint_controls,
+        GlassButton, GlassPanel, GlassSlider, GlassSwitch, Paint, SegmentedControl, Surface,
+        paint_controls,
     },
     optics::{Rect, Vec2},
-    view::{self, Capture, Composition, Drawing, Gpu, OpticalModel, Size, Studio},
+    view::{self, Capture, Composition, Drawing, Gpu, Ink, OpticalModel, Size, Studio},
 };
 use std::io;
 
@@ -38,6 +39,18 @@ fn frames(size: Size, scale: f32, changed: bool) -> (Composition, Drawing) {
     let slider = GlassSlider::new(if changed { 0.75 } else { 0.25 });
     let mode = SegmentedControl::new(&["Clear", "Frosted"], usize::from(changed));
     let button = GlassButton::new(if changed { "Apply" } else { "Save" });
+    let badge = if changed {
+        Surface::frosted()
+    } else {
+        Surface::flat()
+    }
+    .circle();
+    let line = Ink(0x59ddca, 1.);
+    let face = Ink(0xffffff, 1.);
+    let custom = badge.layers(
+        |c, r| c.line([r.x, r.center().y], [r.x + r.width, r.center().y], 4., line),
+        |c, r| c.dot(r.center().x, r.center().y, 3., face),
+    );
     let rects = [
         Rect::new(40., 37.5, 103.5, 37.),
         Rect::new(208., 32., 260., 48.),
@@ -55,6 +68,7 @@ fn frames(size: Size, scale: f32, changed: bool) -> (Composition, Drawing) {
                     (&slider, rects[1]),
                     (&mode, rects[2]),
                     (&button, rects[3]),
+                    (&custom, Rect::new(148., 36., 52., 40.)),
                 ],
             );
         });
@@ -75,11 +89,20 @@ fn frames(size: Size, scale: f32, changed: bool) -> (Composition, Drawing) {
     toggle.paint_track(&mut direct.underlay, t, 1.);
     slider.paint_base(&mut direct.underlay, s);
     mode.paint_base(&mut direct.underlay, m);
+    // The local circle centered at (174, 56) has a 40-point diameter.
+    direct.underlay.line([190., 84.], [230., 84.], 4., line);
     direct.accents.add(toggle.thumb(t));
     direct.accents.add(slider.thumb(s));
     direct.accents.add(mode.track(m).lens(mode.motion()));
     direct.accents.add(button.surface(b));
+    if changed {
+        direct.accents.add(
+            glass_lab::optics::Glass::new(Rect::new(190., 64., 40., 40.))
+                .material(glass_lab::Profile::matte().material()),
+        );
+    }
     button.paint_front(&mut direct.ink, b);
+    direct.ink.dot(210., 84., 3., face);
     (batch, direct)
 }
 
@@ -114,6 +137,7 @@ fn translated_batch_matches_explicit_controls_at_two_scales() -> io::Result<()> 
                     // A change elsewhere must not hide a stale or omitted control.
                     for (name, x, y) in [
                         ("toggle", 128, 84),
+                        ("custom surface", 210, 84),
                         ("slider", 374, 84),
                         ("choices", 200, 165),
                         ("button", 438, 165),

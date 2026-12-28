@@ -1,5 +1,5 @@
 use crate::{
-    optics::{Glass, Rect},
+    optics::{Glass, Rect, Shape},
     view::{Canvas, Group, Ink},
 };
 
@@ -14,6 +14,11 @@ pub trait Paint {
     fn paint_front(&self, _canvas: &mut Canvas, _bounds: Rect) {}
     fn focused(&self) -> bool {
         false
+    }
+
+    /// Stable outline for keyboard and controller focus, before halo padding.
+    fn focus_geometry(&self, bounds: Rect) -> (Rect, Shape) {
+        (bounds, Shape::Capsule)
     }
 
     /// Draw one control. For independent siblings prefer [paint_controls].
@@ -50,13 +55,18 @@ pub fn paint_controls(group: &mut Group<'_>, controls: &[(&dyn Paint, Rect)]) {
         for (control, rect) in visible() {
             control.paint_front(c, rect);
             if control.focused() {
+                let (rect, shape) = control.focus_geometry(rect);
                 let halo = Rect::new(
                     rect.x - 5.,
                     rect.y - 5.,
                     rect.width + 10.,
                     rect.height + 10.,
                 );
-                c.outline(halo, halo.height * 0.5, 2., Ink(0x9efff1, 0.94));
+                let radius = match shape {
+                    Shape::Capsule => halo.height.min(halo.width) * 0.5,
+                    Shape::Rounded(radius) => radius.max(0.) + 5.,
+                };
+                c.outline(halo, radius, 2., Ink(0x9efff1, 0.94));
             }
         }
     });

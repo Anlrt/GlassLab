@@ -1,5 +1,5 @@
-use super::{Event, Gesture, Interaction};
-use crate::optics::{Animated, Glass, Material, Rect, Shape, Spring, Vec2};
+use super::{Event, Surface};
+use crate::optics::{Glass, Material, Rect, Shape};
 #[cfg(feature = "drawing")]
 use {
     super::Paint,
@@ -10,28 +10,22 @@ use {
 /// Releasing outside cancels the click. An empty label allows custom icon ink.
 #[derive(Clone, Copy, Debug)]
 pub struct GlassButton<'a> {
-    input: Interaction,
+    body: Surface,
     label: &'a str,
-    material: Material,
-    pressure: Animated,
     accent: u32,
 }
 
 impl<'a> GlassButton<'a> {
-    control_input!();
-
     pub fn new(label: &'a str) -> Self {
         Self {
             label,
-            input: Interaction::default(),
-            material: Material::clear(),
+            body: Surface::clear(),
             accent: 0xf4faff,
-            pressure: Animated::new(0., Spring::SNAPPY),
         }
     }
 
     pub fn material(mut self, material: Material) -> Self {
-        self.material = material;
+        self.body.set_material(Some(material));
         self
     }
 
@@ -44,57 +38,42 @@ impl<'a> GlassButton<'a> {
         self.label
     }
 
-    /// Returns Some(()) once per completed click or focused Activate.
-    pub fn interact(&mut self, bounds: Rect, event: Event) -> Option<()> {
-        let hit = bounds.width > 0.
-            && bounds.height > 0.
-            && event
-                .position()
-                .is_some_and(|p| Glass::new(bounds).contains(p));
-        let action = self.input.route(event, hit);
-        let activated =
-            matches!(action, Gesture::Activate) || (hit && matches!(action, Gesture::Release(_)));
-        if activated && !self.reduced_motion() {
-            // Even a click completed between frames gives tactile feedback.
-            self.pressure.snap(1.);
-        }
-        let down = self.pressed() && self.hovered();
-        self.pressure.animate_to(
-            if down { 1. } else { 0. },
-            if down {
-                Spring::INTERACTIVE
-            } else {
-                Spring::new(0.31, 0.22)
-            },
-        );
-        if self.reduced_motion() {
-            self.settle();
-        }
-        activated.then_some(())
+    pub fn enabled(&self) -> bool {
+        self.body.enabled()
+    }
+    pub fn focused(&self) -> bool {
+        self.body.focused()
+    }
+    pub fn hovered(&self) -> bool {
+        self.body.hovered()
+    }
+    pub fn pressed(&self) -> bool {
+        self.body.pressed()
+    }
+    pub fn reduced_motion(&self) -> bool {
+        self.body.reduced_motion()
+    }
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.body.set_enabled(enabled);
+    }
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        self.body.set_reduced_motion(reduced);
     }
 
-    fn settle(&mut self) {
-        self.pressure.snap(0.);
+    /// Returns Some(()) once per completed click or focused Activate.
+    pub fn interact(&mut self, bounds: Rect, event: Event) -> Option<()> {
+        self.body.interact(bounds, event)
     }
 
     pub fn step(&mut self, dt: f32) -> bool {
-        self.pressure.step(dt)
+        self.body.step(dt)
     }
 
     /// The current glass shape, also suitable for custom foreground painting.
     pub fn surface(&self, bounds: Rect) -> Glass {
-        let press = self.pressure.value;
-        let size = Vec2::new(bounds.width, bounds.height);
-        let mut m = self.material;
-        m.shadow.offset_y *= 1. - press * 0.65;
-        m.shadow.opacity *= 1. - press * 0.52;
-        if !self.enabled() {
-            m.dim = m.dim.max(0.55);
-            m.specular *= 0.25;
-        } else if self.hovered() {
-            m.specular = (m.specular + 0.10).min(1.);
-        }
-        Glass::new(Rect::centered(bounds.center(), size * (1. - 0.056 * press))).material(m)
+        self.body
+            .lens(bounds)
+            .expect("a GlassButton always has a material")
     }
 }
 
@@ -107,7 +86,7 @@ impl Paint for GlassButton<'_> {
         Some(self.surface(bounds))
     }
     fn paint_front(&self, c: &mut Canvas, bounds: Rect) {
-        let r = self.surface(bounds).rect;
+        let r = self.body.visual_rect(bounds);
         let opacity = if self.enabled() { 1. } else { 0.42 };
         if self.hovered() || self.focused() {
             let alpha = if self.pressed() && self.hovered() {
@@ -177,6 +156,7 @@ impl GlassPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::optics::Vec2;
     const R: Rect = Rect::new(20., 40., 110., 42.);
 
     #[test]

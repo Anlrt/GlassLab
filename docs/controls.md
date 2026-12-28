@@ -53,6 +53,43 @@ let drawing = scene.drawing();
 
 Use [Compositor](composition.md) for a host-owned backdrop. The example uses `Studio` with the included backgrounds instead.
 
+## Custom surfaces
+
+Use `Surface` when the built-in controls have the right interaction but you want to draw the content yourself. Keep the surface in application state. Borrow it for the duration of a frame with `content` or `layers`. The library stores no drawing callbacks between frames.
+
+```rust
+use glass_lab::{
+    controls::{Event, Surface, paint_controls},
+    optics::{Rect, Shape},
+    view::{Composition, Ink},
+};
+
+let mut save = Surface::frosted().shape(Shape::Rounded(16.));
+let bounds = Rect::new(32., 24., 160., 52.);
+let mut frame = Composition::new((320, 100), 1.);
+
+// Forward the host's events in the same space as bounds.
+save.interact(bounds, Event::Press(bounds.center()));
+save.set_material(None); // Keep the gesture, remove the lens.
+let committed = save.interact(bounds, Event::Release(bounds.center())).is_some();
+assert!(committed);
+
+let needs_next_frame = save.step(1. / 60.);
+let item = save.content(|canvas, face| {
+    let accent = Ink(0x99ffed, 1.);
+    canvas.dot(face.x + 24., face.center().y, 5., accent);
+    canvas.text("Save", face.center().to_array(), 18., accent, true, 0.5);
+});
+paint_controls(&mut frame.root(), &[(&item, bounds)]);
+```
+
+- Start with `Surface::clear()`, `Surface::frosted()`, `Surface::new(material)` or `Surface::flat()`. Use `set_material(Some(material))` to restore glass. A flat element keeps its painters and emits no lens.
+- The default shape is a capsule. `circle()` fits the shorter side and centers the result. `shape(Shape::Rounded(radius))` uses the full allocation. Use `contains` for the stable hit test. The painters receive `visual_rect` in the current group, including the animated press.
+- `layers(base, front)` draws base ink before refraction and sharp foreground ink afterwards. Batch peers in one `paint_controls` call. For a panel containing child controls, `compose` supplies a new local origin and the current local content box. It does not clip children or deliver events.
+- `responsive(false)` disables built-in press motion and hover lighting while keeping actions. `set_reduced_motion(true)` removes motion. `set_enabled(false)` clears capture and focus. Hosts that draw flat icons can use `hovered()` and `pressure()` directly.
+
+The [surface example](../examples/surfaces.rs) combines these techniques. The [inspector](../src/bin/lab/draw.rs) uses stable bounds for Reset and Save while scaling the icon and text inside each pressed face.
+
 ## Components and actions
 
 | Type | Bounds in local points | Committed result from interact |
@@ -80,6 +117,8 @@ Import `Paint` for a single control's `draw` method. Pass a slice of non-overlap
 
 ## Control benchmark
 
+Use [the comparison script](../tools/README.md) with `-Controls` for host cost, total time and planned passes or with `-Display` for presentation intervals. New controls reports include the adapter, driver and workload. Keep the adjacent benchmark metadata when importing 0.5.0 reports.
+
 ```powershell
 $env:WGPU_BACKEND = 'dx12'
 cargo run --release --no-default-features --features drawing --example control_stress
@@ -87,7 +126,7 @@ $env:WGPU_BACKEND = 'vulkan'
 cargo run --release --no-default-features --features drawing --example control_stress
 ```
 
-The [benchmark](../examples/control_stress.rs) draws independent switches at 1920 × 1080 with a fixed size per switch. It reverses them every 12 steps. Each run warms up for 12 frames and measures 80 frames, waiting for the GPU every four frames. The table shows medians of three run averages on a GeForce RTX 5070 Ti. The render target stays offscreen. These values do not predict refresh rate, input latency or integrated GPU performance.
+The [benchmark](../examples/control_stress.rs) draws independent switches at 1920 × 1080 with a fixed size per switch. It reverses them every 12 steps. Each run warms up for 12 frames and measures 80 frames, waiting for the GPU every four frames. The table shows the 0.5.0 baseline, with medians of three run averages on a GeForce RTX 5070 Ti. The render target stays offscreen. These values do not predict refresh rate, input latency or integrated GPU performance.
 
 | Switches | Passes | DX12 host µs | DX12 total ms | Vulkan host µs | Vulkan total ms |
 | ---: | ---: | ---: | ---: | ---: | ---: |

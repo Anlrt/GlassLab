@@ -20,6 +20,13 @@ const BATCHES: usize = 20;
 const FRAMES: usize = 4;
 const DT: f32 = 1. / 60.;
 
+fn csv_field(raw: &str) -> String {
+    format!(
+        "\"{}\"",
+        raw.trim().replace('"', "\"\"").replace(['\r', '\n'], " ")
+    )
+}
+
 fn measure<const N: usize>(
     columns: usize,
     gpu: &Gpu,
@@ -79,13 +86,17 @@ fn measure<const N: usize>(
         }
     }
     let frames = BATCHES * FRAMES;
+    let adapter = gpu.adapter.get_info();
+    let driver = format!("{} {}", adapter.driver, adapter.driver_info);
     println!(
-        "{},{},{},{N},{passes},{frames},{:.3},{:.4}",
+        "{},{},{},{N},{passes},{frames},{:.3},{:.4},{},{},switches-v1",
         gpu.name,
         SIZE.0,
         SIZE.1,
         host.as_secs_f64() * 1e6 / frames as f64,
-        wall.as_secs_f64() * 1e3 / frames as f64
+        wall.as_secs_f64() * 1e3 / frames as f64,
+        csv_field(&adapter.name),
+        csv_field(&driver)
     );
     Ok(())
 }
@@ -94,7 +105,7 @@ fn main() -> io::Result<()> {
     let gpu = Gpu::new(&view::instance(), None)?;
     let mut studio = Studio::new(&gpu.device, RGBA);
     let target = Capture::new(&gpu, SIZE);
-    println!("backend,width,height,controls,passes,frames,host_us,wall_ms");
+    println!("backend,width,height,controls,passes,frames,host_us,wall_ms,adapter,driver,workload");
     measure::<10>(5, &gpu, &mut studio, &target)?;
     measure::<50>(10, &gpu, &mut studio, &target)?;
     measure::<100>(10, &gpu, &mut studio, &target)?;

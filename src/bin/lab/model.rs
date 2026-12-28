@@ -1,7 +1,7 @@
 use super::{fluid::Fluid, menu::MenuMotion, pad::Action, quick::Quick};
 use glass_lab::{
     Profile, Reveal, SegmentedMotion,
-    controls::{Event, GlassSwitch, Slider},
+    controls::{Event, GlassSwitch, Slider, Surface},
     fluid::{Droplet, substeps},
     optics::{Animated, Glass, Rect, Shape, Spring, Vec2},
     view::{OpticalModel, Size},
@@ -62,6 +62,17 @@ impl Layout {
     pub fn track(&self) -> Rect {
         Rect::centered(self.center, Vec2::new(414., 148.))
     }
+    pub fn reset_bounds(&self) -> Rect {
+        let panel = self.panel;
+        Rect::centered(
+            Vec2::new(panel.x + 28. + (panel.width - 56.) - 10., panel.y + 41.),
+            Vec2::splat(46.),
+        )
+    }
+    pub fn save_bounds(&self) -> Rect {
+        let panel = self.panel;
+        Rect::new(panel.x + 28., panel.y + 495., panel.width - 56., 50.)
+    }
     fn clamp(&self, p: Vec2, hidden: bool) -> Vec2 {
         let right = if hidden {
             self.w - 70.
@@ -87,6 +98,8 @@ pub struct Lab {
     pub morph: Animated,
     pub switch_mix: Animated,
     pub switch: GlassSwitch,
+    pub reset_button: Surface,
+    pub save_button: Surface,
     menu_grab: Option<Vec2>,
     pub knobs: [Droplet; 5],
     slider_delta: [f32; 5],
@@ -138,6 +151,8 @@ impl Lab {
             morph: at(0.),
             switch_mix: at(0.),
             switch: GlassSwitch::new(true),
+            reset_button: Surface::flat().circle(),
+            save_button: Surface::flat(),
             menu_grab: None,
             knobs: [Droplet::default(); 5],
             slider_delta: [0.; 5],
@@ -329,6 +344,12 @@ impl Lab {
             .iter()
             .rev()
             .find(|(r, h)| {
+                if matches!(h, Hit::Reset) {
+                    return self.reset_button.contains(*r, p);
+                }
+                if matches!(h, Hit::Save) {
+                    return self.save_button.contains(*r, p);
+                }
                 if matches!(h, Hit::Tile(_)) {
                     return Glass::new(*r).contains(p);
                 }
@@ -449,6 +470,7 @@ impl Lab {
                 self.quick.activate(h);
             }
             Hit::Hide => {
+                self.inspector_event(Event::Cancel);
                 if self.active >= 4
                     || matches!(
                         self.drag,
@@ -469,14 +491,30 @@ impl Lab {
                     }
                 }
             }
-            Hit::Help => self.help = !self.help,
+            Hit::Help => {
+                self.inspector_event(Event::Cancel);
+                self.help = !self.help;
+            }
             _ => {}
         }
     }
     fn set_switch(&mut self, on: bool) {
         self.switch.set_value(on);
     }
+    // Both surfaces have stable hit regions. Only the surface that captured
+    // the press can commit on release, even after moving over its neighbor.
+    fn inspector_event(&mut self, event: Event) -> Option<Hit> {
+        let reset = self
+            .reset_button
+            .interact(self.layout.reset_bounds(), event);
+        let save = self.save_button.interact(self.layout.save_bounds(), event);
+        reset.map(|_| Hit::Reset).or(save.map(|_| Hit::Save))
+    }
+    fn inspector_pressed(&self) -> bool {
+        self.reset_button.pressed() || self.save_button.pressed()
+    }
     pub fn cancel_drag(&mut self) {
+        self.inspector_event(Event::Cancel);
         self.menu_grab = None;
         match self.drag.take() {
             Some((Hit::Switch, _)) => {
@@ -490,6 +528,12 @@ impl Lab {
         }
     }
     pub fn release(&mut self) {
+        if self.inspector_pressed() {
+            if let Some(hit) = self.inspector_event(Event::Release(self.cursor)) {
+                self.activate(hit);
+            }
+            return;
+        }
         let drag = self.drag.take();
         match drag {
             Some((Hit::Switch, _)) => {
@@ -520,6 +564,9 @@ impl Lab {
     }
     pub fn press(&mut self) {
         self.pad_focus = false;
+        if self.inspector_pressed() {
+            return;
+        }
         if self.help {
             self.help = false;
             return;
@@ -541,6 +588,11 @@ impl Lab {
             self.focus = None;
         }
         match h {
+            Some(Hit::Reset | Hit::Save) => {
+                if self.drag.is_none() {
+                    self.inspector_event(Event::Press(p));
+                }
+            }
             Some(Hit::Seek) => self.showcase_press(),
             Some(Hit::Level(i)) => self.level_interact(i, Event::Press(p)),
             Some(Hit::Switch) => {
@@ -594,7 +646,7 @@ impl Lab {
         }
     }
     // Keep pointer coordinates and the OS cursor up to date even on a paused
-    // frame. Outside a drag, only lighting and menu hover can change pixels.
+    // frame. Outside a drag, lighting and hover can change pixels.
     pub fn pointer_moved(&mut self, p: Vec2) -> bool {
         let hide_focus = self.pad_focus && !self.frozen && p != self.cursor;
         if hide_focus {
@@ -605,6 +657,8 @@ impl Lab {
                 lab.light.target,
                 lab.menu_motion.hovered,
                 lab.selected_paper,
+                lab.reset_button.hovered(),
+                lab.save_button.hovered(),
             )
         };
         let before = state(self);
@@ -614,7 +668,10 @@ impl Lab {
 
     pub fn pointer_left(&mut self) -> bool {
         self.cursor_present = false;
-        self.menu_motion.hovered.take().is_some()
+        let changed =
+            self.inspector_pressed() || self.reset_button.hovered() || self.save_button.hovered();
+        self.inspector_event(Event::Cancel);
+        self.menu_motion.hovered.take().is_some() || changed
     }
 
     fn refresh_menu_hover(&mut self) {
@@ -643,6 +700,13 @@ impl Lab {
         self.cursor_present = true;
         self.cursor = p;
         self.refresh_menu_hover();
+        if !self.hidden
+            && !self.help
+            && self.drag.is_none()
+            && self.active != super::showcase::INDEX
+        {
+            self.inspector_event(Event::Move(p));
+        }
         if let Some((hit, offset)) = self.drag {
             match hit {
                 Hit::Tab(_) => {
@@ -813,7 +877,8 @@ impl Lab {
     }
 
     pub fn update(&mut self, dt: f32) -> bool {
-        !self.frozen && self.advance(dt)
+        // Pausing an experiment must not strand the Save button mid-press.
+        (!self.frozen && self.advance(dt)) | self.reset_button.step(dt) | self.save_button.step(dt)
     }
     fn advance(&mut self, dt: f32) -> bool {
         // The first redraw after sleep supplies a zero delta. Keep the
@@ -915,6 +980,43 @@ impl Lab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspector_buttons_commit_once_on_release_and_cancel_when_hidden() {
+        let mut lab = Lab::new((1600, 900));
+        lab.draw("test");
+        let reset = lab.layout.reset_bounds().center();
+        let save = lab.layout.save_bounds().center();
+        lab.set_profile(Profile::matte());
+        lab.move_to(reset);
+        lab.press();
+        lab.update(1. / 60.);
+        assert!(lab.reset_button.pressure() > 0. && lab.profile.frosted);
+        lab.move_to(Vec2::ZERO);
+        lab.release();
+        assert!(lab.profile.frosted);
+        lab.move_to(save);
+        lab.press();
+        assert!(lab.save_button.pressed());
+        lab.activate(Hit::Hide);
+        assert!(!lab.save_button.pressed());
+        lab.release();
+        assert!(lab.toast.is_empty());
+
+        lab.activate(Hit::Hide);
+        lab.draw("test");
+        lab.move_to(reset);
+        lab.press();
+        lab.cancel_drag();
+        lab.release();
+        assert!(lab.profile.frosted);
+        lab.press();
+        lab.release();
+        assert!(!lab.profile.frosted);
+        lab.set_profile(Profile::matte());
+        lab.release();
+        assert!(lab.profile.frosted);
+    }
 
     #[test]
     fn fill_moves_across_the_thumb_and_grabbing_its_edge_preserves_the_value() {

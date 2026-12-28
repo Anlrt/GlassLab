@@ -7,7 +7,9 @@ param(
     [string]$TolerancePercent = '5',
     [string]$ToleranceMs = '0.02',
     [switch]$Strict,
-    [switch]$Composition
+    [switch]$Composition,
+    [switch]$Controls,
+    [switch]$Display
 )
 $ErrorActionPreference = 'Stop'
 $invariant = [Globalization.CultureInfo]::InvariantCulture
@@ -111,6 +113,15 @@ try {
     $percent = [decimal]::Parse($TolerancePercent, [Globalization.NumberStyles]::Float, $invariant)
     $absolute = [decimal]::Parse($ToleranceMs, [Globalization.NumberStyles]::Float, $invariant)
     if ($percent -lt 0 -or $absolute -lt 0) { throw 'Tolerances must be non-negative.' }
+    if ($Controls -or $Display) {
+        if ($Composition -or ($Controls -and $Display)) { throw 'Choose one report type.' }
+        . (Join-Path $PSScriptRoot 'Compare-Interactive.ps1')
+        $status = @{ Matched = 0; Missing = 0; Slow = 0 }
+        Compare-InteractiveReports $status
+        if (!$status.Matched -or ($Strict -and $status.Missing)) { exit 2 }
+        if ($status.Slow) { exit 1 }
+        exit 0
+    }
     $identities = @{}
     $before = Read-GlassReport $Baseline 'baseline' $identities
     $after = Read-GlassReport $Candidate 'candidate' $identities

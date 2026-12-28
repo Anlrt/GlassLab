@@ -15,12 +15,34 @@ For two builds from 0.4.0 onwards, run the command again with `-Composition` to 
 - **SLOW** means the time increase exceeds both `-TolerancePercent 5` and `-ToleranceMs 0.02`. Adjust either limit to the observed noise on the test machine.
 - Missing configurations and zero-sample GPU rows are skipped with warnings. Failed benchmark or stress runs recorded in `status.txt` are excluded. Check the warnings for adapter and driver differences from `results.txt`.
 
+## Controls and display reports
+
+Keep the complete results directories, including `status.txt`. Run `Test-GlassLab.cmd` without `--offscreen` for the display log. Keep the application in focus during the two fullscreen runs. Use the same display mode in both builds. Keep `Compare-Interactive.ps1` next to the main script.
+
+```powershell
+.\tools\Compare-GlassLab.ps1 -Baseline .\before -Candidate .\after -Controls -Strict
+.\tools\Compare-GlassLab.ps1 -Baseline .\before -Candidate .\after -Display
+```
+
+Both reports show baseline/candidate pairs. Failed runs, missing configurations and unsupported backends produce warnings. Choose one report type per invocation.
+
+**Controls.** `-Controls` reads `*-controls.csv` for 10, 50, 100 and 500 switches. It matches backend, adapter, driver, resolution, workload, switch count and frame count. Version 0.5.0 has no device fields, so the script infers the `switches-v1` workload and reads the sibling backend's bench or stress `results.txt`. Keep that file with the CSV. Captures without an identifiable adapter are skipped.
+
+- `host_us` and `wall_ms` are the median run averages for host work in microseconds and total offscreen time in milliseconds. The latter includes batched GPU waits. The script converts the absolute tolerance to microseconds for host comparisons.
+- `passes` shows the highest planned optical pass count across runs. An increase produces `MORE` independently of timing. These measurements do not predict display FPS.
+
+**Display.** `-Display` summarizes `*-frames.csv` by observed refresh rate in millihertz, adapter, backend, resolution, scene and visual configuration. Verify the driver separately in `results.txt`. The table separates entry, re-entry and steady intervals, configuration changes and the scripted palette change. It counts and excludes interrupted, occluded, unfocused and paused intervals. These are application-side Present intervals. Compare the recorded rate rather than projecting a faster display mode.
+
+The report takes the maximum of interval peaks (`max_gap_ms`, `max_encode_ms`) and the median of each remaining interval statistic in milliseconds. Each p95/p99 describes one interval. The raw per-frame distribution is unavailable. Blank first-frame values and fields missing in older captures appear as `n/a` when only one side supplies them. A candidate-only re-entry remains visible even if the baseline never revisited that scene. Display summaries have no automatic slowdown threshold. For comparisons between different display sequences, omit `-Strict` and inspect the coverage warnings.
+
+## Exit codes
+
 Read `$LASTEXITCODE` immediately after the command. An automated check can propagate it with `exit $LASTEXITCODE`.
 
 | Code | Meaning |
 | --- | --- |
 | 0 | At least one matching row and no slowdown above both limits |
-| 1 | At least one matching row exceeded both limits |
+| 1 | At least one matching timing exceeded both limits or a control workload required more passes |
 | 2 | Invalid input, no comparable data, or a mismatch rejected by `-Strict` |
 
 Use `-Strict` to reject unmatched rows and adapter or driver differences even when other rows match. If both builds lack GPU timestamps, the frame comparison can still run.

@@ -2,7 +2,13 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.5.0 · Unreleased
+## 0.5.1 · Unreleased
+
+- Added [`Surface`](docs/controls.md#custom-surfaces) for custom underlays, glass, foreground ink and nested content. Switching between flat, clear, frosted and custom materials preserves focus and capture.
+- Shared the press response between `GlassButton` and custom surfaces. Reset and Save in the inspector now commit on release inside the button. Dragging out and releasing cancels the action.
+- Added a [drawing-only example](examples/surfaces.rs) and [separate comparison modes](tools/README.md) for control costs and display intervals. New controls CSVs include adapter, driver and workload identifiers.
+
+## 0.5.0
 
 - Added eight [public controls](docs/controls.md) with host-driven input and animation. Shared actions support pointer capture, directional repeats, activation, cancellation and focus loss. Value changes are separate from drag previews.
 - Added `paint_controls` for non-overlapping siblings and `Composition::reset` to reuse geometry and canvas buffers across frames.

@@ -16,6 +16,8 @@ try {
     Copy-Item -LiteralPath 'target/release/examples/controls.exe' -Destination (Join-Path $out.FullName 'GlassControls.exe') -Force
     Copy-Item -LiteralPath 'target/release/examples/control_stress.exe' -Destination (Join-Path $out.FullName 'GlassControlStress.exe') -Force
     Copy-Item -LiteralPath 'vendor/sdl3/SDL3.dll','vendor/sdl3/SDL3-LICENSE.txt','THIRD_PARTY.md','GUIDE.md' -Destination $out.FullName -Force
+    $reportTools = New-Item -ItemType Directory -Force -Path (Join-Path $out.FullName 'tools')
+    Copy-Item -LiteralPath 'tools/Compare-GlassLab.ps1','tools/Compare-Interactive.ps1','tools/README.md' -Destination $reportTools.FullName -Force
     Get-Content -LiteralPath 'Test-GlassLab.cmd' | Set-Content -LiteralPath (Join-Path $out.FullName 'Test-GlassLab.cmd') -Encoding ascii
     foreach ($license in 'LICENSE-MIT','LICENSE-APACHE') {
         Copy-Item -LiteralPath $license -Destination (Join-Path $out.FullName "GlassLab-$license") -Force

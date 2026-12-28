@@ -542,9 +542,21 @@ impl Lab {
         let y = r.y;
         let width = r.width - 56.;
         c.text("Материал", [x, y + 40.], 25., WHITE, true, 0.);
-        icon(c, "reset", x + width - 10., y + 41., 23., SOFT);
-        self.targets
-            .push((box_at(x + width - 10., y + 41., 46., 46.), Hit::Reset));
+        let reset = self.layout.reset_bounds();
+        let face = self.reset_button.visual_rect(reset);
+        icon(
+            c,
+            "reset",
+            face.center().x,
+            face.center().y,
+            face.height * 0.5,
+            if self.reset_button.hovered() {
+                WHITE
+            } else {
+                SOFT
+            },
+        );
+        self.targets.push((reset, Hit::Reset));
         let track = self.mode_track();
         let row = track.rect;
         rails.fill(row, 23., Ink(0x000b1d, 0.38));
@@ -621,21 +633,32 @@ impl Lab {
             self.targets
                 .push((b(x - 13., yy - 17., width + 26., 36.), Hit::Slider(i)));
         }
-        let save = b(x, y + 495., width, 50.);
+        let save = self.layout.save_bounds();
+        let face = self.save_button.visual_rect(save);
+        let scale = face.height / save.height;
         c.fill(
-            save,
-            25.,
+            face,
+            face.height * 0.5,
             if self.pad_focus && self.focus == Some(6) {
                 WHITE
+            } else if self.save_button.hovered() {
+                Ink(0xb4fff3, 1.)
             } else {
                 MINT
             },
         );
-        icon(c, "save", save.x + 46., save.y + 25., 20., DARK);
+        icon(
+            c,
+            "save",
+            face.x + 46. * scale,
+            face.center().y,
+            20. * scale,
+            DARK,
+        );
         c.text(
             "Сохранить профиль",
-            [save.center().x + 14., save.y + 24.],
-            17.,
+            [face.center().x + 14. * scale, face.y + 24. * scale],
+            17. * scale,
             DARK,
             true,
             0.5,
