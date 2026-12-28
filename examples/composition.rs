@@ -40,7 +40,8 @@ fn controls(level: f32) -> Composition {
             c.fill(Rect::new(56., 122., width, 12.), 6., Ink(0x66ffe1, 1.));
         });
         // The clear thumb refracts the track on the panel below it.
-        panel.glass(Glass::new(Rect::new(15. + width, 95., 82., 66.)));
+        let x = 56. + (464. - 82.) * level;
+        panel.glass(Glass::new(Rect::new(x, 95., 82., 66.)));
     });
     scene
 }

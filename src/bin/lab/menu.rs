@@ -1,6 +1,6 @@
-//! An anchored button, its expanding panel and a travelling selection lens.
+//! An anchored button, its expanding panel and a transient focus lens.
 use super::{
-    draw::{box_at, icon},
+    draw::{MINT, box_at, icon},
     model::{Hit, Lab},
 };
 use glass_lab::{
@@ -11,6 +11,8 @@ use glass_lab::{
 
 const WIDTH: f32 = 366.;
 const HEIGHT: f32 = 292.;
+const ROW_PITCH: f32 = 63.;
+const ROW_SIZE: Vec2 = Vec2::new(318., 54.);
 const ANCHOR: Vec2 = Vec2::new(0., 100.);
 const ITEMS: [(&str, u32); 3] = [
     ("Аврора", 0x83ddff),
@@ -71,20 +73,24 @@ impl Lab {
         } else {
             None
         };
-        let row = demo
-            .or(motion.hovered)
-            .or(self.selected_paper)
-            .unwrap_or(self.backdrop);
-        if open && row < ITEMS.len() as u32 {
-            if self.menu.progress() < 0.015 && motion.strength.value < 0.01 {
+        // The applied background owns its label color, never the hover lens.
+        // Directional navigation and the scripted demo supply explicit focus.
+        let row = demo.or(motion.hovered).or(self.selected_paper);
+        if open && let Some(row) = row {
+            if motion.strength.value <= 0.002 {
                 motion.marker.snap(row as f32);
             }
             motion
                 .marker
                 .animate_to(row as f32, Spring::new(0.31, 0.25));
-            motion.strength.animate_to(1., Spring::SNAPPY);
-        } else {
-            motion.strength.animate_to(0., Spring::SNAPPY);
+            motion.strength.animate_to(1., Spring::new(0.27, 0.4));
+        } else if motion.strength.target != 0. {
+            // Brake a moving lens where the pointer left it. Preserve its
+            // velocity for the first few frames of the closing animation.
+            motion
+                .marker
+                .animate_to(motion.marker.value, Spring::new(0.10, 0.));
+            motion.strength.animate_to(0., Spring::new(0.19, 0.));
         }
         let v = if self.active == 2 {
             velocity
@@ -115,7 +121,7 @@ impl Lab {
             let y = if i == 0 {
                 -100.
             } else {
-                -34. + (i - 1) as f32 * 63.
+                -34. + (i - 1) as f32 * ROW_PITCH
             };
             let at = |x| pose.position(parent, Vec2::new(x, y) * fit);
             let white = Ink(0xffffff, alpha);
@@ -139,7 +145,7 @@ impl Lab {
 
             let j = i - 1;
             let (name, color) = ITEMS[j];
-            let row = Rect::centered(at(0.), Vec2::new(318., 54.) * unit);
+            let row = Rect::centered(at(0.), ROW_SIZE * unit);
             rows[j] = row;
             // The ellipsis itself becomes the three swatches. Fan out early
             // enough to clear the incoming labels. The moving lens samples
@@ -159,29 +165,27 @@ impl Lab {
                 f.underlay.dot(bullet.x, bullet.y, radius, color);
             }
             if alpha > 0.001 {
+                let active = self.backdrop == j as u32;
+                let label = if active { Ink(MINT.0, alpha) } else { white };
                 ink.morph_text(
                     name,
                     at(-101.).into(),
                     18.,
-                    white,
+                    label,
                     unit,
                     pose.bend,
                     pose.softness,
                 );
-                if self.backdrop == j as u32 {
+                if active {
                     let tick = at(128.);
-                    icon(
-                        ink,
-                        "tick",
-                        tick.x,
-                        tick.y,
-                        23. * unit,
-                        Ink(0x96fff0, alpha),
-                    );
+                    icon(ink, "tick", tick.x, tick.y, 23. * unit, label);
                 }
             }
             if self.active == 2 && self.menu.open() && alpha > 0.64 {
-                self.targets.push((row, Hit::Paper(j as u32)));
+                // Adjacent rows share a boundary. Crossing the visual gutter
+                // must not briefly dismiss the lens or toggle the whole menu.
+                let target = Rect::centered(row.center(), Vec2::new(row.width, ROW_PITCH * unit));
+                self.targets.push((target, Hit::Paper(j as u32)));
             }
         }
 
@@ -199,14 +203,16 @@ impl Lab {
         }
         let (first, next) = (rows[lo], rows[lo + 1]);
         let at = first.center().lerp(next.center(), t);
-        let unit = (first.height + (next.height - first.height) * t) / 54.;
+        let unit = (first.height + (next.height - first.height) * t) / ROW_SIZE.y;
         let speed = (motion.marker.velocity / 12.).clamp(-1., 1.);
         let stretch = speed.abs();
+        let reveal = motion.strength.value;
+        let scale = Vec2::new(0.83 + 0.17 * reveal, 0.52 + 0.48 * reveal);
         let rect = Rect::centered(
             at,
-            Vec2::new(318. - stretch * 15., 54. + stretch * 21.) * unit,
+            (ROW_SIZE + Vec2::new(-15., 21.) * stretch) * scale * unit,
         );
-        let corner = 25. * unit;
+        let corner = (25. * unit).min(rect.height * 0.5);
         if self.layered && slide <= 0.001 {
             let mut m = Material::clear();
             m.shadow.opacity = 0.16 * opacity;
@@ -269,6 +275,10 @@ mod tests {
     fn cursor_keys_and_reversal_share_one_moving_marker() {
         let mut lab = ready();
         let (first, last) = (row(&lab, 0), row(&lab, 2));
+        assert!(lab.draw("DX12").accents.is_empty());
+        lab.move_to(first);
+        lab.update(0.4);
+        lab.update(0.4);
         assert_eq!(marker(&mut lab).center(), first);
         lab.move_to(last);
         lab.update(0.06);
@@ -284,6 +294,80 @@ mod tests {
         assert_eq!(lab.backdrop, 1);
         assert!(!lab.menu.open());
         assert_ne!(lab.hit(last), Some(Hit::Paper(2)));
+    }
+
+    #[test]
+    fn hover_opens_at_the_pointer_and_recedes_in_place_without_selecting() {
+        let mut lab = ready();
+        let last = row(&lab, 2);
+        assert!(lab.pointer_moved(last));
+        lab.update(0.036);
+        let entering = marker(&mut lab);
+        assert!(entering.center().distance(last) < 0.01);
+        assert!(entering.height < ROW_SIZE.y && entering.width < ROW_SIZE.x);
+        lab.update(0.4);
+        let shown = marker(&mut lab);
+        assert!(shown.height > entering.height);
+        assert!(lab.pointer_moved(last + Vec2::X * WIDTH));
+        lab.update(0.045);
+        let leaving = marker(&mut lab);
+        assert!(leaving.center().distance(last) < 0.01);
+        assert!(leaving.height < shown.height && leaving.width < shown.width);
+        lab.update(0.3);
+        assert!(lab.draw("DX12").accents.is_empty());
+        assert_eq!(lab.backdrop, 0);
+        let second = row(&lab, 1);
+        lab.pointer_moved(second);
+        lab.update(0.04);
+        assert!(marker(&mut lab).center().distance(second) < 0.01);
+        assert!(lab.pointer_left());
+        lab.update(0.4);
+        assert!(lab.draw("DX12").accents.is_empty());
+        assert!(!lab.pointer_left());
+        // Wait for the slower scene-wide light spring and the subpixel
+        // tail of the fade to settle before checking that redraws stop.
+        for _ in 0..90 {
+            lab.update(1. / 60.);
+        }
+        assert_eq!(lab.menu_motion.strength.value, 0.);
+        assert!(!lab.update(1. / 60.));
+    }
+
+    #[test]
+    fn crossing_gutters_keeps_the_lens_and_pointer_motion_ends_key_focus() {
+        let mut lab = ready();
+        let (first, last) = (row(&lab, 0), row(&lab, 2));
+        for i in 0..=126 {
+            let p = first.lerp(last, i as f32 / 126.);
+            assert!(matches!(lab.hit(p), Some(Hit::Paper(_))));
+            lab.pointer_moved(p);
+            lab.update(1. / 120.);
+            assert_eq!(lab.menu_motion.strength.target, 1.);
+        }
+        lab.pad_command(Action::Up);
+        lab.update(0.4);
+        assert_eq!(lab.selected_paper, Some(1));
+        assert!(marker(&mut lab).center().distance(row(&lab, 1)) < 0.1);
+        assert!(lab.pointer_moved(Vec2::ZERO));
+        lab.update(0.4);
+        assert!(lab.selected_paper.is_none());
+        assert!(lab.draw("DX12").accents.is_empty());
+    }
+
+    #[test]
+    fn a_moving_menu_rechecks_hover_without_an_extra_mouse_event() {
+        let mut lab = ready();
+        let cursor = row(&lab, 2);
+        lab.pointer_moved(cursor);
+        lab.update(0.3);
+        lab.move_menu(lab.position() + Vec2::X * 260.);
+        for _ in 0..80 {
+            lab.update(1. / 60.);
+            lab.draw("DX12");
+        }
+        assert_eq!(lab.cursor, cursor);
+        assert!(lab.menu_motion.hovered.is_none());
+        assert!(lab.draw("DX12").accents.is_empty());
     }
 
     #[test]

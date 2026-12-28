@@ -29,12 +29,14 @@ The app prefers hardware DirectX 12. To try Vulkan, set `$env:WGPU_BACKEND = 'vu
 | --- | --- | --- |
 | **1** | Lens | Press **F** to find the grid. Drag the lens diagonally and look for color separation along the rim. |
 | **2** | Merge | Bring the droplets together slowly, then pull them apart to see the bridge break. |
-| **3** | Menu | Press **Enter** to open or close. Use the pointer or **↑** and **↓** to move the lens. Confirm to apply a background. Drag the title to see the rows follow. |
+| **3** | Menu | Hover over a row, then move outside the list. The lens fades where you leave it. The current background keeps its mint label and checkmark. Use **↑** and **↓** to focus a row and **Enter** to apply it. |
 | **4** | Switch | Drag the glass knob across the track and reverse direction midway. |
-| **5** | Quick Settings | Open the mixer and adjust a slider to see several layers of glass interact. |
+| **5** | Quick Settings | Toggle the Wi-Fi, Bluetooth and HDR capsules. Drag the brightness and volume handles. Click the chevron beside volume to reveal three app sliders. Gamepad navigation moves a glass highlight between controls. |
 | **6** | Layers | Drag the slider or use **← / →**. Change the live backdrop with **↑ / ↓** or **F**. **Tab** hides the lab controls while keeping the glass deck interactive. |
 
 Press **Space** to start a demo, **P** to pause and `.` to advance by 1/60 of a second. Press **V** or **Start/Menu** to compare Enhanced and Classic optics on the same frame. **Tab** hides the controls, **L** simplifies their rendering and **M** switches between clear and frosted glass. Drop a PNG or JPEG into the window to try your own background.
+
+Drag the selected scene tab or the active material segment. The lens expands and turns clear. Only the parts of icons and letters under the lens turn mint. Stop or reverse the drag to see the glass recoil. Release to select the nearest option. A quick click keeps the lens inside the track. The material panel previews the blend while you drag.
 
 Quick Settings simulates system controls. Glass Lab leaves Windows settings unchanged. It can render over a texture supplied by an application. It does not capture other windows or output HDR. Layer count and achievable frame rate depend on the target GPU and display.
 
@@ -49,7 +51,7 @@ glass-lab = { path = "../GlassLab", default-features = false, features = ["drawi
 
 | Features | Available components |
 | --- | --- |
-| No default features | Material profiles (`Profile`), [transitions](src/transition.rs), [motion](src/fluid.rs), [optics](src/optics.rs) and a re-export of `wgpu` |
+| No default features | Material profiles (`Profile`), [`SegmentedMotion`](src/segment.rs), [transitions](src/transition.rs), [motion](src/fluid.rs), [optics](src/optics.rs) and a re-export of `wgpu` |
 | `drawing` | `view::Composition`, `view::Compositor`, `view::Renderer`, `view::Studio`, canvas, text and PNG capture |
 | `desktop` (default) | `drawing` plus the winit desktop app and Windows resources. SDL3 and XInput handling live in the app. |
 

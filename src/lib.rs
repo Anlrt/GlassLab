@@ -3,6 +3,8 @@
 pub mod fluid;
 mod motion;
 pub mod optics;
+mod segment;
+pub use segment::SegmentedMotion;
 pub mod transition;
 #[cfg(test)]
 use optics::Rect;

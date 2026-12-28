@@ -2,7 +2,18 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.4.1 · Unreleased
+## 0.4.2 · Unreleased
+
+- Quick Settings uses equal-width capsules for Wi-Fi, Bluetooth and HDR. Wi-Fi and Bluetooth show a demo network or device on a second line. Active badges are solid mint and inactive badges are frosted.
+- Brightness and volume use centered tracks with icons on the left. The volume chevron reveals the mixer inline. Small slider handles in the panel, mixer and inspector use animated vector shapes.
+- Slider handles align with the track ends at minimum and maximum. The fill boundary moves across the handle as the value changes, including under the clear lens in Layers.
+- The Menu lens grows over the hovered row and fades in place when the pointer leaves. A mint label and checkmark identify the applied background independently of navigation.
+- Gamepad focus flows between controls. Keyboard and pointer input hide the marker. Without the marker, the panel and mixer share a single upper optical plane. This changes their benchmark workload compared with 0.4.1.
+- [SegmentedMotion](src/segment.rs) drives the draggable scene tabs and material selector without a window or GPU dependency. Both use the toggle’s droplet model for stretch, compression and damped rebound. Quick jumps stay inside the track. Holding the lens lifts and expands it. The material preview follows the drag before committing on release.
+- `Canvas::tint_through` colors only the portions of glyphs and strokes inside a moving glass contour. The ink and optical shaders share the same deformation and use one glyph run.
+- The Layers slider has a circular lens without grip marks and a thicker track that matches the toggle’s proportions. It preserves the grab point and responds to pressure. The palette lens keeps its momentum when direction changes.
+
+## 0.4.1
 
 - Layers prepares the live backdrop pipeline during graphics initialization and reuses it on subsequent visits. Leaving the scene releases the full-size image. Rebuilding the device also prepares the replacement pipeline.
 - Large canvases can draw and transfer several disjoint regions of an intermediate layer. Dense and small layers retain a single rectangle. The optical shaders, sampling grid and paint order are unchanged.

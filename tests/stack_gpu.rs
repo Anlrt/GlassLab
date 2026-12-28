@@ -1,6 +1,6 @@
 //! Compare the bounded compositor against full repaints into distinct textures.
 #![cfg(feature = "drawing")]
-use glass_lab::optics::{Glass, Material, Rect, Shadow};
+use glass_lab::optics::{Glass, Material, Rect, Shadow, Vec2};
 use glass_lab::view::{self, Capture, Drawing, Gpu, Ink, Size, Studio};
 use glass_lab::wgpu::*;
 use std::io;
@@ -232,6 +232,59 @@ fn moving_tile_matches_full_source_at_odd_edges() -> io::Result<()> {
                 .enumerate_pixels()
                 .find(|&(i, j, p)| *p != expected[(i, j)]);
             assert!(mismatch.is_none(), "{model:?} ({x},{y}) {mismatch:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and Windows fonts"]
+fn contour_tint_splits_one_glyph_and_a_stroke_without_rebuilding_their_geometry() -> io::Result<()>
+{
+    let gpu = Gpu::new(&view::instance(), None)?;
+    let mut studio = Studio::new(&gpu.device, view::RGBA);
+    let size = (315, 145);
+    let out = Capture::new(&gpu, size);
+    let red = Ink(0xff0000, 1.);
+    let green = Ink(0x00ff00, 1.);
+    // Keep the text, drawing order and backdrop fixed. Only the mask moves
+    // across a single large glyph in the retained base plane.
+    for (x, scale) in [(85., 1.5), (35., 1.5), (85., 1.5), (83., 1.25)] {
+        let mut f = Drawing::new(size, scale, 0);
+        let lens = Glass::new(Rect::new(x, 3., 90., 84.))
+            .deform(Vec2::new(0.06, 0.02))
+            .flow(Vec2::new(0.17, 0.));
+        f.underlay
+            .fill(Rect::new(0., 0., 260., 120.), 0., Ink(0, 1.));
+        f.underlay.tint_through(&lens, green, |c| {
+            c.text("W", [80., 32.], 52., red, true, 0.5);
+            c.line([10., 69.], [180., 69.], 6., red);
+        });
+        f.underlay.dot(115., 45., 3., red);
+        f.accents.add(Glass::new(Rect::new(189., 2., 12., 12.)));
+        studio.draw(&gpu, out.target(), &f);
+        let image = out.read(&gpu)?;
+        let mut counts = [[0u32; 2]; 2];
+        for (u, v, pixel) in image.enumerate_pixels() {
+            let p = (Vec2::new(u as f32, v as f32) + 0.5) / scale;
+            if p.x > 170. || pixel[0].max(pixel[1]) < 100 {
+                continue;
+            }
+            if p.distance(Vec2::new(115., 45.)) < 4. {
+                assert_eq!(pixel[1], 0, "tint leaked past its scope");
+                continue;
+            }
+            let inside = lens.contains(p);
+            if pixel[0].abs_diff(pixel[1]) > 4 {
+                assert_eq!(pixel[1] > pixel[0], inside, "wrong ink at {p:?}");
+            }
+            counts[usize::from(p.y > 60.)][usize::from(inside)] += 1;
+        }
+        assert!(counts[1].iter().all(|n| *n > 40));
+        if x > 80. {
+            assert!(counts[0].iter().all(|n| *n > 40), "{counts:?}");
+        } else {
+            assert_eq!(counts[0][0], 0);
         }
     }
     Ok(())

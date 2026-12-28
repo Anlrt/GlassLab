@@ -26,12 +26,32 @@ struct SurfaceData {
     parts: [u32; 4],
 }
 
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
 #[repr(C)]
-struct Part {
-    rect: [f32; 4],
+pub(super) struct Part {
+    pub(super) rect: [f32; 4],
     corner: [f32; 4],
     flow: [f32; 4],
+}
+
+impl Part {
+    pub(super) fn new(glass: &crate::optics::Glass, scale: f32) -> Self {
+        let r = glass.rect;
+        let center = r.center() * scale;
+        let half = Vec2::new(r.width, r.height) * (0.5 * scale);
+        let (shift, across) = glass.flow_map();
+        let [a, b, d] = glass.stretch_matrix();
+        Self {
+            rect: [center.x, center.y, half.x, half.y],
+            corner: [glass.corner_radius() * scale, d, -b, a],
+            flow: [
+                shift.x * scale,
+                shift.y * scale,
+                across.x / scale,
+                across.y / scale,
+            ],
+        }
+    }
 }
 
 #[derive(Default)]
@@ -68,14 +88,12 @@ impl Batch {
             let mut max = -min;
             let mut smallest = f32::INFINITY;
             for glass in &layer.parts {
-                let r = glass.rect;
-                let half = Vec2::new(r.width, r.height) * (0.5 * scale);
-                let center = r.center() * scale;
-                let radius = glass.corner_radius() * scale;
-                let (shift, across) = glass.flow_map();
-                let shift = shift * scale;
-                let across = across / scale;
-                let [a, b, d] = glass.stretch_matrix();
+                let part = Part::new(glass, scale);
+                let [x, y, w, h] = part.rect;
+                let center = Vec2::new(x, y);
+                let half = Vec2::new(w, h);
+                let shift = Vec2::new(part.flow[0], part.flow[1]);
+                let [_, d, b, a] = part.corner;
                 // |t| <= 1 on the contour, hence |t² - 1/4| <= 3/4.
                 let swept = half + shift.abs() * 0.75;
                 let extent = Vec2::new(
@@ -85,11 +103,7 @@ impl Batch {
                 min = min.min(center - extent);
                 max = max.max(center + extent);
                 smallest = smallest.min(half.min_element());
-                self.parts.push(Part {
-                    rect: [center.x, center.y, half.x, half.y],
-                    corner: [radius, d, -b, a],
-                    flow: [shift.x, shift.y, across.x, across.y],
-                });
+                self.parts.push(part);
             }
             // Do not inflate a group while its smallest member is appearing.
             let join = if layer.parts.len() > 1 {
@@ -236,6 +250,8 @@ impl Renderer {
             label: Some("Glass Lab optics"),
             source: ShaderSource::Wgsl(
                 concat!(
+                    include_str!("contour.wgsl"),
+                    "\n",
                     include_str!("native.wgsl"),
                     "\n",
                     include_str!("enhanced.wgsl")

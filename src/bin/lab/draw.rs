@@ -23,16 +23,6 @@ fn panel(scene: &mut Scene, r: Rect, radius: f32) {
     m.specular = 0.55;
     scene.add(Glass::new(r).shape(Shape::Rounded(radius)).material(m));
 }
-fn accent(rect: Rect, depth: f32) -> Glass {
-    let mut m = Material::clear();
-    m.depth = depth;
-    m.specular = 0.54;
-    m.refraction = 0.68;
-    m.shadow.offset_y = 2.;
-    m.shadow.blur = 6.;
-    m.shadow.opacity = 0.30;
-    Glass::new(rect).material(m)
-}
 pub(super) fn icon(c: &mut Canvas, name: &str, x: f32, y: f32, s: f32, ink: Ink) {
     let xy = |a: f32, b: f32| [x + a * s / 24., y + b * s / 24.];
     let path = |c: &mut Canvas, points: &[[f32; 2]]| {
@@ -273,43 +263,42 @@ impl Lab {
             icon(c, "brand", 62., 59., 44., MINT);
             c.text("Glass Lab", [96., 57.], 29., WHITE, true, 0.);
             let cx = w * 0.5;
-            let count = if extended {
-                6
-            } else if full_nav {
-                5
-            } else {
-                4
-            };
-            let span = if extended { 122. } else { 146. };
-            let start_x = cx - span * 0.5 * (count - 1) as f32;
+            let track = self.tab_track();
+            let count = track.count;
+            let span = track.span();
             let bar = box_at(cx, 59., 12. + span * count as f32, 62.);
             panel(s, bar, 31.);
-            let sx = start_x + span * self.tab.value;
-            let stretch = self.tab.velocity.abs().min(9.) * 3.;
-            let tab = box_at(sx, 59., span - 2. + stretch, 48. - stretch * 0.17);
-            f.underlay.fill(tab, 24., Ink(0x74dcea, 0.19));
+            let tab = track.paint(
+                &self.tab,
+                &mut f.underlay,
+                Ink(0x74dcea, 0.20),
+                self.layered,
+            );
             if self.layered {
-                f.accents.add(accent(tab, 10.));
+                f.accents.add(tab);
             }
-            for (i, (glyph, label)) in [
-                ("lens", "Линза"),
-                ("union", "Слияние"),
-                ("menu", "Меню"),
-                ("switch", "Тумблер"),
-                ("panel", "Панель"),
-                ("layers", "Слои"),
-            ]
-            .into_iter()
-            .take(count)
-            .enumerate()
-            {
-                let x = start_x + i as f32 * span;
-                let color = if i == self.active { MINT } else { SOFT };
-                let start = x - if i == 1 || i == 3 || i == 4 { 48. } else { 38. };
-                icon(c, glyph, start, 59., 21., color);
-                c.text(label, [start + 19., 58.], 18., color, true, 0.);
-                self.targets.push((box_at(x, 59., span, 55.), Hit::Tab(i)));
-            }
+            // Refract a single run of ink. The accent follows the actual
+            // contour even when it cuts through a glyph or a stroke.
+            f.underlay.tint_through(&tab, MINT, |rail| {
+                for (i, (glyph, label, offset)) in [
+                    ("lens", "Линза", 31.),
+                    ("union", "Слияние", 42.),
+                    ("menu", "Меню", 31.),
+                    ("switch", "Тумблер", 43.),
+                    ("panel", "Панель", 35.),
+                    ("layers", "Слои", 26.),
+                ]
+                .into_iter()
+                .take(count)
+                .enumerate()
+                {
+                    let x = track.center(i as f32);
+                    let start = x - offset;
+                    icon(rail, glyph, start, 59., 21., MUTED);
+                    rail.text(label, [start + 19., 58.], 18., MUTED, true, 0.);
+                    self.targets.push((box_at(x, 59., span, 55.), Hit::Tab(i)));
+                }
+            });
             for (x, r, hit, name) in [
                 (w - 160., 54., Hit::Wallpaper, "paper"),
                 (w - 68., 26., Hit::Fullscreen, "expand"),
@@ -573,43 +562,25 @@ impl Lab {
         icon(c, "reset", x + width - 10., y + 41., 23., SOFT);
         self.targets
             .push((box_at(x + width - 10., y + 41., 46., 46.), Hit::Reset));
-        let row = b(x, y + 77., width, 46.);
+        let track = self.mode_track();
+        let row = track.rect;
         rails.fill(row, 23., Ink(0x000b1d, 0.38));
-        let amt = self.mode.value;
-        let stretch = self.mode.velocity.abs().min(7.) * 2.4;
-        let selected = box_at(
-            x + width * 0.25 + amt * (width / 2.),
-            row.y + 23.,
-            width / 2. - 5. + stretch,
-            40. - stretch * 0.12,
-        );
-        rails.fill(selected, 20., Ink(0xb4e3ff, 0.16));
+        let selected = track.paint(&self.mode, rails, Ink(0xb4e3ff, 0.18), self.layered);
         if self.layered {
-            accents.add(accent(selected, 8.));
+            accents.add(selected);
         }
-        for (i, label) in ["Прозрачный", "Матовый"].iter().enumerate() {
-            let cx = x + width * (0.25 + i as f32 * 0.5);
-            c.text(
-                label,
-                [cx, row.y + 22.],
-                16.,
-                if self.profile.frosted == (i == 1) {
-                    WHITE
-                } else {
-                    SOFT
-                },
-                true,
-                0.5,
-            );
-            self.targets
-                .push((box_at(cx, row.y + 23., width / 2., 46.), Hit::Mode(i == 1)));
-        }
-        if self.focus == Some(0) {
+        rails.tint_through(&selected, MINT, |rails| {
+            for (i, label) in ["Прозрачный", "Матовый"].iter().enumerate() {
+                let cx = track.center(i as f32);
+                rails.text(label, [cx, row.y + 22.], 16., MUTED, true, 0.5);
+                self.targets
+                    .push((box_at(cx, row.y + 23., width / 2., 46.), Hit::Mode(i == 1)));
+            }
+        });
+        if self.pad_focus && self.focus == Some(0) {
             c.outline(row, 23., 2., MINT);
         }
-        let (first, spacing) = if self.reference_layout {
-            (159., 69.)
-        } else {
+        if !self.reference_layout {
             let button = b(x, y + 137., width, 42.);
             let (key, key_width) = if self.pad { ("Menu", 54.) } else { ("V", 28.) };
             let cap = b(x + width - key_width - 10., button.y + 8., key_width, 26.);
@@ -625,21 +596,23 @@ impl Lab {
             c.fill(cap, 9., Ink(SOFT.0, 0.14));
             c.text(key, [cap.center().x, baseline], 15., WHITE, true, 0.5);
             self.targets.push((button, Hit::Optics));
-            (202., 59.)
-        };
-        let values = self.values();
+        }
+        let material = self.material();
+        let values = Self::slider_values(material);
         for (i, name) in ["Преломление", "Глубина", "Размытие", "Дисперсия", "Блик"]
             .iter()
             .enumerate()
         {
-            let y = y + first + spacing * i as f32;
+            let rail = self.material_rail(i);
+            let yy = rail.center().y;
+            let y = yy - 25.;
             let v = values[i];
             let value = match i {
-                1 => format!("{:.0} pt", self.profile.depth),
-                2 => format!("{:.1} pt", self.profile.frost),
+                1 => format!("{:.0} pt", material.depth),
+                2 => format!("{:.1} pt", material.frost),
                 _ => format!("{:.0} %", v * 100.),
             };
-            let focus = self.focus == Some(i + 1);
+            let focus = self.pad_focus && self.focus == Some(i + 1);
             c.text(
                 name,
                 [x, y],
@@ -649,24 +622,32 @@ impl Lab {
                 0.,
             );
             c.text(&value, [x + width, y], 16., MINT, true, 1.);
-            let yy = y + 25.;
-            let thumb = x + v * width;
-            rails.fill(b(x, yy - 2.5, width, 5.), 2.5, Ink(0xcce1fd, 0.24));
+            rails.fill(rail, 2.5, Ink(0xcce1fd, 0.24));
             if v > 0. {
-                rails.fill(b(x, yy - 2.5, width * v, 5.), 2.5, MINT);
+                rails.fill(
+                    Rect {
+                        width: rail.width * v,
+                        ..rail
+                    },
+                    2.5,
+                    MINT,
+                );
             }
-            let radius = 11. + 2.8 * self.grip[i].value;
-            let thumb_rect = box_at(thumb, yy, 2.88 * radius, 2.04 * radius);
-            if self.layered {
-                accents.add(self.knobs[i].apply(accent(thumb_rect, 7.)));
-            } else {
-                c.thumb(thumb_rect, MINT);
-            }
+            let thumb_rect = self.material_thumb(i, rail, v);
+            c.fill(thumb_rect, thumb_rect.height * 0.5, WHITE);
             self.targets
                 .push((b(x - 13., yy - 17., width + 26., 36.), Hit::Slider(i)));
         }
         let save = b(x, y + 495., width, 50.);
-        c.fill(save, 25., if self.focus == Some(6) { WHITE } else { MINT });
+        c.fill(
+            save,
+            25.,
+            if self.pad_focus && self.focus == Some(6) {
+                WHITE
+            } else {
+                MINT
+            },
+        );
         icon(c, "save", save.x + 46., save.y + 25., 20., DARK);
         c.text(
             "Сохранить профиль",

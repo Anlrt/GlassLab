@@ -1,5 +1,5 @@
-use super::{ImageTarget, texture};
-use crate::optics::{Rect, Vec2};
+use super::{ImageTarget, native::Part, texture};
+use crate::optics::{Glass, Rect, Vec2};
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont, point};
 use std::collections::HashMap;
 use std::io;
@@ -14,6 +14,12 @@ struct Quad {
     tint: [f32; 4],
     atlas: [f32; 4],
     param: [f32; 4],
+}
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+struct Mask {
+    part: Part,
+    tint: [f32; 4],
 }
 #[derive(Clone, Copy)]
 struct Glyph {
@@ -75,20 +81,48 @@ impl LabelMotion {
 }
 #[derive(Clone, PartialEq)]
 enum Item {
+    Mask(u32),
     Thumb(Rect, [f32; 4]),
     Stroke(Rect, f32, f32, f32, [f32; 4]),
     Label(Arc<str>, Vec2, f32, [f32; 4], bool, f32, LabelMotion),
 }
 /// Front layer. Coordinates are logical points. Alignment runs from 0 (left) to 1 (right).
 #[derive(Default)]
-pub struct Canvas(Vec<Item>);
+pub struct Canvas {
+    items: Vec<Item>,
+    masks: Vec<Mask>,
+    current_mask: u32,
+}
 impl Canvas {
+    /// Recolor the portion of the enclosed ink covered by one glass contour.
+    /// The tint's alpha is the blend strength. Glyph and stroke coverage stay
+    /// intact. Place this ink below the lens to refract the tinted contents.
+    /// Nested calls temporarily replace the enclosing tint.
+    pub fn tint_through(&mut self, lens: &Glass, tint: Ink, draw: impl FnOnce(&mut Self)) {
+        let parent = self.current_mask;
+        self.masks.push(Mask {
+            part: Part::new(lens, 1.),
+            tint: tint.linear(),
+        });
+        self.current_mask = self.masks.len() as u32;
+        self.items.push(Item::Mask(self.current_mask));
+        draw(self);
+        self.current_mask = parent;
+        self.items.push(Item::Mask(parent));
+    }
+
     pub(super) fn local(&mut self, origin: Vec2, paint: impl FnOnce(&mut Self)) -> bool {
-        let start = self.0.len();
+        let start = self.items.len();
+        let first = self.masks.len();
         paint(self);
         if origin != Vec2::ZERO {
-            for item in self.0.iter_mut().skip(start) {
+            for mask in &mut self.masks[first..] {
+                mask.part.rect[0] += origin.x;
+                mask.part.rect[1] += origin.y;
+            }
+            for item in self.items.iter_mut().skip(start) {
                 match item {
+                    Item::Mask(_) => {}
                     Item::Stroke(r, ..) | Item::Thumb(r, ..) => {
                         r.x += origin.x;
                         r.y += origin.y;
@@ -97,17 +131,18 @@ impl Canvas {
                 }
             }
         }
-        self.0.len() > start
+        self.items.len() > start
     }
 
     pub fn fill(&mut self, rect: Rect, r: f32, c: Ink) {
-        self.0.push(Item::Stroke(rect, r, 0., 0., c.linear()));
+        self.items.push(Item::Stroke(rect, r, 0., 0., c.linear()));
     }
     pub fn thumb(&mut self, rect: Rect, c: Ink) {
-        self.0.push(Item::Thumb(rect, c.linear()));
+        self.items.push(Item::Thumb(rect, c.linear()));
     }
     pub fn outline(&mut self, rect: Rect, r: f32, width: f32, c: Ink) {
-        self.0.push(Item::Stroke(rect, r, width, 0., c.linear()));
+        self.items
+            .push(Item::Stroke(rect, r, width, 0., c.linear()));
     }
     pub fn dot(&mut self, x: f32, y: f32, r: f32, c: Ink) {
         self.fill(Rect::new(x - r, y - r, 2. * r, 2. * r), r, c);
@@ -115,7 +150,7 @@ impl Canvas {
     pub fn line(&mut self, a: [f32; 2], b: [f32; 2], w: f32, c: Ink) {
         let (a, b) = (Vec2::from(a), Vec2::from(b));
         let v = b - a;
-        self.0.push(Item::Stroke(
+        self.items.push(Item::Stroke(
             Rect::centered((a + b) * 0.5, Vec2::new(v.length() + w, w)),
             w * 0.5,
             0.,
@@ -124,7 +159,7 @@ impl Canvas {
         ));
     }
     pub fn text(&mut self, s: &str, at: [f32; 2], size: f32, c: Ink, bold: bool, align: f32) {
-        self.0.push(Item::Label(
+        self.items.push(Item::Label(
             s.into(),
             at.into(),
             size,
@@ -155,7 +190,7 @@ impl Canvas {
         if !scale.is_finite() || scale <= 0. || !bend.is_finite() {
             return;
         }
-        self.0.push(Item::Label(
+        self.items.push(Item::Label(
             s.into(),
             at.into(),
             size,
@@ -180,6 +215,7 @@ impl Canvas {
 #[derive(Default)]
 struct List {
     items: Vec<Item>,
+    mask_start: usize,
     range: std::ops::Range<u32>,
     unchanged: bool,
 }
@@ -189,6 +225,7 @@ struct Prepared {
     scale: f32,
     lists: Vec<List>,
     scratch: Vec<Quad>,
+    masks: Vec<Mask>,
 }
 
 // Keep the packed CPU buffer in draw order. Only a change in the number of
@@ -231,6 +268,27 @@ pub(super) struct Brush {
     viewport: Buffer,
     pipeline: RenderPipeline,
     group: BindGroup,
+    masks: Vec<Mask>,
+    mask_buffer: Buffer,
+    mask_group: BindGroup,
+}
+
+fn mask_storage(device: &Device, pipeline: &RenderPipeline, capacity: u64) -> (Buffer, BindGroup) {
+    let buffer = device.create_buffer(&BufferDescriptor {
+        label: Some("Ink contours"),
+        size: capacity,
+        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let group = device.create_bind_group(&BindGroupDescriptor {
+        label: Some("Ink contours"),
+        layout: &pipeline.get_bind_group_layout(1),
+        entries: &[BindGroupEntry {
+            binding: 0,
+            resource: buffer.as_entire_binding(),
+        }],
+    });
+    (buffer, group)
 }
 fn parse_font(bytes: Vec<u8>, weight: &str) -> io::Result<FontArc> {
     match FontArc::try_from_vec(bytes) {
@@ -255,7 +313,9 @@ impl Brush {
         ];
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Glass Lab ink"),
-            source: ShaderSource::Wgsl(include_str!("ink.wgsl").into()),
+            source: ShaderSource::Wgsl(
+                concat!(include_str!("contour.wgsl"), "\n", include_str!("ink.wgsl")).into(),
+            ),
         });
         let pipeline=device.create_render_pipeline(&RenderPipelineDescriptor{
             label:Some("Labels and vector ink"),layout:None,
@@ -288,6 +348,7 @@ impl Brush {
         };
         let buffer = alloc(64 * 1024, BufferUsages::VERTEX);
         let viewport = alloc(16, BufferUsages::UNIFORM);
+        let (mask_buffer, mask_group) = mask_storage(device, &pipeline, 1024);
         let group = device.create_bind_group(&BindGroupDescriptor {
             label: None,
             layout: &pipeline.get_bind_group_layout(0),
@@ -311,6 +372,9 @@ impl Brush {
             pipeline,
             atlas,
             group,
+            masks: Vec::new(),
+            mask_buffer,
+            mask_group,
             buffer,
             viewport,
             cache: Default::default(),
@@ -439,9 +503,21 @@ impl Brush {
             });
         }
     }
-    fn append(&mut self, queue: &Queue, k: f32, canvas: &Canvas) {
-        for item in &canvas.0 {
+    fn append(&mut self, queue: &Queue, k: f32, canvas: &Canvas, mask_start: usize) {
+        let mut tag = 0.;
+        for item in &canvas.items {
+            let first = self.instances.len();
             match item {
+                Item::Mask(id) => {
+                    // The low two bits of the instance kind select stroke,
+                    // glyph or thumb. No extra vertex data for unmasked ink.
+                    tag = if *id == 0 {
+                        0.
+                    } else {
+                        4. * (mask_start as u32 + id) as f32
+                    };
+                    continue;
+                }
                 Item::Thumb(r, color) => {
                     let p = r.center() * k;
                     self.instances.push(Quad {
@@ -463,6 +539,11 @@ impl Brush {
                 }
                 _ => self.label(queue, item, k),
             }
+            if tag != 0. {
+                for q in &mut self.instances[first..] {
+                    q.param[3] += tag;
+                }
+            }
         }
     }
     pub fn prepare(&mut self, device: &Device, queue: &Queue, frame: &super::Drawing) {
@@ -480,23 +561,32 @@ impl Brush {
                 .truncate(self.prepared.lists[count].range.start as usize);
         }
         self.prepared.lists.resize_with(count, List::default);
+        self.masks.clear();
         let mut dirty = self.instances.len()..0;
         let mut start = 0;
         for (i, (_, canvas)) in frame.planes().enumerate() {
             let list = &mut self.prepared.lists[i];
             let end = start + list.range.len();
-            list.unchanged = same && list.items == canvas.0;
-            if list.unchanged {
+            let mask_start = self.masks.len();
+            self.masks.extend_from_slice(&canvas.masks);
+            let reuse_quads = same && list.mask_start == mask_start && list.items == canvas.items;
+            // Moving a lens requires repainting its plane, but neither a
+            // second glyph run nor a new upload of stationary instances.
+            list.unchanged = reuse_quads
+                && self.prepared.masks.get(mask_start..self.masks.len())
+                    == Some(canvas.masks.as_slice());
+            if reuse_quads {
                 list.range = start as u32..end as u32;
                 start = end;
                 continue;
             }
-            list.items.clone_from(&canvas.0);
+            list.items.clone_from(&canvas.items);
+            list.mask_start = mask_start;
             // Generate just this plane. Reuse the staging allocation across
             // planes and frames without copying stationary glyphs.
             std::mem::swap(&mut self.instances, &mut self.prepared.scratch);
             self.instances.clear();
-            self.append(queue, k, canvas);
+            self.append(queue, k, canvas, mask_start);
             std::mem::swap(&mut self.instances, &mut self.prepared.scratch);
             let changed = patch_plane(&mut self.instances, start..end, &self.prepared.scratch);
             if !changed.is_empty() {
@@ -510,6 +600,20 @@ impl Brush {
         // A later splice may have shortened the dirty tail. Removed quads
         // need no write because they are outside every draw range.
         dirty.end = dirty.end.min(self.instances.len());
+        if self.masks != self.prepared.masks {
+            let bytes = bytemuck::cast_slice(&self.masks);
+            if bytes.len() as u64 > self.mask_buffer.size() {
+                (self.mask_buffer, self.mask_group) = mask_storage(
+                    device,
+                    &self.pipeline,
+                    bytes.len().next_power_of_two() as u64,
+                );
+            }
+            if !bytes.is_empty() {
+                queue.write_buffer(&self.mask_buffer, 0, bytes);
+            }
+            std::mem::swap(&mut self.masks, &mut self.prepared.masks);
+        }
         if dirty.is_empty() && same {
             return;
         }
@@ -523,11 +627,11 @@ impl Brush {
             });
             dirty = 0..self.instances.len();
         }
-        if self.prepared.layout != Some(layout) {
+        if !same {
             queue.write_buffer(
                 &self.viewport,
                 0,
-                bytemuck::cast_slice(&[layout.0 as f32, layout.1 as f32, 0., 0.]),
+                bytemuck::cast_slice(&[layout.0 as f32, layout.1 as f32, k, 0.]),
             );
         }
         if !dirty.is_empty() {
@@ -550,7 +654,7 @@ impl Brush {
     pub fn extend_bounds(&self, range: std::ops::Range<u32>, bounds: &mut super::stack::Bounds) {
         for q in &self.instances[range.start as usize..range.end as usize] {
             let [x, y, w, h] = q.rect;
-            let fringe = if q.param[3] == 1. {
+            let fringe = if q.param[3] as u32 & 3 == 1 {
                 q.param[1].max(1.5)
             } else {
                 1.5
@@ -572,6 +676,7 @@ impl Brush {
         }
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.group, &[]);
+        pass.set_bind_group(1, &self.mask_group, &[]);
         pass.set_vertex_buffer(0, self.buffer.slice(..));
         pass.draw(0..4, range);
     }
@@ -615,6 +720,34 @@ mod tests {
     }
 
     #[test]
+    fn grouped_tints_follow_the_local_origin_and_restore_the_parent() {
+        let mut canvas = Canvas::default();
+        let lens = Glass::new(Rect::new(1., 2., 24., 12.));
+        let color = Ink(0xffffff, 1.);
+        canvas.local(Vec2::new(20., 30.), |c| {
+            c.tint_through(&lens, color, |c| {
+                c.tint_through(&lens, color, |c| c.dot(6., 6., 3., color));
+            });
+        });
+        assert!(matches!(
+            canvas.items.as_slice(),
+            [
+                Item::Mask(1),
+                Item::Mask(2),
+                Item::Stroke(..),
+                Item::Mask(1),
+                Item::Mask(0)
+            ]
+        ));
+        assert!(
+            canvas
+                .masks
+                .iter()
+                .all(|mask| mask.part.rect == [33., 38., 12., 6.])
+        );
+    }
+
+    #[test]
     fn morph_text_returns_to_the_same_cached_label() {
         let mut c = Canvas::default();
         let ink = Ink(0xffffff, 1.);
@@ -622,9 +755,9 @@ mod tests {
         for softness in [0., f32::NAN, -1., 0.5, 1., 2.] {
             c.morph_text("Glass", [1., 2.], 18., ink, 1., 0., softness);
         }
-        assert!(c.0[1..4].iter().all(|item| item == &c.0[0]));
-        assert!(c.0[4] != c.0[0] && c.0[4] != c.0[5]);
-        assert!(c.0[5] == c.0[6]);
+        assert!(c.items[1..4].iter().all(|item| item == &c.items[0]));
+        assert!(c.items[4] != c.items[0] && c.items[4] != c.items[5]);
+        assert!(c.items[5] == c.items[6]);
     }
 
     #[test]

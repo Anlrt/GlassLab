@@ -7,11 +7,6 @@ struct Sheet {
     shade: vec4f,    // contact offset, softness, opacity, fusion distance
     spans: vec4u,
 }
-struct Part {
-    rect: vec4f,
-    corner: vec4f,
-    flow: vec4f, // displacement in pixels, transverse projection in inverse pixels
-}
 struct Vertex {
     @builtin(position) position: vec4f,
     @location(0) @interpolate(flat) index: u32,
@@ -58,26 +53,6 @@ fn placement(@builtin(vertex_index) n: u32, @builtin(instance_index) index: u32)
     let indices = 1. + delta * (vec3f(1.) + vec3f(-0.42, 0., 0.57)*dispersion);
     let r0 = delta/(2.+delta);
     return Vertex(vec4f(p * vec2f(2,-2) + vec2f(-1,1), 0, 1), index, frost, indices, r0*r0);
-}
-
-// Undo the stretch, then the signed shear. Use the transpose of the full
-// inverse Jacobian for the normal so the meniscus follows the moving rim.
-fn contour(p: vec2f, part: Part) -> vec4f {
-    let inv = mat2x2f(part.corner.yz, part.corner.zw);
-    let unscaled = inv * (p - part.rect.xy);
-    let t = dot(unscaled, part.flow.zw);
-    let delta = unscaled - part.flow.xy * (t*t - 0.25);
-    let r = part.corner.x;
-    let corner = abs(delta) - part.rect.zw + r;
-    let outer = max(corner, vec2f(0));
-    let radial = length(outer);
-    let axial = select(vec2f(0,1), vec2f(1,0), corner.x > corner.y);
-    let local = select(axial, outer / max(radial, 0.0001), radial > 0.0001);
-    let d = radial + min(0., max(corner.x, corner.y)) - r;
-    let gradient = local * sign(delta);
-    let normal = inv * (gradient - part.flow.zw * (2.*t*dot(gradient, part.flow.xy)));
-    let metric = inverseSqrt(max(0.25, dot(normal,normal)));
-    return vec4f(d * metric, normal * metric, max(1., r * metric));
 }
 
 struct Surface {

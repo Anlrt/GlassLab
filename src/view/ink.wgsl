@@ -7,7 +7,13 @@ struct Vary {
  @location(2) tint: vec4f,
  @location(3) atlas: vec4f,
  @location(4) param: vec4f,
+ @location(5) @interpolate(flat) mask: u32,
 };
+struct InkMask {
+ part: Part,
+ tint: vec4f,
+}
+@group(1) @binding(0) var<storage, read> masks: array<InkMask>;
 @group(0) @binding(0) var glyphs: texture_2d<f32>;
 @group(0) @binding(1) var linear_samp: sampler;
 @group(0) @binding(2) var<uniform> viewport: vec4f;
@@ -16,16 +22,24 @@ struct Vary {
                   @location(2) atlas:vec4f, @location(3) param:vec4f)->Vary {
  var out: Vary;
  let unit=vec2f(f32(n&1u),f32(n>>1u))-0.5;
- let padding=select(3.,0.,param.w>0.5);
- let q=unit*(rect.zw + vec2f(select(padding,2.*param.y,param.w==1.)));
+ let kind=f32(u32(param.w)&3u);
+ out.mask=u32(param.w)>>2u;
+ let padding=select(3.,0.,kind>0.5);
+ let q=unit*(rect.zw + vec2f(select(padding,2.*param.y,kind==1.)));
  let axis=vec2f(cos(param.z),sin(param.z));
  let p=rect.xy+q.x*axis+q.y*vec2f(-axis.y,axis.x);
  out.pos=vec4f((p/viewport.xy-0.5)*vec2f(2,-2),0,1);
- out.dp=q; out.size=rect.zw; out.tint=tint;out.atlas=atlas;out.param=param;
+ out.dp=q; out.size=rect.zw; out.tint=tint;out.atlas=atlas;out.param=vec4f(param.xyz,kind);
  return out;
 }
 @fragment fn fragment(v:Vary)->@location(0) vec4f{
  var a=1.;
+ var rgb=v.tint.rgb;
+ if (v.mask!=0u) {
+    let m=masks[v.mask-1u];
+    let d=contour(v.pos.xy/viewport.z,m.part).x*viewport.z;
+    rgb=mix(rgb,m.tint.rgb,clamp(0.5-d,0.,1.)*m.tint.a);
+ }
  if(v.param.w>1.5){
     // Local analytic refraction of a horizontal two-colour rail under a thumb.
     let p=v.dp*2.0/v.size;
@@ -39,7 +53,7 @@ struct Vary {
     let rim=(.25+.7*sun)*smoothstep(.72,1.,l);
     let glint=exp(-19.*dot(p-vec2f(-.32,-.43),p-vec2f(-.32,-.43)));
     let env=vec3f(.43,.64,.83)*(.5+0.25*(-p.y));
-    let base=mix(env,mix(v.tint.rgb,vec3f(.52,.72,.82),smoothstep(-.07,.07,glass.x)),rail);
+    let base=mix(env,mix(rgb,vec3f(.52,.72,.82),smoothstep(-.07,.07,glass.x)),rail);
     return vec4f(mix(base,vec3f(1.),min(1.,rim+glint*.49)),cover*(.45+.53*max(rail,rim)+.36*glint));
  }else if(v.param.w>0.5){
     let uv=v.atlas.xy+(v.dp/v.size+0.5)*v.atlas.zw;
@@ -67,5 +81,5 @@ struct Vary {
     let edge=select(d,abs(d+0.5*v.param.y)-v.param.y*.5,v.param.y>0.);
     a=clamp(0.5-edge,0.,1.);
  }
- return vec4f(v.tint.rgb,v.tint.a*a);
+ return vec4f(rgb,v.tint.a*a);
 }

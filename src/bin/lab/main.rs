@@ -9,6 +9,7 @@ mod pad;
 mod quick;
 mod recovery;
 mod report;
+mod selectors;
 mod showcase;
 mod timing;
 use glass_lab::{
@@ -304,6 +305,7 @@ impl View {
         if repeat && !matches!(code, ArrowLeft | ArrowRight | ArrowUp | ArrowDown) {
             return false;
         }
+        l.pad_focus = false;
         if l.help {
             l.help = false;
             return true;
@@ -347,6 +349,8 @@ impl View {
         let changed = self.lab.pointer_moved(pos);
         let icon = if self.lab.drag.is_some() {
             CursorIcon::Grabbing
+        } else if self.lab.selector_at(pos).is_some() && !self.lab.help {
+            CursorIcon::Grab
         } else {
             match self.lab.hit(pos) {
                 Some(Hit::Lens | Hit::Switch | Hit::Menu | Hit::Seek) => CursorIcon::Grab,
@@ -428,14 +432,16 @@ impl ApplicationHandler for App {
                         v.graphics.as_ref().unwrap().gpu.wait();
                     }
                     if self.smoke_recovery {
-                        // Restore a populated stack, including the nested mixer.
+                        // Restore the panel with its mixer and gamepad marker.
                         v.lab.activate(Hit::Tab(4));
                         v.lab.activate(Hit::Mixer);
+                        v.lab.pad_focus = true;
                         v.lab.activate(Hit::Optics);
                         for _ in 0..120 {
                             v.lab.update(1. / 60.);
                         }
-                        if !v.repaint()? || v.lab.draw("smoke").layers.len() != 3 {
+                        if !v.repaint()? || !v.lab.draw("smoke").is_layered() || !v.lab.quick.open()
+                        {
                             return Err(io::Error::other("Mixer frame was skipped"));
                         }
                         v.check_recovery()?;
@@ -530,6 +536,8 @@ impl ApplicationHandler for App {
                 v.focus = f;
                 if !f {
                     v.lab.cancel_drag();
+                    v.lab.pointer_left();
+                    v.lab.pad_focus = false;
                 }
                 if let Some(pad) = v.pad.as_mut() {
                     // Disarm on blur. Drain stale events and require a neutral
@@ -558,6 +566,11 @@ impl ApplicationHandler for App {
                     return;
                 }
             }
+            WindowEvent::CursorLeft { .. } => {
+                if !v.lab.pointer_left() {
+                    return;
+                }
+            }
             WindowEvent::MouseInput {
                 button: MouseButton::Left,
                 state,
@@ -574,8 +587,14 @@ impl ApplicationHandler for App {
                 v.pointer(t.location.x, t.location.y);
                 match t.phase {
                     TouchPhase::Started => v.lab.press(),
-                    TouchPhase::Ended => v.lab.release(),
-                    TouchPhase::Cancelled => v.lab.cancel_drag(),
+                    TouchPhase::Ended => {
+                        v.lab.release();
+                        v.lab.pointer_left();
+                    }
+                    TouchPhase::Cancelled => {
+                        v.lab.cancel_drag();
+                        v.lab.pointer_left();
+                    }
                     _ => {}
                 }
             }
@@ -656,6 +675,9 @@ impl ApplicationHandler for App {
             let keys = p.poll(true);
             let mut changed = v.lab.pad != p.connected();
             v.lab.pad = p.connected();
+            if !v.lab.pad {
+                v.lab.pad_focus = false;
+            }
             v.last_poll = now;
             for action in keys {
                 changed |= v.lab.pad_command(action);
