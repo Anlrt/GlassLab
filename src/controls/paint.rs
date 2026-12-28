@@ -1,0 +1,63 @@
+use crate::{
+    optics::{Glass, Rect},
+    view::{Canvas, Group, Ink},
+};
+
+/// A control in one local coordinate space. Background ink (e.g. a
+/// track), an optional optical surface and sharp foreground content
+/// are separate so a whole row can share one refraction pass.
+pub trait Paint {
+    fn paint_base(&self, _canvas: &mut Canvas, _bounds: Rect) {}
+    fn lens(&self, _bounds: Rect) -> Option<Glass> {
+        None
+    }
+    fn paint_front(&self, _canvas: &mut Canvas, _bounds: Rect) {}
+    fn focused(&self) -> bool {
+        false
+    }
+
+    /// Draw one control. For independent siblings prefer [paint_controls].
+    fn draw(&self, group: &mut Group<'_>, bounds: Rect)
+    where
+        Self: Sized,
+    {
+        paint_controls(group, &[(self, bounds)]);
+    }
+}
+
+/// Draw non-overlapping controls in three sweeps. The slice may live on
+/// the stack. Peers share textures and optical passes. The frame owns the
+/// resulting geometry and ink. For overlapping controls call this once per
+/// optical depth.
+pub fn paint_controls(group: &mut Group<'_>, controls: &[(&dyn Paint, Rect)]) {
+    let visible = || {
+        controls
+            .iter()
+            .copied()
+            .filter(|(_, r)| r.width > 0. && r.height > 0. && r.center().is_finite())
+    };
+    group.content(|c| {
+        for (control, rect) in visible() {
+            control.paint_base(c, rect);
+        }
+    });
+    for (control, rect) in visible() {
+        if let Some(lens) = control.lens(rect) {
+            group.glass(lens);
+        }
+    }
+    group.content(|c| {
+        for (control, rect) in visible() {
+            control.paint_front(c, rect);
+            if control.focused() {
+                let halo = Rect::new(
+                    rect.x - 5.,
+                    rect.y - 5.,
+                    rect.width + 10.,
+                    rect.height + 10.,
+                );
+                c.outline(halo, halo.height * 0.5, 2., Ink(0x9efff1, 0.94));
+            }
+        }
+    });
+}

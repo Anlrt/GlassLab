@@ -1,25 +1,22 @@
 //! Scene layout and input mapping only. The physics lives in the public library.
-use super::model::{Hit, TRAVEL};
+use super::model::Hit;
 use glass_lab::{
-    fluid::{Cluster, Droplet},
+    fluid::{Cluster, Deformation},
     optics::{Glass, Vec2},
 };
 
 const SIDES: [(Vec2, f32); 2] = [(Vec2::new(-204., 34.), 84.), (Vec2::new(198., -47.), 75.)];
 const RADIUS: f32 = 108.;
 pub const SPACING: f32 = 54.;
-pub const THUMB: Vec2 = Vec2::new(228., 198.);
 
 pub struct Fluid {
     drops: Cluster<2>,
-    thumb: Droplet,
 }
 
 impl Default for Fluid {
     fn default() -> Self {
         Self {
             drops: Cluster::new(SPACING, SIDES).expect("valid demo geometry"),
-            thumb: Droplet::default(),
         }
     }
 }
@@ -34,20 +31,20 @@ impl Fluid {
             .set_grip((delta - self.drops.offset()) / radius(merge));
     }
 
-    pub fn grip_thumb(&mut self, delta: Vec2) {
-        self.thumb.set_grip(2. * delta / THUMB);
-    }
-
-    pub fn surface(&self, glass: Glass, menu: f32, slide: f32, lift: Vec2) -> Glass {
+    pub fn surface(
+        &self,
+        glass: Glass,
+        menu: f32,
+        slide: f32,
+        lift: Vec2,
+        thumb: Deformation,
+    ) -> Glass {
         let mut lens = self.drops.sample();
         lens.strain *= 1. - 0.70 * menu;
         lens.flow *= (1. - menu).powi(2);
         lens.flow += lift * menu;
         // Keep the text baseline steady as the lens becomes a menu.
         lens.scale += (1. - lens.scale) * menu;
-        let mut thumb = self.thumb.sample();
-        thumb.strain *= 0.83;
-        thumb.flow *= 0.83;
         lens.lerp(thumb, slide).apply(glass)
     }
     pub fn offset(&self) -> Vec2 {
@@ -66,15 +63,9 @@ impl Fluid {
         relative: Vec2,
         velocity: Vec2,
         merge: f32,
-        switch_speed: f32,
         pressed: Option<Hit>,
     ) -> bool {
-        self.thumb.step(
-            dt,
-            THUMB,
-            Vec2::X * (2. * TRAVEL * switch_speed),
-            (pressed == Some(Hit::Switch)) as u8 as f32,
-        ) | self.drops.step(
+        self.drops.step(
             dt,
             radius(merge),
             relative,

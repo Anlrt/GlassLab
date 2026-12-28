@@ -44,6 +44,30 @@ impl Composition {
         }
     }
 
+    /// Begin an empty frame, reusing the two main planes' CPU buffers and
+    /// per-lens geometry. Extra overlays, labels and all previous paint state
+    /// are discarded. Keep the compositor itself between frames as well.
+    pub fn reset(&mut self, size: Size, scale: f32) {
+        self.current = 0;
+        self.occupied = false;
+        self.boundary = false;
+        self.frame.size = size;
+        self.frame.scale = scale;
+        self.frame.backdrop = 0;
+        self.frame.scene.reset();
+        self.frame.accents.reset();
+        self.light = self.frame.scene.light_degrees;
+        self.frame.underlay.reset();
+        self.frame.ink.reset();
+        self.frame.layers.clear();
+    }
+
+    /// Choose a built-in [super::Studio] background for this frame.
+    /// [super::Compositor] always uses the supplied host texture.
+    pub fn set_backdrop(&mut self, backdrop: u32) {
+        self.frame.backdrop = backdrop;
+    }
+
     /// Set the light on all existing and subsequent optical passes.
     pub fn set_light_angle(&mut self, degrees: f32) {
         self.frame.scene.set_light_angle(degrees);
@@ -203,6 +227,47 @@ mod tests {
 
     fn lens(x: f32) -> Glass {
         Glass::new(Rect::new(x, 6., 24., 20.))
+    }
+
+    #[test]
+    fn reset_reuses_parts_and_removes_inactive_passes_and_masks() {
+        let mut scene = Composition::new((320, 240), 1.);
+        scene.set_light_angle(17.);
+        scene.set_backdrop(2);
+        let mut ui = scene.root();
+        ui.glass(lens(8.));
+        ui.glass(lens(40.));
+        ui.content(|c| {
+            c.tint_through(&lens(8.), Ink(0xff0000, 1.), |c| {
+                c.dot(12., 16., 3., Ink(0xffffff, 1.))
+            })
+        });
+        ui.glass(lens(72.));
+        ui.overlay(|g| g.glass(lens(100.)));
+        assert_eq!(scene.pass_count(), 3);
+        let parts = scene.drawing().scene.layers()[0].parts.as_ptr();
+        scene.reset((640, 480), 2.);
+        let frame = scene.drawing();
+        assert_eq!(
+            (frame.size, frame.scale, frame.backdrop),
+            ((640, 480), 2., 0)
+        );
+        assert!(frame.scene.is_empty() && !frame.is_layered());
+        assert!(frame.layers.is_empty());
+        assert_eq!(frame.scene.light_degrees, Scene::new().light_degrees);
+        scene.root().glass(lens(20.));
+        assert_eq!(scene.pass_count(), 1);
+        let active = scene.drawing().scene.layers();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].parts.as_ptr(), parts);
+        assert_eq!(active[0].parts[0].rect, lens(20.).rect);
+        scene.reset((320, 240), 1.);
+        scene.root().fuse(14., 1, [lens(3.), lens(6.)]);
+        let active = scene.drawing().scene.layers();
+        assert_eq!(
+            (active[0].z, active[0].spacing, active[0].parts.len()),
+            (1, 14., 2)
+        );
     }
 
     #[test]

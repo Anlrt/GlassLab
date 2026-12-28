@@ -5,13 +5,16 @@ Push-Location -LiteralPath $PSScriptRoot
 try {
     $cargo = (Get-Command cargo.exe -ErrorAction SilentlyContinue).Source
     if (!$cargo) { throw 'Cargo was not found. Open a terminal with the Rust MSVC toolchain on PATH.' }
-    $options = @('build','--release','--locked','--target-dir','target')
+    $options = @('build','--release','--locked','--target-dir','target',
+        '--bin','glass-lab','--example','controls','--example','control_stress')
     if ($Offline) { $options += '--offline' }
     & $cargo @options
     if ($LASTEXITCODE) { throw 'Build failed' }
     $out = New-Item -ItemType Directory -Force -Path 'dist'
     $executable = Join-Path $out.FullName 'GlassLab.exe'
     Copy-Item -LiteralPath 'target/release/glass-lab.exe' -Destination $executable -Force
+    Copy-Item -LiteralPath 'target/release/examples/controls.exe' -Destination (Join-Path $out.FullName 'GlassControls.exe') -Force
+    Copy-Item -LiteralPath 'target/release/examples/control_stress.exe' -Destination (Join-Path $out.FullName 'GlassControlStress.exe') -Force
     Copy-Item -LiteralPath 'vendor/sdl3/SDL3.dll','vendor/sdl3/SDL3-LICENSE.txt','THIRD_PARTY.md','GUIDE.md' -Destination $out.FullName -Force
     Get-Content -LiteralPath 'Test-GlassLab.cmd' | Set-Content -LiteralPath (Join-Path $out.FullName 'Test-GlassLab.cmd') -Encoding ascii
     foreach ($license in 'LICENSE-MIT','LICENSE-APACHE') {

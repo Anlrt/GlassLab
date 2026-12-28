@@ -1,6 +1,7 @@
 use super::{fluid::Fluid, menu::MenuMotion, pad::Action, quick::Quick};
 use glass_lab::{
     Profile, Reveal, SegmentedMotion,
+    controls::{Event, GlassSwitch, Slider},
     fluid::{Droplet, substeps},
     optics::{Animated, Glass, Rect, Shape, Spring, Vec2},
     view::{OpticalModel, Size},
@@ -8,30 +9,9 @@ use glass_lab::{
 use std::io;
 
 pub const SCENES: usize = 6;
-pub const TRAVEL: f32 = 120.;
+#[cfg(test)]
+const TRAVEL: f32 = 120.;
 const KNOB: Vec2 = Vec2::new(31.68, 22.44);
-
-// The fill spans the whole rail. Its end passes through the thumb at the
-// same fraction, even when the thumb expands under pressure.
-pub(super) fn slider_thumb(rail: Rect, size: Vec2, value: f32) -> Rect {
-    Rect::new(
-        rail.x + (rail.width - size.x) * value.clamp(0., 1.),
-        rail.center().y - size.y * 0.5,
-        size.x,
-        size.y,
-    )
-}
-
-// Freeze the grab offset and travel for the entire drag. Bare track clicks
-// seek to the fraction under the pointer, independent of the thumb width.
-pub(super) fn slider_grab(rail: Rect, thumb: Rect, value: f32, p: Vec2) -> (Vec2, f32) {
-    if Glass::new(thumb).contains(p) {
-        let travel = rail.width - thumb.width;
-        (Vec2::new(p.x - value * travel, travel), value)
-    } else {
-        (Vec2::new(rail.x, rail.width), (p.x - rail.x) / rail.width)
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
@@ -106,10 +86,7 @@ pub struct Lab {
     pub merge: Animated,
     pub morph: Animated,
     pub switch_mix: Animated,
-    pub switch: Animated,
-    switch_was_on: bool,
-    switch_dragged: bool,
-    switch_grab_x: f32,
+    pub switch: GlassSwitch,
     menu_grab: Option<Vec2>,
     pub knobs: [Droplet; 5],
     slider_delta: [f32; 5],
@@ -160,10 +137,7 @@ impl Lab {
             merge: at(0.),
             morph: at(0.),
             switch_mix: at(0.),
-            switch: at(1.),
-            switch_was_on: true,
-            switch_dragged: false,
-            switch_grab_x: 0.,
+            switch: GlassSwitch::new(true),
             menu_grab: None,
             knobs: [Droplet::default(); 5],
             slider_delta: [0.; 5],
@@ -270,7 +244,7 @@ impl Lab {
         let pressure = 1. + (2.8 / 11.) * self.grip[i].value;
         let motion = self.knobs[i].sample();
         let stretch = 1. + motion.strain.x + motion.flow.x.abs() * 0.6;
-        slider_thumb(
+        Slider::thumb_rect(
             rail,
             KNOB * pressure * Vec2::new(stretch, stretch.recip()),
             value,
@@ -344,6 +318,7 @@ impl Lab {
             menu,
             slide,
             pose.flow,
+            self.switch.deformation(),
         )
     }
     pub fn playing(&self) -> bool {
@@ -465,7 +440,7 @@ impl Lab {
             }
             Hit::Switch => {
                 self.auto = false;
-                self.set_switch(self.switch.target < 0.5);
+                self.set_switch(!self.switch.preview());
             }
             Hit::Tile(_) | Hit::Mixer | Hit::Level(_) => {
                 self.auto = false;
@@ -499,13 +474,16 @@ impl Lab {
         }
     }
     fn set_switch(&mut self, on: bool) {
-        self.switch
-            .animate_to(on as u8 as f32, Spring::new(0.43, 0.33));
+        self.switch.set_value(on);
     }
     pub fn cancel_drag(&mut self) {
         self.menu_grab = None;
         match self.drag.take() {
-            Some((Hit::Switch, _)) => self.set_switch(self.switch_was_on),
+            Some((Hit::Switch, _)) => {
+                self.switch.interact(self.layout.track(), Event::Cancel);
+            }
+            Some((Hit::Seek, _)) => self.showcase_cancel(),
+            Some((Hit::Level(i), _)) => self.level_interact(i, Event::Cancel),
             Some((Hit::Tab(_), _)) => self.tab.cancel(),
             Some((Hit::Mode(_), _)) => self.mode.cancel(),
             _ => {}
@@ -514,6 +492,12 @@ impl Lab {
     pub fn release(&mut self) {
         let drag = self.drag.take();
         match drag {
+            Some((Hit::Switch, _)) => {
+                self.switch
+                    .interact(self.layout.track(), Event::Release(self.cursor));
+            }
+            Some((Hit::Seek, _)) => self.showcase_release(),
+            Some((Hit::Level(i), _)) => self.level_interact(i, Event::Release(self.cursor)),
             Some((Hit::Tab(_), _)) => {
                 if let Some(i) = self.tab.release()
                     && i != self.active
@@ -532,13 +516,6 @@ impl Lab {
         }
         if matches!(drag, Some((Hit::Menu, _))) && self.menu_grab.take().is_some() {
             self.activate(Hit::Menu);
-        }
-        if let Some((Hit::Switch, _)) = drag {
-            if !self.switch_dragged {
-                self.set_switch(!self.switch_was_on);
-            } else {
-                self.set_switch(self.switch.target >= 0.5);
-            }
         }
     }
     pub fn press(&mut self) {
@@ -565,27 +542,19 @@ impl Lab {
         }
         match h {
             Some(Hit::Seek) => self.showcase_press(),
-            Some(hit @ Hit::Level(i)) => {
-                self.activate(hit);
-                let rail = self.quick.rail(i, self.layout, self.hidden);
-                let (drag, value) = self.quick.grab(i, rail, p);
-                self.drag = Some((hit, drag));
-                self.quick.adjust(i, value);
-            }
+            Some(Hit::Level(i)) => self.level_interact(i, Event::Press(p)),
             Some(Hit::Switch) => {
                 self.frozen = false;
                 self.auto = false;
-                self.switch_was_on = self.switch.target >= 0.5;
-                self.switch_dragged = false;
-                // Keep the grabbed point under the pointer. The bare track
-                // still seeks directly to the pointer on drag.
-                let grab = self
+                // The live switch may still be morphing out of another scene.
+                let thumb = self
                     .targets
                     .iter()
-                    .find(|(rect, hit)| *hit == Hit::Switch && self.surface(*rect).contains(p))
-                    .map_or(Vec2::ZERO, |(rect, _)| p - rect.center());
-                self.switch_grab_x = grab.x;
-                self.fluid.grip_thumb(grab);
+                    .find(|(_, hit)| *hit == Hit::Switch)
+                    .map(|(rect, _)| self.surface(*rect))
+                    .unwrap_or_else(|| self.switch.thumb(self.layout.track()));
+                self.switch
+                    .interact_with_thumb(self.layout.track(), Event::Press(p), thumb);
                 self.drag = Some((Hit::Switch, p));
             }
             Some(Hit::Lens) => {
@@ -604,7 +573,7 @@ impl Lab {
             Some(hit @ Hit::Slider(i)) => {
                 let rail = self.material_rail(i);
                 let v = Self::slider_values(self.material())[i];
-                let (drag, value) = slider_grab(rail, self.material_thumb(i, rail, v), v, p);
+                let (drag, value) = Slider::grab(rail, self.material_thumb(i, rail, v), v, p);
                 self.drag = Some((hit, drag));
                 self.adjust(i, value);
             }
@@ -681,18 +650,16 @@ impl Lab {
                     self.tab.drag_to(track.index(p.x), track.count);
                 }
                 Hit::Mode(_) => self.mode.drag_to(self.mode_track().index(p.x), 2),
-                Hit::Seek => self.show.set((p.x - offset.x) / offset.y),
-                Hit::Level(i) => self.quick.adjust(i, (p.x - offset.x) / offset.y),
+                Hit::Seek => self.showcase_move(p),
+                Hit::Level(i) => self.level_interact(i, Event::Move(p)),
                 Hit::Slider(i) => self.adjust(i, (p.x - offset.x) / offset.y),
                 Hit::Lens => self.aim(p - offset),
                 Hit::Menu if self.menu_grab.is_none_or(|start| p.distance(start) >= 5.) => {
                     self.menu_grab = None;
                     self.move_menu(p - offset);
                 }
-                Hit::Switch if self.switch_dragged || (p.x - offset.x).abs() >= 5. => {
-                    self.switch_dragged = true;
-                    let t = 0.5 + (p.x - self.switch_grab_x - self.layout.center.x) / (TRAVEL * 2.);
-                    self.switch.animate_to(t.clamp(0., 1.), Spring::INTERACTIVE);
+                Hit::Switch => {
+                    self.switch.interact(self.layout.track(), Event::Move(p));
                 }
                 _ => {}
             }
@@ -721,9 +688,9 @@ impl Lab {
                 lab.auto,
                 lab.lens[0].target,
                 lab.lens[1].target,
-                lab.switch.target,
+                lab.switch.target(),
                 lab.quick.stick_target(),
-                lab.show.position.target,
+                lab.show.slider.preview(),
             )
         };
         let before = targets(self);
@@ -909,17 +876,12 @@ impl Lab {
         }
 
         let pressed = self.drag.map(|(hit, _)| hit);
-        let level = match pressed {
-            Some(Hit::Level(i)) => Some(i),
-            _ => None,
-        };
         let old_velocity = Vec2::new(self.lens[0].velocity, self.lens[1].velocity);
-        let old_switch = self.switch.velocity;
         let mut moving = self.auto
             | (self.active == 4
                 && self
                     .quick
-                    .advance(dt, level, self.pad_focus && self.focus.is_none()))
+                    .advance(dt, self.pad_focus && self.focus.is_none()))
             | self.lens[0].step(dt)
             | self.lens[1].step(dt)
             | self.merge.step(dt)
@@ -938,7 +900,6 @@ impl Lab {
             self.position() - self.layout.center,
             velocity.clamp_length_max(3200.),
             self.merge.value.max(0.),
-            0.5 * (old_switch + self.switch.velocity),
             pressed,
         );
         for (i, pulse) in self.grip.iter_mut().enumerate() {
@@ -1255,10 +1216,10 @@ mod tests {
         lab.move_to(center + Vec2::X * (TRAVEL - 88.));
         lab.press();
         lab.move_to(center + Vec2::X * (TRAVEL - 96.));
-        assert!((lab.switch.target - (1. - 8. / (2. * TRAVEL))).abs() < 0.001);
+        assert!((lab.switch.target() - (1. - 8. / (2. * TRAVEL))).abs() < 0.001);
         lab.move_to(center - Vec2::X * 30.);
         lab.release();
-        assert_eq!(lab.switch.target, 1.);
+        assert_eq!(lab.switch.target(), 1.);
     }
 
     #[test]
@@ -1276,21 +1237,21 @@ mod tests {
         lab.move_to(center);
         lab.press();
         lab.release();
-        assert_eq!(lab.switch.target, 0.);
+        assert_eq!(lab.switch.target(), 0.);
         lab.press();
         lab.move_to(center + Vec2::new(95., 0.));
-        assert!(lab.switch.target > 0.5 && lab.switch.target < 1.);
+        assert!(lab.switch.target() > 0.5 && lab.switch.target() < 1.);
         lab.cancel_drag();
-        assert_eq!(lab.switch.target, 0.);
+        assert_eq!(lab.switch.target(), 0.);
         lab.move_to(center);
         lab.press();
         lab.move_to(center + Vec2::new(80., 0.));
         lab.release();
-        assert_eq!(lab.switch.target, 1.);
+        assert_eq!(lab.switch.target(), 1.);
         lab.command(Action::Confirm);
-        assert_eq!(lab.switch.target, 0.);
+        assert_eq!(lab.switch.target(), 0.);
         lab.command(Action::Move(0.9, 0.));
-        assert_eq!(lab.switch.target, 1.);
+        assert_eq!(lab.switch.target(), 1.);
     }
     #[test]
     fn menu_reversal_keeps_the_same_surface() {

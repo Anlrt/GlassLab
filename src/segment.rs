@@ -76,7 +76,7 @@ impl SegmentedMotion {
     /// frames. Returns a selection only once for a given grab.
     pub fn release(&mut self) -> Option<usize> {
         self.grab_offset?;
-        let selection = self.position.target.round() as usize;
+        let selection = self.preview();
         self.select(selection);
         Some(selection)
     }
@@ -84,6 +84,28 @@ impl SegmentedMotion {
     /// Return to the last committed selection.
     pub fn cancel(&mut self) {
         self.select(self.selection);
+    }
+
+    /// Last committed choice. A drag changes only the preview until release.
+    pub fn selection(&self) -> usize {
+        self.selection
+    }
+
+    /// Choice that would be committed by releasing now, even between frames.
+    pub fn preview(&self) -> usize {
+        if self.grab_offset.is_some() {
+            self.position.target.round() as usize
+        } else {
+            self.selection
+        }
+    }
+
+    /// Remove all transient motion while preserving the current drag target
+    /// and offset. A later cancel can still restore the committed selection.
+    pub(crate) fn settle(&mut self) {
+        self.position.snap(self.position.target);
+        self.pressure.snap(0.);
+        self.surface = None;
     }
 
     /// Smooth position in segment units. It can overshoot briefly.

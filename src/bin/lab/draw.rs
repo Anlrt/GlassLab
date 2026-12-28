@@ -1,4 +1,4 @@
-use super::model::{Hit, Lab, TRAVEL};
+use super::model::{Hit, Lab};
 use glass_lab::{
     Profile,
     optics::{Glass, Material, Rect, Scene, Shape, Vec2},
@@ -468,33 +468,16 @@ impl Lab {
     fn sample(&mut self, f: &mut Drawing) {
         let c = &mut f.ink;
         let l = self.layout;
-        let (x, y) = (l.center.x, l.center.y);
         let p = self.position() + self.fluid.offset();
         // A single contour survives every tab change, including mid-flight reversals.
         let morph = self.morph.value.clamp(0., 1.);
         let slide = self.switch_mix.value.clamp(0., 1.);
-        let switch = self.switch.value;
         // The entire track is ordinary vector ink. Glass samples its real colors
         // after it has been painted, including the two state symbols.
         let track = l.track();
         let s = if slide > 0.001 {
-            let rail = &mut f.underlay;
-            let opacity = slide * slide;
-            let on = switch.clamp(0., 1.);
-            rail.fill(track, 74., Ink(0x071832, 0.93 * opacity));
-            rail.fill(track, 74., Ink(0x12d6ae, opacity * on));
-            rail.line(
-                [x - TRAVEL, y - 18.],
-                [x - TRAVEL, y + 18.],
-                7.,
-                Ink(0xf3ffff, opacity * 0.88 * on),
-            );
-            rail.outline(
-                box_at(x + TRAVEL, y, 40., 40.),
-                20.,
-                6.,
-                Ink(0xf3ffff, opacity * 0.86 * (1. - on)),
-            );
+            self.switch
+                .paint_track(&mut f.underlay, track, slide * slide);
             &mut f.accents
         } else {
             &mut f.scene
@@ -503,11 +486,11 @@ impl Lab {
         let merge = self.merge.value.max(0.);
         let d = self.fluid.diameter(merge, p - l.center);
         let menu = self.menu_shape().rect;
-        let dest = Vec2::new(x + (switch * 2. - 1.) * TRAVEL, y);
-        let u = (p + menu.center() * morph).lerp(dest, slide);
+        let thumb = self.switch.thumb_rect(track);
+        let u = (p + menu.center() * morph).lerp(thumb.center(), slide);
         let mix = |from: f32, to: f32| from + (to - from) * morph;
-        let width = mix(d, menu.width) * (1. - slide) + super::fluid::THUMB.x * slide;
-        let height = mix(d, menu.height) * (1. - slide) + super::fluid::THUMB.y * slide;
+        let width = mix(d, menu.width) * (1. - slide) + thumb.width * slide;
+        let height = mix(d, menu.height) * (1. - slide) + thumb.height * slide;
         let r = box_at(u.x, u.y, width, height);
         let m = self.material();
         let base = Material {

@@ -233,12 +233,16 @@ pub struct Layer {
 pub struct Scene {
     pub light_degrees: f32,
     layers: Vec<Layer>,
+    // Keep the part vectors of last frame's peers for the next build.
+    // Only the active prefix is valid for this frame.
+    active: usize,
 }
 impl Default for Scene {
     fn default() -> Self {
         Self {
             light_degrees: -34.,
             layers: Vec::new(),
+            active: 0,
         }
     }
 }
@@ -255,13 +259,29 @@ impl Scene {
     /// The first visible part supplies the material. The container owns the Z order.
     /// Only use this ID with the scene that issued it.
     pub fn add_container(&mut self, spacing: f32, z: i32) -> ContainerId {
-        let id = ContainerId(self.layers.len());
-        self.layers.push(Layer {
-            z,
-            spacing: spacing.clamp(0., 512.),
-            parts: Vec::new(),
-        });
+        let id = ContainerId(self.active);
+        self.active += 1;
+        let spacing = spacing.clamp(0., 512.);
+        if let Some(layer) = self.layers.get_mut(id.0) {
+            layer.z = z;
+            layer.spacing = spacing;
+            layer.parts.clear();
+        } else {
+            self.layers.push(Layer {
+                z,
+                spacing,
+                parts: Vec::new(),
+            });
+        }
         id
+    }
+
+    #[cfg(feature = "drawing")]
+    pub(crate) fn reset(&mut self) {
+        // Release surplus part arrays after one smaller frame.
+        self.layers.truncate(self.active);
+        self.active = 0;
+        self.light_degrees = Self::default().light_degrees;
     }
     /// Collapsed geometry during transitions contributes neither glass nor a shadow.
     pub fn add(&mut self, glass: Glass) {
@@ -270,22 +290,28 @@ impl Scene {
             return;
         }
         if let Some(id) = glass.group {
-            self.layers[id.0].parts.push(glass);
+            self.layers[..self.active][id.0].parts.push(glass);
         } else {
-            self.layers.push(Layer {
-                z: glass.z,
-                spacing: 0.,
-                parts: vec![glass],
-            });
+            let id = self.add_container(0., glass.z);
+            let parts = &mut self.layers[id.0].parts;
+            if parts.capacity() == 0 {
+                parts.reserve_exact(1);
+            }
+            parts.push(glass);
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.layers.iter().all(|l| l.parts.is_empty())
+        self.layers[..self.active]
+            .iter()
+            .all(|l| l.parts.is_empty())
     }
     /// Stable paint order, including for overlapping peers.
     pub fn layers(&self) -> Vec<&Layer> {
-        let mut order: Vec<_> = self.layers.iter().filter(|l| !l.parts.is_empty()).collect();
+        let mut order: Vec<_> = self.layers[..self.active]
+            .iter()
+            .filter(|l| !l.parts.is_empty())
+            .collect();
         order.sort_by_key(|layer| layer.z);
         order
     }
@@ -294,9 +320,10 @@ impl Scene {
     // sorting it in that case, without changing the order of equal-Z peers.
     #[cfg(feature = "drawing")]
     pub(crate) fn paint_order(&self) -> impl Iterator<Item = &Layer> {
-        let sorted = self.layers.is_sorted_by_key(|layer| layer.z);
+        let active = &self.layers[..self.active];
+        let sorted = active.is_sorted_by_key(|layer| layer.z);
         let ordered = if sorted { Vec::new() } else { self.layers() };
-        let direct = if sorted { self.layers.as_slice() } else { &[] };
+        let direct = if sorted { active } else { &[] };
         direct.iter().filter(|l| !l.parts.is_empty()).chain(ordered)
     }
 }

@@ -1,11 +1,11 @@
 //! Local simulation only. All settings live with the current Lab instance.
 use super::{
     draw::{MINT, WHITE, box_at, icon},
-    model::{Hit, Lab, Layout, slider_grab, slider_thumb},
+    model::{Hit, Lab, Layout},
     pad::Action,
 };
 use glass_lab::{
-    fluid::Droplet,
+    controls::{Event, GlassPanel, GlassTile, Paint, Slider},
     optics::{Animated, Color, Glass, Material, Rect, Shape, Spring, Vec2},
     view::{Canvas, Drawing, Ink},
 };
@@ -28,6 +28,7 @@ const GUTTER: f32 = 28.;
 const FULL_WIDTH: f32 = PANEL_WIDTH - 2. * GUTTER;
 const TILE_GAP: f32 = 12.;
 const TILE_WIDTH: f32 = (FULL_WIDTH - 2. * TILE_GAP) / 3.;
+#[cfg(test)]
 const TILE_RADIUS: f32 = 28.;
 const TILE_Y: f32 = 117.;
 const ICON_X: f32 = 44.;
@@ -75,10 +76,15 @@ fn knob_size(index: usize) -> Vec2 {
     }
 }
 
+// The tap target includes a small margin around the visible endpoints.
+// The public control still maps 0..=1 to the actual rail.
+fn level_bounds(rail: Rect) -> Rect {
+    box_at(rail.center().x, rail.center().y, rail.width, 38.)
+}
+
 pub struct Quick {
-    levels: [Animated; 5],
-    tiles: [Animated; 3],
-    knobs: [Droplet; 5],
+    levels: [Slider; 5],
+    tiles: [GlassTile<'static>; 3],
     mixer: Animated,
     selected: Hit,
     marker: [Animated; 4],
@@ -88,9 +94,17 @@ impl Default for Quick {
     fn default() -> Self {
         let at = |v| Animated::new(v, Spring::SNAPPY);
         Self {
-            levels: [0.76, 0.58, 0.82, 0.36, 0.64].map(at),
-            tiles: [1., 1., 0.].map(at),
-            knobs: [Droplet::default(); 5],
+            levels: std::array::from_fn(|i| {
+                Slider::new([0.76, 0.58, 0.82, 0.36, 0.64][i])
+                    .accent(COLORS[i])
+                    .thumb_size(knob_size(i))
+                    .track_height(rail_box(i).height)
+            }),
+            tiles: [
+                GlassTile::new("Wi-Fi", true).status("Выкл.", "Home"),
+                GlassTile::new("Bluetooth", true).status("Выкл.", "DualSense"),
+                GlassTile::new("HDR", false),
+            ],
             mixer: at(0.),
             selected: Hit::Level(1),
             marker: Self::marker_target(Hit::Level(1)).map(at),
@@ -105,8 +119,8 @@ impl Quick {
     }
     pub fn stick_target(&self) -> Option<f32> {
         match self.selected {
-            Hit::Level(i) => Some(self.levels[i].target),
-            Hit::Tile(i) => Some(self.tiles[i].target),
+            Hit::Level(i) => Some(self.levels[i].preview()),
+            Hit::Tile(i) => Some(self.tiles[i].value() as u8 as f32),
             _ => None,
         }
     }
@@ -118,16 +132,15 @@ impl Quick {
     pub fn activate(&mut self, hit: Hit) {
         self.selected = hit;
         match hit {
-            Hit::Tile(i) => {
-                let t = &mut self.tiles[i];
-                t.animate_to(1. - t.target, Spring::new(0.36, 0.35));
-            }
+            Hit::Tile(i) => self.tiles[i].toggle(),
             Hit::Mixer => self.expand(!self.open()),
             _ => {}
         }
     }
     pub fn adjust(&mut self, i: usize, value: f32) {
-        self.levels[i].animate_to(value.clamp(0., 1.), Spring::INTERACTIVE);
+        if !self.levels[i].pressed() {
+            self.levels[i].set_value(value);
+        }
     }
     pub fn demo(&mut self, time: f32) {
         let t = time % 8.;
@@ -142,7 +155,7 @@ impl Quick {
         };
         self.selected = Hit::Level(index);
         self.adjust(index, 0.52 + 0.36 * (t * 3.2).sin());
-        self.tiles[2].animate_to((1.7..5.5).contains(&t) as u8 as f32, Spring::SNAPPY);
+        self.tiles[2].set_value((1.7..5.5).contains(&t));
     }
     // Panel-local centre and size. Retarget all four springs without
     // snapping when a second navigation input arrives during the first.
@@ -195,7 +208,7 @@ impl Quick {
         (box_at(panel.x + x, panel.y + y, w, h), speed * 0.048)
     }
 
-    pub fn advance(&mut self, dt: f32, pressed_level: Option<usize>, show_focus: bool) -> bool {
+    pub fn advance(&mut self, dt: f32, show_focus: bool) -> bool {
         let mut moving = self.mixer.step(dt);
         if show_focus {
             for (motion, target) in self
@@ -218,33 +231,10 @@ impl Quick {
         for tile in &mut self.tiles {
             moving |= tile.step(dt);
         }
-        // The springs store fractions. Shape response uses speed along the
-        // actual rail in logical points/s, independent of screen DPI.
-        for (i, (motion, drop)) in self.levels.iter_mut().zip(&mut self.knobs).enumerate() {
-            moving |= motion.step(dt);
-            let velocity = Vec2::X * ((rail_box(i).width - knob_size(i).x) * motion.velocity);
-            let pressure = if pressed_level == Some(i) { 1. } else { 0. };
-            moving |= drop.step(dt, knob_size(i), velocity, pressure);
+        for (i, slider) in self.levels.iter_mut().enumerate() {
+            moving |= slider.step_in(level_bounds(rail_box(i)), dt);
         }
         moving
-    }
-
-    fn thumb(&self, i: usize, rail: Rect, opacity: f32) -> Rect {
-        // Keep the pressure and velocity response without a glass pass.
-        // The deformation follows the rail, so the value stays under the grab.
-        let pose = self.knobs[i].sample();
-        let stretch = (1. + 2. * pose.strain.x).clamp(0.9, 1.2);
-        let size = knob_size(i) * Vec2::new(stretch, stretch.recip()) * pose.scale * opacity;
-        slider_thumb(rail, size, self.levels[i].value)
-    }
-
-    pub(super) fn grab(&self, i: usize, rail: Rect, p: Vec2) -> (Vec2, f32) {
-        slider_grab(
-            rail,
-            self.thumb(i, rail, 1.),
-            self.levels[i].value.clamp(0., 1.),
-            p,
-        )
     }
 
     fn panel(&self, layout: Layout, hidden: bool) -> Rect {
@@ -267,6 +257,21 @@ impl Quick {
 }
 
 impl Lab {
+    pub(super) fn level_interact(&mut self, i: usize, event: Event) {
+        let bounds = level_bounds(self.quick.rail(i, self.layout, self.hidden));
+        if let Event::Press(mut p) = event {
+            let hit = Hit::Level(i);
+            self.activate(hit);
+            p.x = p.x.clamp(bounds.x, bounds.x + bounds.width);
+            self.quick.levels[i].interact(bounds, Event::Press(p));
+            if self.quick.levels[i].pressed() {
+                self.drag = Some((hit, Vec2::ZERO));
+            }
+        } else {
+            self.quick.levels[i].interact(bounds, event);
+        }
+    }
+
     /// Up/down traverses the visible rows, then the material inspector.
     pub fn quick_command(&mut self, a: Action) -> bool {
         use Action::*;
@@ -294,17 +299,23 @@ impl Lab {
             Left | Right => {
                 let right = a == Right;
                 match q.selected {
-                    Hit::Tile(i) => q.tiles[i].animate_to(right as u8 as f32, Spring::SNAPPY),
+                    Hit::Tile(i) => q.tiles[i].set_value(right),
                     Hit::Level(i) => {
-                        q.adjust(i, q.levels[i].target + if right { 0.05 } else { -0.05 })
+                        let bounds = level_bounds(rail_box(i));
+                        let slider = &mut q.levels[i];
+                        if !slider.pressed() {
+                            slider.interact(bounds, Event::Focus(true));
+                            slider.interact(bounds, Event::Step(if right { 1 } else { -1 }));
+                            slider.interact(bounds, Event::Focus(false));
+                        }
                     }
                     Hit::Mixer => q.expand(right),
                     _ => return false,
                 }
             }
             Move(x, _) if !self.frozen && x.abs() > 0.1 => match q.selected {
-                Hit::Level(i) => q.adjust(i, q.levels[i].target + x * 0.008),
-                Hit::Tile(i) => q.tiles[i].animate_to((x > 0.) as u8 as f32, Spring::SNAPPY),
+                Hit::Level(i) => q.adjust(i, q.levels[i].value() + x * 0.008),
+                Hit::Tile(i) => q.tiles[i].set_value(x > 0.),
                 _ => return false,
             },
             _ => return false,
@@ -317,8 +328,6 @@ impl Lab {
     fn level(&mut self, i: usize, c: &mut Canvas, opacity: f32) {
         let rail = self.quick.rail(i, self.layout, self.hidden);
         let y = rail.center().y;
-        let level = self.quick.levels[i];
-        let value = level.value.clamp(0., 1.);
         let app = i >= 2;
         let color = Ink(COLORS[i], opacity);
         let panel = self.quick.panel(self.layout, self.hidden);
@@ -335,19 +344,7 @@ impl Lab {
             let symbol = ["sun", "volume", "", "web", "chat"][i];
             icon(c, symbol, x, y, if app { 23. } else { 31. }, color);
         }
-        c.fill(rail, rail.height * 0.5, Ink(0xbfd9f8, 0.22 * opacity));
-        if value > 0. {
-            c.fill(
-                Rect {
-                    width: rail.width * value,
-                    ..rail
-                },
-                rail.height.min(rail.width * value) * 0.5,
-                color,
-            );
-        }
-        let thumb = self.quick.thumb(i, rail, opacity);
-        c.fill(thumb, thumb.height * 0.5, Ink(WHITE.0, opacity));
+        self.quick.levels[i].paint_reveal(c, level_bounds(rail), opacity);
         if !app || self.quick.open() && opacity > 0.8 {
             self.targets.push((
                 box_at(rail.center().x, y, rail.width + 46., 38.),
@@ -357,33 +354,9 @@ impl Lab {
     }
 
     fn tile(&mut self, i: usize, c: &mut Canvas, r: Rect) {
-        let x = r.x + ICON_X;
-        let y = r.center().y;
-        let on = self.quick.tiles[i].value.clamp(0., 1.);
-        if on > 0. {
-            c.dot(x, y, TILE_RADIUS, Ink(MINT.0, on));
-        }
-        let ink = if on > 0.25 { Ink(0x072331, 1.) } else { WHITE };
-        let size = 28. - 3. * (on * std::f32::consts::PI).sin();
-        icon(c, ["wifi", "bluetooth", "hdr"][i], x, y, size, ink);
-        let left = x + TILE_RADIUS + 12.;
-        // The connection names are local demo values, like the mixer apps.
-        if let Some(&(title, name)) = [("Wi-Fi", "Home"), ("Bluetooth", "DualSense")].get(i) {
-            c.text(title, [left, y - 12.], 16., WHITE, true, 0.);
-            // Fade through the midpoint so the two names never overlap.
-            let status = if on >= 0.5 { name } else { "Выкл." };
-            let opacity = (2. * on - 1.).abs();
-            c.text(
-                status,
-                [left, y + 10.],
-                15.,
-                Ink(0xd3e0f6, opacity),
-                false,
-                0.,
-            );
-        } else {
-            c.text("HDR", [left, y - 1.], 19., WHITE, true, 0.);
-        }
+        self.quick.tiles[i].paint_icon(c, r, |c, p, size, ink| {
+            icon(c, ["wifi", "bluetooth", "hdr"][i], p.x, p.y, size, ink);
+        });
         self.targets.push((r, Hit::Tile(i)));
     }
 
@@ -417,11 +390,11 @@ impl Lab {
         let x = p.x;
         let y = p.y;
         let mut m = self.material();
-        m.dim = 0.62 - 0.24 * self.quick.levels[0].value;
+        m.dim = 0.62 - 0.24 * self.quick.levels[0].fraction();
         m.frost = m.frost.max(14.);
-        m.specular = (m.specular + self.quick.tiles[2].value * 0.3).min(1.);
+        m.specular = (m.specular + self.quick.tiles[2].position() * 0.3).min(1.);
         f.scene
-            .add(Glass::new(p).shape(Shape::Rounded(44.)).material(m));
+            .add(GlassPanel::new().radius(44.).material(m).surface(p));
         f.underlay.fill(p, 44., Ink(0x061328, 0.29));
         f.ink.text(
             "Быстрые настройки",
@@ -435,27 +408,13 @@ impl Lab {
         f.ink.text("Демо", [x + 518., y + 44.], 16., MINT, true, 0.);
         let tiles: [Rect; 3] = std::array::from_fn(|i| {
             let r = within(p, tile_box(i));
-            let off = 1. - self.quick.tiles[i].value.clamp(0., 1.);
-            if off > 0. {
-                // Inset the matte circle in the frosted base, before the clear
-                // enclosure. All five enclosures share one sharp upper pass.
-                let cx = r.x + ICON_X;
-                let cy = r.center().y;
-                if self.layered {
-                    let mut badge = Material::clear();
-                    badge.frost = m.frost.max(18.);
-                    badge.dim = 0.32;
-                    badge.depth = 8.;
-                    badge.specular = 0.34 * off;
-                    badge.shadow.opacity = 0.;
-                    badge.tint = Some(Color::hex(0xd7faff).with_alpha(0.18));
-                    let size = TILE_RADIUS * 2.;
-                    f.scene
-                        .add(Glass::new(box_at(cx, cy, size, size)).material(badge));
-                } else {
-                    f.underlay
-                        .dot(cx, cy, TILE_RADIUS, Ink(0xc3ebff, 0.18 * off));
+            let tile = &self.quick.tiles[i];
+            if self.layered {
+                if let Some(badge) = tile.badge(r, m.frost) {
+                    f.scene.add(badge);
                 }
+            } else {
+                tile.paint_base(&mut f.underlay, r);
             }
             plate(f, self.layered, r);
             r
@@ -559,8 +518,8 @@ mod tests {
         let knobs = |lab: &mut Lab| {
             assert!(lab.draw("DX12").layers.is_empty());
             [0, 1].map(|i| {
-                lab.quick
-                    .thumb(i, lab.quick.rail(i, lab.layout, lab.hidden), 1.)
+                let rail = lab.quick.rail(i, lab.layout, lab.hidden);
+                lab.quick.levels[i].thumb(level_bounds(rail)).rect
             })
         };
         let [brightness, volume] = knobs(&mut lab);
@@ -571,7 +530,7 @@ mod tests {
         assert_eq!(other, brightness);
         let fill = |r: Rect| r.x + 0.58 * r.width;
         assert!((fill(held) - fill(volume)).abs() < 0.001);
-        assert_eq!(lab.quick.levels[1].target, 0.58);
+        assert_eq!(lab.quick.levels[1].preview(), 0.58);
         assert!((held.width - volume.width).abs() > 0.01);
         lab.release();
         settle(&mut lab);
@@ -582,39 +541,68 @@ mod tests {
     }
 
     #[test]
+    fn mixer_pointer_capture_previews_and_cancels_without_changing_levels() {
+        let mut lab = Lab::new((1600, 900));
+        lab.activate(Hit::Tab(4));
+        lab.activate(Hit::Mixer);
+        settle(&mut lab);
+        for i in 0..5 {
+            lab.draw("DX12");
+            let rail = lab.quick.rail(i, lab.layout, lab.hidden);
+            let bounds = level_bounds(rail);
+            let start = lab.quick.levels[i].value();
+            let thumb = lab.quick.levels[i].thumb(bounds).rect;
+            let p = thumb.center() + Vec2::X * (thumb.width * 0.3);
+            lab.move_to(p);
+            lab.press();
+            assert!(lab.quick.levels[i].pressed());
+            assert_eq!(lab.quick.levels[i].preview(), start);
+            lab.update(0.1);
+            lab.move_to(p + Vec2::X * (rail.width - thumb.width) * 0.1);
+            assert!((lab.quick.levels[i].preview() - start - 0.1).abs() < 0.0001);
+            assert_eq!(lab.quick.levels[i].value(), start);
+            lab.cancel_drag();
+            lab.release();
+            assert!(!lab.quick.levels[i].pressed());
+            assert_eq!(lab.quick.levels[i].preview(), start);
+            assert_eq!(lab.quick.levels[i].value(), start);
+        }
+    }
+
+    #[test]
     fn each_control_responds_to_its_own_travel_and_rest_size() {
         let mut q = Quick::default();
         let dt = 1. / 240.;
-        assert!(!q.advance(dt, None, false));
+        assert!(!q.advance(dt, false));
         q.activate(Hit::Mixer);
         q.activate(Hit::Tile(2));
         // Matching fractional distances on the two different length rails.
         for i in [0, 2] {
-            q.adjust(i, q.levels[i].target - 0.08);
+            q.adjust(i, q.levels[i].value() - 0.08);
         }
-        let strain = |d: &Droplet| d.sample().strain;
+        let strain = |s: &Slider| s.deformation().strain;
         let mut difference = 0_f32;
         for _ in 0..60 {
-            q.advance(dt, None, false);
-            difference = difference.max(strain(&q.knobs[0]).distance(strain(&q.knobs[2])));
-            assert_eq!(strain(&q.knobs[1]), Vec2::ZERO);
+            q.advance(dt, false);
+            difference = difference.max(strain(&q.levels[0]).distance(strain(&q.levels[2])));
+            assert_eq!(strain(&q.levels[1]), Vec2::ZERO);
         }
         assert!(difference > 0.0001);
         for _ in 0..480 {
-            q.advance(dt, None, false);
+            q.advance(dt, false);
         }
-        assert!(!q.advance(dt, None, false));
-        for drop in &q.knobs {
-            assert_eq!(strain(drop), Vec2::ZERO);
+        assert!(!q.advance(dt, false));
+        for slider in &q.levels {
+            assert_eq!(strain(slider), Vec2::ZERO);
         }
     }
 
     #[test]
     fn marker_reverses_without_teleporting() {
         let mut q = Quick::default();
-        q.advance(0.1, None, true);
+        q.advance(0.1, true);
         q.activate(Hit::Tile(2));
-        q.advance(0.06, None, true);
+        q.advance(0.06, true);
         let y = q.marker[1].value;
         let v = q.marker[1].velocity;
         assert!(y > TILE_Y && y < VOLUME_Y && v < 0.);
@@ -622,10 +610,10 @@ mod tests {
         assert!(flow.x > 0. && flow.y < 0.);
         assert!(r.height > q.marker[3].value);
         q.activate(Hit::Level(1));
-        q.advance(0., None, true);
+        q.advance(0., true);
         assert_eq!((q.marker[1].value, q.marker[1].velocity), (y, v));
         for _ in 0..90 {
-            q.advance(1. / 60., None, true);
+            q.advance(1. / 60., true);
         }
         assert_eq!(
             q.marker.map(|a| a.value),
@@ -731,12 +719,12 @@ mod tests {
                     lab.hit(Vec2::new(right + 22., disclose.y)),
                     Some(Hit::Level(1))
                 );
-                let initial = lab.quick.levels[1].target;
+                let initial = lab.quick.levels[1].value();
                 click(&mut lab, Hit::Mixer);
                 settle(&mut lab);
                 let open = lab.quick.panel(lab.layout, lab.hidden);
                 assert_eq!(open.height - panel.height, EXPANSION);
-                assert_eq!(lab.quick.levels[1].target, initial);
+                assert_eq!(lab.quick.levels[1].value(), initial);
                 lab.draw("DX12");
                 for i in 2..5 {
                     let rail = lab.quick.rail(i, lab.layout, lab.hidden);
@@ -766,9 +754,9 @@ mod tests {
         assert!(frame.is_layered());
         assert!(!lab.targets.iter().any(|&(_, h)| h == Hit::Level(2)));
         for i in 0..3 {
-            let on = lab.quick.tiles[i].target;
+            let on = lab.quick.tiles[i].value();
             click(&mut lab, Hit::Tile(i));
-            assert_eq!(lab.quick.tiles[i].target, 1. - on);
+            assert_eq!(lab.quick.tiles[i].value(), !on);
         }
         click(&mut lab, Hit::Mixer);
         settle(&mut lab);
@@ -779,17 +767,17 @@ mod tests {
             let rail = lab.quick.rail(i, lab.layout, lab.hidden);
             lab.move_to(rail.center());
             lab.press();
-            assert_eq!(lab.quick.levels[i].target, 0.5);
+            assert_eq!(lab.quick.levels[i].preview(), 0.5);
             lab.move_to(rail.center() - Vec2::X * rail.width);
-            assert_eq!(lab.quick.levels[i].target, 0.);
+            assert_eq!(lab.quick.levels[i].preview(), 0.);
             lab.move_to(rail.center() + Vec2::X * rail.width);
             lab.release();
-            assert_eq!(lab.quick.levels[i].target, 1.);
+            assert_eq!(lab.quick.levels[i].value(), 1.);
         }
         lab.command(Action::ToggleLayers);
         assert!(!lab.draw("DX12").is_layered());
         click(&mut lab, Hit::Level(4));
-        assert_eq!(lab.quick.levels[4].target, 0.5);
+        assert_eq!(lab.quick.levels[4].value(), 0.5);
         assert_eq!(lab.profile, glass_lab::Profile::default());
     }
 
@@ -801,10 +789,10 @@ mod tests {
         lab.command(Action::Up);
         assert_eq!(lab.quick.selected, Hit::Level(0));
         lab.command(Action::Left);
-        assert!(lab.quick.levels[0].target < 0.76);
+        assert!(lab.quick.levels[0].value() < 0.76);
         lab.command(Action::Up);
         lab.command(Action::Confirm);
-        assert_eq!(lab.quick.tiles[2].target, 1.);
+        assert!(lab.quick.tiles[2].value());
         lab.activate(Hit::Reset);
         lab.command(Action::Down);
         assert_eq!(lab.quick.selected, Hit::Mixer);
@@ -823,7 +811,7 @@ mod tests {
         assert_eq!(lab.quick.selected, Hit::Level(2));
         lab.command(Action::Down);
         lab.command(Action::Right);
-        assert!(lab.quick.levels[3].target > 0.36);
+        assert!(lab.quick.levels[3].value() > 0.36);
         lab.command(Action::Down);
         lab.command(Action::Down);
         assert_eq!(lab.focus, Some(0));

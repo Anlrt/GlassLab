@@ -94,6 +94,12 @@ pub struct Canvas {
     current_mask: u32,
 }
 impl Canvas {
+    pub(super) fn reset(&mut self) {
+        self.items.clear();
+        self.masks.clear();
+        self.current_mask = 0;
+    }
+
     /// Recolor the portion of the enclosed ink covered by one glass contour.
     /// The tint's alpha is the blend strength. Glyph and stroke coverage stay
     /// intact. Place this ink below the lens to refract the tinted contents.

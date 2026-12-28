@@ -23,6 +23,12 @@ The first build downloads dependencies. Use `.\build.ps1 -Offline` once Cargo ha
 
 The app prefers hardware DirectX 12. To try Vulkan, set `$env:WGPU_BACKEND = 'vulkan'` in a separate PowerShell session before launching. The app renders in SDR using sRGB and the Windows Segoe UI font. The interface is currently in Russian.
 
+## Try the controls
+
+Open `dist\GlassControls.exe` to try the [standalone settings panel](examples/controls.rs). Change its depth, blur, wallpaper, light angle and dispersion. The controls affect the example only. Use the pointer, arrow keys or a gamepad D-pad. Enter or the south button confirms a choice. Escape or the east button cancels a drag. **Reduce motion** removes interpolation without changing the other values.
+
+[Build your own panel](docs/controls.md) · [Control benchmark](docs/controls.md#control-benchmark)
+
 ## Try the scenes
 
 | Key | Scene | What to try |
@@ -54,6 +60,15 @@ glass-lab = { path = "../GlassLab", default-features = false, features = ["drawi
 | No default features | Material profiles (`Profile`), [`SegmentedMotion`](src/segment.rs), [transitions](src/transition.rs), [motion](src/fluid.rs), [optics](src/optics.rs) and a re-export of `wgpu` |
 | `drawing` | `view::Composition`, `view::Compositor`, `view::Renderer`, `view::Studio`, canvas, text and PNG capture |
 | `desktop` (default) | `drawing` plus the winit desktop app and Windows resources. SDL3 and XInput handling live in the app. |
+
+### Interactive controls
+
+`glass_lab::controls` provides `GlassSwitch`, `GlassSlider`, `Slider`, `SegmentedControl`, `GlassButton`, `GlassPanel`, `GlassMenu` and `GlassTile`. Use the input and animation APIs without default features. Enable `drawing` for `Paint` and `paint_controls`. The latter batches independent controls so they share optical passes. The host owns focus traversal and event delivery.
+
+```powershell
+cargo run --release --example controls
+cargo run --release --no-default-features --features drawing --example controls -- --preview controls.png
+```
 
 ### Apply a material
 

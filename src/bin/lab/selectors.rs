@@ -1,89 +1,9 @@
 //! Layout and painting shared by the scene strip and the material selector.
 use super::model::{Hit, Lab};
 use glass_lab::{
-    SegmentedMotion,
-    optics::{Glass, Material, Rect, Vec2},
-    view::{Canvas, Ink},
+    controls::SegmentTrack as Track,
+    optics::{Rect, Vec2},
 };
-
-#[derive(Clone, Copy)]
-pub(super) struct Track {
-    pub rect: Rect,
-    pub count: usize,
-    inset: Vec2,
-}
-
-impl Track {
-    pub fn span(self) -> f32 {
-        self.rect.width / self.count as f32
-    }
-
-    pub fn center(self, slot: f32) -> f32 {
-        self.rect.x + (slot + 0.5) * self.span()
-    }
-
-    pub fn index(self, x: f32) -> f32 {
-        (x - self.center(0.)) / self.span()
-    }
-
-    // The paint and hit test must use the same animated shape, including
-    // the part of the held lens which rises above the surrounding track.
-    fn lens(self, motion: &SegmentedMotion) -> Glass {
-        let pressure = motion.pressure();
-        let travel = motion.travel();
-        let wobble = motion.wobble();
-        let clarity = 1. - (1. - pressure) * (1. - travel).powi(2);
-        let width = self.span() - self.inset.x * 2.;
-        let height = self.rect.height - self.inset.y * 2.;
-        let shift = motion.velocity();
-        let shear = 0.095 * shift / shift.hypot(6.);
-        // Only a deliberate hold can extend outside the rail. Allow for the
-        // small shear at the rounded ends even when crossing several slots.
-        // A bounded position alone hides the spring at both end stops.
-        // Keep the delayed compression and rebound in the silhouette too.
-        let slide = width * (0.04 * travel + 0.175 * wobble);
-        let moving_h = height * (1. - 0.025 * travel - 0.105 * wobble);
-        let half = (width + slide + shear.abs() * moving_h) * 0.5;
-        let x = self
-            .center(motion.position())
-            .clamp(self.rect.x + half, self.rect.x + self.rect.width - half);
-        let size = Vec2::new(
-            width + slide * (1. - pressure * 0.38) + width * 0.40 * pressure,
-            moving_h + height * 0.56 * pressure,
-        );
-        let mut m = Material::clear();
-        // Let the rim refract the captions in transit. At rest the selected
-        // caption remains sharp even on a small, low-DPI display.
-        m.depth = 0.14 * height + 9. * clarity;
-        m.refraction = 0.12 + 0.70 * clarity;
-        m.specular = 0.44 + 0.12 * clarity;
-        m.dispersion = 0.24;
-        m.shadow.offset_y = 2. + pressure;
-        m.shadow.blur = 6. + 2. * pressure;
-        m.shadow.opacity = 0.24;
-        Glass::new(Rect::centered(Vec2::new(x, self.rect.center().y), size))
-            .flow(Vec2::X * shear)
-            .material(m)
-    }
-
-    pub fn paint(
-        self,
-        motion: &SegmentedMotion,
-        rails: &mut Canvas,
-        tint: Ink,
-        layered: bool,
-    ) -> Glass {
-        let glass = self.lens(motion);
-        let r = glass.rect;
-        let opacity = tint.1 * (1. - motion.pressure()) * (1. - motion.travel()).powi(2);
-        // Keep the simplified path visible when there is no optical surface.
-        let opacity = if layered { opacity } else { opacity.max(0.10) };
-        if opacity > 0.001 {
-            rails.fill(r, r.height * 0.5, Ink(tint.0, opacity));
-        }
-        glass
-    }
-}
 
 impl Lab {
     pub(super) fn tab_track(&self) -> Track {
@@ -133,6 +53,7 @@ impl Lab {
 mod tests {
     use super::*;
     use crate::{View, pad::Action};
+    use glass_lab::SegmentedMotion;
     use winit::keyboard::KeyCode;
 
     fn setup() -> Lab {

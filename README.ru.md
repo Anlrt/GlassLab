@@ -23,6 +23,12 @@ Glass Lab — рендерер стекла в реальном времени �
 
 Приложение отдаёт предпочтение аппаратному DirectX 12. Для проверки Vulkan задайте `$env:WGPU_BACKEND = 'vulkan'` в отдельном сеансе PowerShell перед запуском. Изображение выводится в SDR, цветовое пространство sRGB. Для текста используется шрифт Segoe UI из Windows. Интерфейс пока на русском языке.
 
+## Пример на публичном API
+
+Запустите `dist\GlassControls.exe`, чтобы открыть [отдельную панель настроек](examples/controls.rs). Меняйте глубину стекла, размытие, фон, направление света и дисперсию. Настройки влияют только на пример. Управляйте мышью, стрелками или крестовиной геймпада. Enter или нижняя кнопка подтверждает выбор, Escape или правая кнопка отменяет перетаскивание. **Reduce motion** отключает анимацию с сохранением остальных значений.
+
+[Как собрать свою панель](docs/controls.md) · [Замеры производительности](docs/controls.md#control-benchmark) (на английском)
+
 ## Демонстрационные сцены
 
 | Клавиша | Сцена | Что попробовать |
@@ -54,6 +60,15 @@ glass-lab = { path = "../GlassLab", default-features = false, features = ["drawi
 | Без стандартных функций | Профиль материала (`Profile`), [`SegmentedMotion`](src/segment.rs), [переходы](src/transition.rs), [движение](src/fluid.rs), [оптика](src/optics.rs) и реэкспорт `wgpu` |
 | `drawing` | `view::Composition`, `view::Compositor`, `view::Renderer`, `view::Studio`, холст, текст и сохранение в PNG |
 | `desktop` (по умолчанию) | `drawing`, оконное приложение на winit и ресурсы Windows. Обработка ввода SDL3 и XInput находится в приложении. |
+
+### Интерактивные компоненты
+
+В модуле `glass_lab::controls` доступны `GlassSwitch`, `GlassSlider`, `Slider`, `SegmentedControl`, `GlassButton`, `GlassPanel`, `GlassMenu` и `GlassTile`. Для обработки ввода и анимаций достаточно отключить стандартные функции Cargo. Включите `drawing` для отрисовки через `Paint` и `paint_controls`. Последняя функция объединяет независимые элементы в общие проходы. Приложение определяет порядок фокуса и передаёт события.
+
+```powershell
+cargo run --release --example controls
+cargo run --release --no-default-features --features drawing --example controls -- --preview controls.png
+```
 
 ### Применение материала
 

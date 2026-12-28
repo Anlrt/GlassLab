@@ -2,7 +2,15 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.4.2 · Unreleased
+## 0.5.0 · Unreleased
+
+- Added eight [public controls](docs/controls.md) with host-driven input and animation. Shared actions support pointer capture, directional repeats, activation, cancellation and focus loss. Value changes are separate from drag previews.
+- Added `paint_controls` for non-overlapping siblings and `Composition::reset` to reuse geometry and canvas buffers across frames.
+- Migrated the lab switch, Layers slider, panel tiles and mixer levels. The scene tabs, material selector and background menu share public geometry and motion with the new controls.
+- Added a standalone settings example with reduced motion and a shared SDL3/XInput host adapter. The library remains independent of the adapter.
+- Added a 10–500 switch benchmark, translated-group pixel tests and control CSVs to the Windows test bundle.
+
+## 0.4.2
 
 - Quick Settings uses equal-width capsules for Wi-Fi, Bluetooth and HDR. Wi-Fi and Bluetooth show a demo network or device on a second line. Active badges are solid mint and inactive badges are frosted.
 - Brightness and volume use centered tracks with icons on the left. The volume chevron reveals the mixer inline. Small slider handles in the panel, mixer and inspector use animated vector shapes.

@@ -5,7 +5,8 @@ use super::{
 };
 use glass_lab::{
     Morph, MotionGroup,
-    optics::{Animated, Color, Glass, Material, Rect, Shape, Spring, Vec2},
+    controls::MenuMarker,
+    optics::{Glass, Rect, Vec2},
     view::{Drawing, Ink},
 };
 
@@ -33,22 +34,11 @@ fn swatch(rgb: u32, amount: f32) -> u32 {
     (channel(16) << 16) | (channel(8) << 8) | channel(0)
 }
 
+#[derive(Default)]
 pub struct MenuMotion {
     children: MotionGroup<4>,
-    marker: Animated,
-    strength: Animated,
+    marker: MenuMarker,
     pub hovered: Option<u32>,
-}
-
-impl Default for MenuMotion {
-    fn default() -> Self {
-        Self {
-            children: MotionGroup::default(),
-            marker: Animated::new(0., Spring::SNAPPY),
-            strength: Animated::new(0., Spring::SNAPPY),
-            hovered: None,
-        }
-    }
 }
 
 impl Lab {
@@ -76,30 +66,15 @@ impl Lab {
         // The applied background owns its label color, never the hover lens.
         // Directional navigation and the scripted demo supply explicit focus.
         let row = demo.or(motion.hovered).or(self.selected_paper);
-        if open && let Some(row) = row {
-            if motion.strength.value <= 0.002 {
-                motion.marker.snap(row as f32);
-            }
-            motion
-                .marker
-                .animate_to(row as f32, Spring::new(0.31, 0.25));
-            motion.strength.animate_to(1., Spring::new(0.27, 0.4));
-        } else if motion.strength.target != 0. {
-            // Brake a moving lens where the pointer left it. Preserve its
-            // velocity for the first few frames of the closing animation.
-            motion
-                .marker
-                .animate_to(motion.marker.value, Spring::new(0.10, 0.));
-            motion.strength.animate_to(0., Spring::new(0.19, 0.));
-        }
+        motion
+            .marker
+            .target(row.filter(|_| open).map(|i| i as usize));
         let v = if self.active == 2 {
             velocity
         } else {
             Vec2::ZERO
         };
-        motion.marker.step(dt)
-            | motion.strength.step(dt)
-            | motion.children.advance(dt, &self.menu, v)
+        motion.marker.step(dt) | motion.children.advance(dt, &self.menu, v)
     }
 
     pub fn draw_menu(&mut self, f: &mut Drawing, parent: &Glass, morph: f32, slide: f32) {
@@ -191,44 +166,25 @@ impl Lab {
 
         // The highlight is an actual second refraction of the frosted menu.
         // Paint labels after that pass so moving across text never magnifies it.
-        let focus = motion.marker.value.clamp(-0.09, 2.09);
+        let focus = motion.marker.position().clamp(-0.09, 2.09);
         let lo = (focus as usize).min(1);
         let t = focus - lo as f32;
         let a = poses[lo + 1].opacity;
         let b = poses[lo + 2].opacity;
         let opacity =
-            ((a + (b - a) * t) * morph * motion.strength.value * (1. - slide)).clamp(0., 1.);
+            ((a + (b - a) * t) * morph * motion.marker.strength() * (1. - slide)).clamp(0., 1.);
         if opacity <= 0.002 {
             return;
         }
         let (first, next) = (rows[lo], rows[lo + 1]);
         let at = first.center().lerp(next.center(), t);
         let unit = (first.height + (next.height - first.height) * t) / ROW_SIZE.y;
-        let speed = (motion.marker.velocity / 12.).clamp(-1., 1.);
-        let stretch = speed.abs();
-        let reveal = motion.strength.value;
-        let scale = Vec2::new(0.83 + 0.17 * reveal, 0.52 + 0.48 * reveal);
-        let rect = Rect::centered(
-            at,
-            (ROW_SIZE + Vec2::new(-15., 21.) * stretch) * scale * unit,
-        );
-        let corner = (25. * unit).min(rect.height * 0.5);
+        let field = motion.marker.lens(at, ROW_SIZE, unit, opacity);
         if self.layered && slide <= 0.001 {
-            let mut m = Material::clear();
-            m.shadow.opacity = 0.16 * opacity;
-            m.shadow.offset_y = 2.;
-            m.shadow.blur = 7.;
-            m.depth = 16. * unit * opacity;
-            m.refraction = 0.76 * opacity;
-            m.specular = 0.58 * opacity;
-            m.dispersion = 0.24 * opacity;
-            m.tint = Some(Color::hex(0x99efff).with_alpha(0.074 * opacity));
-            let field = Glass::new(rect)
-                .shape(Shape::Rounded(corner))
-                .flow(Vec2::Y * (0.048 * speed))
-                .material(m);
             f.accents.add(field);
         } else {
+            let rect = field.rect;
+            let corner = (25. * unit).min(rect.height * 0.5);
             // While the switch is morphing, the parent already occupies the
             // accent plane. Avoid trying to refract it within its own pass.
             if slide > 0.001 {
@@ -329,7 +285,7 @@ mod tests {
         for _ in 0..90 {
             lab.update(1. / 60.);
         }
-        assert_eq!(lab.menu_motion.strength.value, 0.);
+        assert_eq!(lab.menu_motion.marker.strength(), 0.);
         assert!(!lab.update(1. / 60.));
     }
 
@@ -342,7 +298,7 @@ mod tests {
             assert!(matches!(lab.hit(p), Some(Hit::Paper(_))));
             lab.pointer_moved(p);
             lab.update(1. / 120.);
-            assert_eq!(lab.menu_motion.strength.target, 1.);
+            assert!(lab.menu_motion.marker.shown());
         }
         lab.pad_command(Action::Up);
         lab.update(0.4);

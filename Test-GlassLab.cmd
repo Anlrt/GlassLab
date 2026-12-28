@@ -29,9 +29,18 @@ echo Testing %~1
 call :run bench "%out%\%~1-bench"
 if not "%result%"=="0" exit /b 1
 call :run stress "%out%\%~1-stress"
+if exist ".\GlassControlStress.exe" call :controls "%out%\%~1-controls.csv"
 call :run smoke-recovery
 if "%display%"=="1" call :run display-test "%out%\%~1-frames.csv"
 exit /b 0
+
+:controls
+echo   controls
+".\GlassControlStress.exe" >"%~1"
+set "result=%errorlevel%"
+>>"%out%\status.txt" echo %WGPU_BACKEND% controls exit=%result%
+if not "%result%"=="0" set "failed=1"
+exit /b %result%
 
 :run
 echo   %~1
