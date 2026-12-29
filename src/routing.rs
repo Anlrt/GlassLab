@@ -268,6 +268,16 @@ impl<K: Copy + Eq> Router<K> {
         self.hover.map(|(key, _)| key)
     }
 
+    // A replacement can keep the same key and bounds while changing what
+    // lies under a stationary pointer. Re-evaluate it on the next update.
+    pub(crate) fn invalidate_hover(&mut self, key: K) -> bool {
+        if self.capture.is_none() && self.hovered() == Some(key) {
+            self.hover = None;
+            return true;
+        }
+        false
+    }
+
     fn target(&self, key: K) -> Option<&Target<K>> {
         self.targets.iter().find(|t| t.key == key)
     }

@@ -89,6 +89,44 @@ fn removal_replacement_disable_and_exit_end_a_gesture_once() {
 }
 
 #[test]
+fn rebuilding_under_a_stationary_pointer_rechecks_the_widget_and_menu_row() {
+    let mut ui = Ui::default();
+    ui.sync([Node::new(1, R, Surface::flat())], true);
+    ui.input(Event::Move(P));
+    assert!(ui.get::<Surface>(1).unwrap().hovered());
+    ui.sync([Node::new(1, R, GlassMenu::new(&["A", "B"], 0))], true);
+    assert_eq!(ui.get::<GlassMenu>(1).unwrap().preview(), 1);
+    ui.sync(
+        [Node::new(1, R, GlassMenu::new(&["A", "B", "C", "D"], 0))],
+        true,
+    );
+    assert_eq!(ui.get::<GlassMenu>(1).unwrap().preview(), 2);
+    assert!(ui.set_value(1, Value::Index(3)));
+    let menu = ui.get::<GlassMenu>(1).unwrap();
+    assert!(menu.hovered() && menu.marker().shown());
+    assert_eq!((menu.value(), menu.preview()), (3, 2));
+    assert!(ui.drain().all(|change| change.phase != Phase::Commit));
+}
+
+#[test]
+fn filtered_choices_do_not_keep_focus_or_a_stale_row_after_reappearing() {
+    let mut ui = Ui::default();
+    let choices = &["A", "B"];
+    let menu = |labels| Node::new(1, R, GlassMenu::new(labels, 1));
+    ui.sync([menu(choices)], true);
+    ui.focus(Some(1));
+    ui.sync([menu(&[])], true);
+    let empty = ui.get::<GlassMenu>(1).unwrap();
+    assert_eq!(ui.focused(), None);
+    assert_eq!(empty.preview(), 0);
+    assert!(!empty.focused() && !empty.marker().shown());
+    ui.sync([menu(choices)], true);
+    assert!(!ui.get::<GlassMenu>(1).unwrap().focused());
+    assert!(ui.drain().all(|change| change.phase != Phase::Commit));
+    assert!(!ui.step(0.01));
+}
+
+#[test]
 fn nested_siblings_reuse_local_names_and_focus_survives_reordering() {
     let mut ui = Ui::default();
     let a = Key::ROOT.child("a").child("toggle");

@@ -180,6 +180,14 @@ impl<'a, K: Copy + Eq + Hash> Ui<'a, K> {
         self.cancel_at(i);
         self.nodes[i].widget.set_value(value);
         self.dirty = true;
+        if matches!(self.nodes[i].widget, Widget::Menu(_)) {
+            if self.router.focused() == Some(key) {
+                self.dispatch(i, Event::Focus(true));
+            }
+            if self.router.invalidate_hover(key) {
+                self.refresh();
+            }
+        }
         self.nodes[i].widget.value(false) != old
     }
     fn declare(&mut self, i: usize, mut node: Node<'a, K>, reduced: bool) {
@@ -205,6 +213,15 @@ impl<'a, K: Copy + Eq + Hash> Ui<'a, K> {
         if changed || !node.available() {
             self.cancel_at(i);
         }
+        // Empty menus and selectors no longer accept events. Clear the old
+        // selection cursor before replacing their labels, even for send().
+        if !node.available() && self.nodes[i].available() {
+            self.dispatch(i, Event::Focus(false));
+        }
+        let reset_input = replaced || (changed && matches!(node.widget, Widget::Menu(_)));
+        if reset_input {
+            self.router.invalidate_hover(key);
+        }
         let prev = &mut self.nodes[i];
         prev.widget.reconcile(node.widget, changed);
         prev.rect = node.rect;
@@ -214,7 +231,7 @@ impl<'a, K: Copy + Eq + Hash> Ui<'a, K> {
         prev.input = node.input;
         prev.z = node.z;
         prev.widget.configure(prev.enabled, reduced);
-        if replaced && self.router.focused() == Some(key) && prev.available() {
+        if reset_input && self.router.focused() == Some(key) && prev.available() {
             prev.widget.event(prev.rect, Event::Focus(true));
         }
     }
