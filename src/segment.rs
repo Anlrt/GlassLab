@@ -153,8 +153,8 @@ impl SegmentedMotion {
         if !dt.is_finite() || dt <= 0. {
             return self.surface.is_some() | self.position.step(0.) | self.pressure.step(0.);
         }
-        if dt <= 1. / 240. {
-            return self.advance(dt);
+        if dt <= 1. / 240. || (self.position.settled() && self.pressure.settled()) {
+            return self.advance(dt.min(0.4));
         }
         for h in substeps(dt) {
             if !self.advance(h) {

@@ -2,7 +2,13 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.5.7 · Unreleased
+## 0.5.8 · Unreleased
+
+- Enhanced optics now filter red, green and blue rays at their own footprint widths on curved edges. Wide frost skips the footprint calculation. Classic retains its original shader.
+- Integrated the decaying drive analytically for a moving droplet, including rapid reversals. Stationary controls settle in one integration step per frame. Changing contact and velocity still use substeps.
+- Added regression checks for thin colour lines, irregular frame intervals, braking and recovery after a stall. See [measurements and limitations](docs/optics-motion.md).
+
+## 0.5.7
 
 - Migrated the seven Glass Controls fields to bound Rust forms. The example uses stable keys, shared layout and one-shot actions while keeping its custom painting and native input adapter.
 - Preserved the v0.5.5 settings preview pixel for pixel on DX12. Pointer previews and animation frames reuse the last declaration.

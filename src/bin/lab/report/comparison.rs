@@ -63,7 +63,7 @@ pub(super) fn render(gpu: &Gpu, studio: &mut Studio, path: &Path) -> io::Result<
             1,
             OpticalModel::Enhanced,
             "Улучшенная оптика",
-            "0.3.1",
+            "0.5.8",
             Ink(0x95ffe9, 1.),
         ),
     ] {

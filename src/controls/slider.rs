@@ -480,6 +480,9 @@ impl<const GLASS: bool> SliderControl<GLASS> {
                 || self.drop.sample() != Deformation::default();
         }
         let pressure = (self.pressed() || (self.direct && self.focused())) as u8 as f32;
+        if self.position.settled() {
+            return self.drop.step(dt, size, Vec2::ZERO, pressure);
+        }
         let mut moving = false;
         for h in substeps(dt) {
             moving = self.position.step(h);

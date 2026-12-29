@@ -212,6 +212,11 @@ impl GlassSwitch {
                 || self.deformation() != Deformation::default();
         }
         let pressure = self.pressed() as u8 as f32;
+        // A stationary thumb can still compress, rebound or settle. Its
+        // velocity stays zero, so the exact droplet solver needs one step.
+        if self.position.settled() {
+            return self.thumb.step(dt, THUMB, Vec2::ZERO, pressure);
+        }
         let mut moving = false;
         for h in substeps(dt) {
             let speed = self.position.velocity;

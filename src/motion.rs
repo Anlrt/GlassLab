@@ -70,11 +70,15 @@ impl Animated {
         self.elapsed = 0.0;
     }
 
+    pub(crate) fn settled(&self) -> bool {
+        self.value == self.target && self.velocity == 0.
+    }
+
     /// Returns whether another frame is needed. A settled animation ends
     /// exactly at its target so callers can stop requesting redraws.
     #[inline]
     pub fn step(&mut self, dt: f32) -> bool {
-        if self.value == self.target && self.velocity == 0.0 {
+        if self.settled() {
             return false;
         }
         self.advance(dt)

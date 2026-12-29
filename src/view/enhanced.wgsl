@@ -1,4 +1,4 @@
-// Glass Lab 0.3.1. Same SDF and substrate as Classic, with an independent
+// Glass Lab. Same SDF and substrate as Classic, with an independent
 // fragment entry point. Screen-space optics approximate a rounded interface;
 // the glass index and dispersion are art-directed, not calibrated glass data.
 
@@ -79,20 +79,27 @@ fn enhanced(v: Vertex) -> @location(0) vec4f {
         let k = sqrt(v.indices*v.indices - si*si);
         let slope = si*(k-ci)/(ci*k+si*si);
         let bend = depth*slope;
-        // Project the size of one pixel through the green ray. Keep the
-        // singularity at the apparent fold out of the texture footprint.
-        let derivative = si * (0.94*t*(1.44+0.28*t)) / (denom*denom*lip);
-        let rate = depth*(1.+slope.g*slope.g)*(1./ci - 1./k.g)*derivative;
-        // A pixel straddling the silhouette still contains a nonzero span
-        // even at the precise turning point where the local derivative is 0.
-        let tip = 0.9*roll*roll*power*smoothstep(0.,2.,depth);
-        let sigma = max(frost, clamp((rate-1.6)*0.32, tip, 1.95));
+        // A dispersed ray has its own footprint, especially on a small
+        // switch. A sufficiently wide frost already covers all three.
+        var sigma = vec3f(frost);
+        if frost < 1.95 {
+            // Differentiate tan(i-r) with respect to sin(i) for each index.
+            // Along the inward normal the source coordinate is inset + bend.
+            // Its reversed image therefore spans rate - 1 texels per pixel.
+            let derivative = si * (0.94*t*(1.44+0.28*t)) / (denom*denom*lip);
+            let rate = depth*derivative*(vec3f(1.) + slope*slope)
+                     * (vec3f(1./ci) - vec3f(1.)/k);
+            // A box of width w has sigma w/sqrt(12). Keep a narrow floor
+            // for pixels straddling the turning point of the silhouette.
+            let tip = 0.9*roll*roll*power*smoothstep(0.,2.,depth);
+            sigma = clamp((rate - vec3f(1.))*0.28867513, vec3f(max(frost,tip)), vec3f(1.95));
+        }
         let uv = base - axis*bend.g;
-        light = ray_sample(uv, axis, sigma);
+        light = ray_sample(uv, axis, sigma.g);
         if bend.b - bend.r > 0.02 {
             let weight = smoothstep(0.02,0.12,bend.b - bend.r);
-            light.r = mix(light.r,ray_sample(base - axis*bend.r, axis, sigma).r,weight);
-            light.b = mix(light.b,ray_sample(base - axis*bend.b, axis, sigma).b,weight);
+            light.r = mix(light.r,ray_sample(base - axis*bend.r, axis, sigma.r).r,weight);
+            light.b = mix(light.b,ray_sample(base - axis*bend.b, axis, sigma.b).b,weight);
         }
 
         if roll > 0.002 {

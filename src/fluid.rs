@@ -94,6 +94,113 @@ impl Mode {
     }
 }
 
+// Both modes follow x'' + 2d x' + k x = k (goal + kick exp(-a t)).
+// The four homogeneous coefficients advance offset and speed. Subtract
+// b exp(-a t), apply the homogeneous solution, then restore its tail.
+// Factoring the kick out here lets both vector axes share the same solve.
+#[derive(Clone, Copy)]
+struct Kernel {
+    position: f32,
+    travel: f32,
+    velocity: f32,
+    drag: f32,
+    impulse: f32,
+    impulse_speed: f32,
+    tail: f32,
+    stiffness: f32,
+}
+
+impl Kernel {
+    fn new(h: f32, decay: f32, sin: f32, cos: f32, tail: f32) -> Self {
+        let w = Response::FREQUENCY;
+        let a = Response::DRIVE;
+        let stiffness = decay * decay + w * w;
+        let e = (-decay * h).exp();
+        let travel = e * sin / w;
+        let velocity = -stiffness * travel;
+        let position = e * cos + decay * travel;
+        let drag = e * cos - decay * travel;
+        let b = stiffness / ((decay - a).powi(2) + w * w);
+        Self {
+            position,
+            travel,
+            velocity,
+            drag,
+            impulse: b * (tail - position + a * travel),
+            impulse_speed: b * (a * (drag - tail) - velocity),
+            tail: b * tail,
+            stiffness,
+        }
+    }
+
+    #[inline]
+    fn apply(&self, mode: &mut Mode, goal: Vec2, kick: Vec2, tolerance: f32) -> bool {
+        if mode.value == goal && mode.speed == Vec2::ZERO && kick == Vec2::ZERO {
+            return false;
+        }
+        let x = mode.value - goal;
+        let offset = x * self.position + mode.speed * self.travel + kick * self.impulse;
+        let speed = x * self.velocity + mode.speed * self.drag + kick * self.impulse_speed;
+
+        // A zero crossing can still have high kinetic energy. Wait out
+        // the driving term as well before snapping to equilibrium.
+        let limit = tolerance * tolerance;
+        if offset.length_squared() * self.stiffness + speed.length_squared()
+            <= limit * self.stiffness
+            && kick.length_squared() * self.tail * self.tail <= limit * 0.01
+        {
+            mode.value = goal;
+            mode.speed = Vec2::ZERO;
+            return false;
+        }
+        mode.value = goal + offset;
+        mode.speed = speed;
+        true
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Response {
+    tail: f32,
+    strain: Kernel,
+    flow: Kernel,
+}
+impl Response {
+    const DRIVE: f32 = 48.;
+    const FREQUENCY: f32 = 40.;
+
+    fn new(h: f32, damping: f32) -> Self {
+        let (sin, cos) = (Self::FREQUENCY * h).sin_cos();
+        let tail = (-Self::DRIVE * h).exp();
+        Self {
+            tail,
+            strain: Kernel::new(h, 14. * damping, sin, cos, tail),
+            flow: Kernel::new(h, 31. * damping, sin, cos, tail),
+        }
+    }
+
+    #[inline]
+    fn for_step(h: f32, damping: f32) -> Self {
+        // Consecutive substeps and peer controls often share their exact
+        // normalized time and damping. Only coefficients are cached. Never
+        // retain a control, round a time interval or share state across threads.
+        thread_local! {
+            static LAST: std::cell::Cell<Option<(f32,f32,Response)>> = const { std::cell::Cell::new(None) };
+        }
+        LAST.with(|slot| {
+            if let Some((dt, d, value)) = slot.get()
+                && h == dt
+                && damping == d
+            {
+                return value;
+            }
+            let value = Self::new(h, damping);
+            slot.set(Some((h, damping, value)));
+            value
+        })
+    }
+}
+
 /// A shape snapshot. Scale is applied around the rest rectangle's center.
 /// Strain and flow use the same coordinates as [Glass::deform] and [Glass::flow].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -199,14 +306,12 @@ impl Droplet {
         {
             return false;
         }
-        if dt > 0. && dt <= 1. / 240. {
-            return self.advance(dt, size, velocity, pressure, Vec2::ZERO);
+        // The inputs are constant over this call. Solve once even on a
+        // delayed frame. Cluster contacts still resample geometry in substeps.
+        if !dt.is_finite() || dt <= 0. {
+            return false;
         }
-        let mut moving = false;
-        for h in substeps(dt) {
-            moving = self.advance(h, size, velocity, pressure, Vec2::ZERO);
-        }
-        moving
+        self.advance(dt.min(0.4), size, velocity, pressure, Vec2::ZERO)
     }
 
     fn advance(&mut self, dt: f32, size: Vec2, velocity: Vec2, pressure: f32, neck: Vec2) -> bool {
@@ -230,16 +335,40 @@ impl Droplet {
         // without differentiating noisy pointer positions. Reverse the shear
         // quickly but let the even stretch compress and rebound.
         let change = drive - self.drive;
-        self.drive += change * (1. - (-dt * 48. / period).exp());
+        let h = dt / period;
+        let response = Response::for_step(h, self.profile.damping);
+        self.drive = drive - change * response.tail;
         if (self.drive - drive).length_squared() < 1e-8 {
             self.drive = drive;
         }
-        let acceleration = change.dot(direction).clamp(-1., 1.);
         let force = pressure.clamp(0., 1.) * self.profile.press;
-        let strain = axis(direction) * ((0.082 + 0.014 * acceleration) * load * compliance)
-            + neck
-            + axis(self.grip) * (0.026 * force);
-        let flow = (drive * 0.178 + change * 0.018) * compliance - self.grip * (0.064 * force);
+        let stretch = axis(direction) * (load * compliance);
+        let strain = stretch * 0.082 + neck + axis(self.grip) * (0.026 * force);
+        let kick = stretch * 0.014;
+        let decay = 14. * self.profile.damping;
+        let acceleration = change.dot(direction);
+        // Only a fast reversal can hit the acceleration limit. Integrate
+        // the plateau up to its exact end, then the remaining impulse.
+        let deforming = if acceleration <= 1. {
+            response
+                .strain
+                .apply(&mut self.strain, strain, kick * acceleration, 0.00035)
+        } else if acceleration * response.tail >= 1. {
+            response
+                .strain
+                .apply(&mut self.strain, strain + kick, Vec2::ZERO, 0.00035)
+        } else {
+            let hold = (acceleration.ln() / Response::DRIVE).min(h);
+            self.strain
+                .follow(strain + kick, hold, decay, Response::FREQUENCY, 0.00035);
+            Response::new(h - hold, self.profile.damping).strain.apply(
+                &mut self.strain,
+                strain,
+                kick,
+                0.00035,
+            )
+        };
+        let flow = drive * (0.178 * compliance) - self.grip * (0.064 * force);
         let pressure_scale = 0.036 + (1. - mass) * 0.042;
         self.pressure.animate_to(
             force * pressure_scale,
@@ -248,13 +377,10 @@ impl Droplet {
                 (if pressure > 0. { 0.24 } else { 0.59 }) / self.profile.damping,
             ),
         );
-        let h = dt / period;
-        let moving = self
-            .strain
-            .follow(strain, h, 14. * self.profile.damping, 40., 0.00035)
-            | self
+        let moving = deforming
+            | response
                 .flow
-                .follow(flow, h, 31. * self.profile.damping, 40., 0.0005)
+                .apply(&mut self.flow, flow, change * (0.018 * compliance), 0.0005)
             | self.pressure.step(dt)
             | (self.drive != drive);
         // A held control can settle under load. Only skip future steps after
@@ -484,6 +610,81 @@ fn overlap(a: f32, b: f32, d: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_response_tracks_both_interval_and_damping() {
+        let run = |response: Response| {
+            let mut mode = Mode::default();
+            response.flow.apply(&mut mode, Vec2::Y, Vec2::X, 0.0005);
+            (mode.value, mode.speed)
+        };
+        let h = 1. / 180.;
+        for (dt, damping) in [
+            (h, 1.),
+            (h, 1.),
+            (h, 0.65),
+            (h * 2., 0.65),
+            (h, 2.),
+            (h, 1.),
+        ] {
+            assert_eq!(
+                run(Response::for_step(dt, damping)),
+                run(Response::new(dt, damping))
+            );
+        }
+    }
+
+    #[test]
+    fn one_frame_and_split_frames_match_through_a_reversal_and_braking() {
+        let trace = |diameter: f32, frames: &[f32]| {
+            let mut drop = Droplet::default();
+            let size = Vec2::splat(diameter);
+            drop.set_grip(Vec2::new(0.2, -0.5));
+            [
+                (Vec2::new(1900., -840.), 1.),
+                (Vec2::new(-2500., 930.), 1.),
+                (Vec2::ZERO, 0.),
+            ]
+            .map(|(velocity, pressure)| {
+                for &dt in frames {
+                    drop.step(dt, size, velocity, pressure);
+                }
+                drop.sample()
+            })
+        };
+        // Each phase lasts 50 ms, including one irregular display cadence.
+        for diameter in [88., 302.] {
+            let reference = trace(diameter, &[0.05]);
+            for frames in [
+                &[1. / 60.; 3][..],
+                &[1. / 120.; 6],
+                &[1. / 360.; 18],
+                &[0.029, 0.004, 0.0115, 0.0055],
+            ] {
+                for (a, b) in trace(diameter, frames).into_iter().zip(reference) {
+                    assert!(a.strain.distance(b.strain) < 0.000002, "{a:?} {b:?}");
+                    assert!(a.flow.distance(b.flow) < 0.000002, "{a:?} {b:?}");
+                    assert!((a.scale - b.scale).abs() < 0.000002);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn braking_settles_after_a_stall_without_a_residual_impulse() {
+        let size = Vec2::splat(88.);
+        let mut drop = Droplet::default();
+        drop.step(0.1, size, Vec2::X * 1500., 1.);
+        assert!(drop.sample().flow.x > 0.);
+        for dt in [0.4, 5.] {
+            let mut state = drop;
+            assert!(!state.step(dt, size, Vec2::ZERO, 0.));
+            assert_eq!(state.sample(), Deformation::default());
+            assert!(!state.step(1. / 120., size, Vec2::ZERO, 0.));
+            assert!(state.step(1. / 120., size, -Vec2::X * 980., 1.));
+            assert!(state.sample().flow.x < 0.);
+        }
+    }
 
     #[test]
     fn detached_drops_settle_before_sleep_and_respond_again_on_contact() {
