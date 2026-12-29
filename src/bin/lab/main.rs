@@ -718,7 +718,10 @@ fn run() -> io::Result<()> {
     let mut args = std::env::args_os().skip(1);
     let flag = args.next().unwrap_or_default();
     let mode = flag.to_str().unwrap_or("");
-    if matches!(mode, "--preview" | "--sequence" | "--bench" | "--stress") {
+    if matches!(
+        mode,
+        "--preview" | "--sequence" | "--bench" | "--stress" | "--ui-review"
+    ) {
         let path = args
             .next()
             .ok_or_else(|| io::Error::other("Expected output folder"))?;
@@ -751,7 +754,7 @@ fn run() -> io::Result<()> {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
-                "Unknown option {mode}. Expected --composition, --preview, --sequence, --bench, --stress, --frame-log, --display-test, --smoke or --smoke-recovery"
+                "Unknown option {mode}. Expected --composition, --preview, --sequence, --bench, --stress, --ui-review, --frame-log, --display-test, --smoke or --smoke-recovery"
             ),
         ));
     }

@@ -1,6 +1,7 @@
 mod comparison;
 mod composition;
 mod gpu;
+mod review;
 mod stress;
 
 use super::model::{Hit, Lab};
@@ -65,6 +66,10 @@ pub fn run(mode: &str, out: &Path, model: OpticalModel) -> io::Result<()> {
     writeln!(report, "Optical model {model:?}")?;
     let mut stage = Studio::new(&gpu.device, view::RGBA);
     stage.set_optical_model(model);
+    if mode == "--ui-review" {
+        review::run(&gpu, &mut stage, out)?;
+        return writeln!(report, "Completed --ui-review");
+    }
     if mode == "--stress" {
         stress::run(&gpu, &mut stage, out, &mut report)?;
         gpu::profile(&gpu, &mut stage, out, &mut report)?;

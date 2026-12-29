@@ -2,7 +2,12 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.5.8 · Unreleased
+## 0.5.9 · Unreleased
+
+- Added `--ui-review` for fixed menu reversal frames, nested fusion checks and mixer snapshots at three scales. The layout report measures value updates separately from idle frames.
+- Bundled offline Windows checks for paired control timings, both optical models and device recovery. The optional full run also collects stress reports and fullscreen frame pacing in one local ZIP.
+
+## 0.5.8
 
 - Enhanced optics now filter red, green and blue rays at their own footprint widths on curved edges. Wide frost skips the footprint calculation. Classic retains its original shader.
 - Integrated the decaying drive analytically for a moving droplet, including rapid reversals. Stationary controls settle in one integration step per frame. Changing contact and velocity still use substeps.

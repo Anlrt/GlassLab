@@ -1,6 +1,6 @@
 # Glass Lab
 
-**English** · [Русский](README.ru.md) · [Changelog](CHANGELOG.md) · [Controls guide in Russian](GUIDE.md)
+**English** · [Русский](README.ru.md) · [Changelog](CHANGELOG.md) · [Controls guide in Russian](GUIDE.md) · [Hardware checks](Test-GlassLab-UI.md)
 
 Glass Lab is a real-time glass renderer and interactive playground for Windows x64, built with Rust, wgpu and WGSL. Move a lens over an image, watch droplets merge, or inspect how a glass slider bends the track beneath it.
 

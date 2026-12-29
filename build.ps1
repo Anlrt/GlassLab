@@ -18,7 +18,10 @@ try {
     Copy-Item -LiteralPath 'vendor/sdl3/SDL3.dll','vendor/sdl3/SDL3-LICENSE.txt','THIRD_PARTY.md','GUIDE.md' -Destination $out.FullName -Force
     $reportTools = New-Item -ItemType Directory -Force -Path (Join-Path $out.FullName 'tools')
     Copy-Item -LiteralPath 'tools/Compare-GlassLab.ps1','tools/Compare-Interactive.ps1','tools/README.md' -Destination $reportTools.FullName -Force
-    Get-Content -LiteralPath 'Test-GlassLab.cmd' | Set-Content -LiteralPath (Join-Path $out.FullName 'Test-GlassLab.cmd') -Encoding ascii
+    Copy-Item -LiteralPath 'Test-GlassLab-UI.ps1','Test-GlassLab-UI.md' -Destination $out.FullName -Force
+    foreach ($scriptName in 'Test-GlassLab.cmd','Test-GlassLab-UI.cmd','Test-GlassLab-Full.cmd') {
+        Get-Content -LiteralPath $scriptName | Set-Content -LiteralPath (Join-Path $out.FullName $scriptName) -Encoding ascii
+    }
     foreach ($license in 'LICENSE-MIT','LICENSE-APACHE') {
         Copy-Item -LiteralPath $license -Destination (Join-Path $out.FullName "GlassLab-$license") -Force
     }
