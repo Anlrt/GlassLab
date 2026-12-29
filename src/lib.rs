@@ -1,5 +1,6 @@
 //! Shared, window-independent glass materials and interruption-safe transitions.
 //! Disable default features to use this crate with an existing wgpu renderer.
+pub mod collection;
 pub mod controls;
 pub mod fluid;
 pub mod keyed;

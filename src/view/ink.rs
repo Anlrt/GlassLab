@@ -20,7 +20,11 @@ struct Quad {
 struct Mask {
     part: Part,
     tint: [f32; 4],
+    // Half-open bounds in logical coordinates. Sharing the tint index keeps
+    // the quad format and draw count independent of the number of viewports.
+    clip: [f32; 4],
 }
+const UNBOUNDED: [f32; 4] = [f32::MIN, f32::MIN, f32::MAX, f32::MAX];
 #[derive(Clone, Copy)]
 struct Glyph {
     uv: [f32; 4],
@@ -100,21 +104,65 @@ impl Canvas {
         self.current_mask = 0;
     }
 
-    /// Recolor the portion of the enclosed ink covered by one glass contour.
-    /// The tint's alpha is the blend strength. Glyph and stroke coverage stay
-    /// intact. Place this ink below the lens to refract the tinted contents.
-    /// Nested calls temporarily replace the enclosing tint.
-    pub fn tint_through(&mut self, lens: &Glass, tint: Ink, draw: impl FnOnce(&mut Self)) {
+    fn active_mask(&self) -> Mask {
+        if self.current_mask == 0 {
+            Mask {
+                part: bytemuck::Zeroable::zeroed(),
+                tint: [0.; 4],
+                clip: UNBOUNDED,
+            }
+        } else {
+            self.masks[self.current_mask as usize - 1]
+        }
+    }
+
+    fn masked(&mut self, mask: Mask, draw: impl FnOnce(&mut Self)) {
         let parent = self.current_mask;
-        self.masks.push(Mask {
-            part: Part::new(lens, 1.),
-            tint: tint.linear(),
-        });
+        let start = self.items.len();
+        self.masks.push(mask);
         self.current_mask = self.masks.len() as u32;
         self.items.push(Item::Mask(self.current_mask));
         draw(self);
         self.current_mask = parent;
-        self.items.push(Item::Mask(parent));
+        if self.items.len() == start + 1 {
+            self.items.pop();
+            self.masks.pop();
+        } else {
+            self.items.push(Item::Mask(parent));
+        }
+    }
+
+    /// Constrain ink to a local viewport without changing the drawing origin.
+    /// Nested viewports intersect. Pixel centers on the right or bottom edge
+    /// are excluded. The callback runs once even if the intersection is empty.
+    /// This affects only ink, including glyphs, lines and [Self::tint_through].
+    /// Use [crate::routing::Space::clipped] separately for pointer targets.
+    pub fn clipped(&mut self, rect: Rect, draw: impl FnOnce(&mut Self)) {
+        let mut mask = self.active_mask();
+        let [left, top, right, bottom] = mask.clip;
+        let x = left.max(rect.x);
+        let y = top.max(rect.y);
+        let r = right.min(rect.x + rect.width);
+        let b = bottom.min(rect.y + rect.height);
+        if !rect.center().is_finite() || x >= r || y >= b {
+            draw(&mut Self::default());
+            return;
+        }
+        mask.clip = [x, y, r, b];
+        self.masked(mask, draw);
+    }
+
+    /// Recolor the portion of the enclosed ink covered by one glass contour.
+    /// The tint's alpha is the blend strength. Glyph and stroke coverage stay
+    /// intact. Place this ink below the lens to refract the tinted contents.
+    /// Nested calls temporarily replace the enclosing tint and retain its clip.
+    pub fn tint_through(&mut self, lens: &Glass, tint: Ink, draw: impl FnOnce(&mut Self)) {
+        let mask = Mask {
+            part: Part::new(lens, 1.),
+            tint: tint.linear(),
+            clip: self.active_mask().clip,
+        };
+        self.masked(mask, draw);
     }
 
     pub(super) fn local(&mut self, origin: Vec2, paint: impl FnOnce(&mut Self)) -> bool {
@@ -125,6 +173,12 @@ impl Canvas {
             for mask in &mut self.masks[first..] {
                 mask.part.rect[0] += origin.x;
                 mask.part.rect[1] += origin.y;
+                if mask.clip != UNBOUNDED {
+                    for xy in mask.clip.as_chunks_mut::<2>().0 {
+                        xy[0] += origin.x;
+                        xy[1] += origin.y;
+                    }
+                }
             }
             for item in self.items.iter_mut().skip(start) {
                 match item {
@@ -559,7 +613,7 @@ impl Brush {
             let mask_start = self.masks.len();
             self.masks.extend_from_slice(&canvas.masks);
             let reuse_quads = same && list.mask_start == mask_start && list.items == canvas.items;
-            // Moving a lens requires repainting its plane, but neither a
+            // Moving a lens or clip requires repainting its plane, but neither a
             // second glyph run nor a new upload of stationary instances.
             list.unchanged = reuse_quads
                 && self.prepared.masks.get(mask_start..self.masks.len())
@@ -734,6 +788,110 @@ mod tests {
                 .iter()
                 .all(|mask| mask.part.rect == [33., 38., 12., 6.])
         );
+    }
+
+    #[test]
+    fn clip_intersects_translates_and_preserves_a_nested_tint() {
+        let mut c = Canvas::default();
+        let ink = Ink(0xff0000, 1.);
+        let lens = Glass::new(Rect::new(0., 0., 20., 12.));
+        c.local(Vec2::new(10., 4.), |c| {
+            c.clipped(Rect::new(0., 0., 14., 12.), |c| {
+                c.tint_through(&lens, ink, |c| {
+                    c.clipped(Rect::new(7., -4., 20., 12.), |c| c.dot(10., 8., 4., ink));
+                    c.dot(5., 6., 2., ink);
+                });
+                c.dot(2., 4., 1., ink);
+            });
+        });
+        assert_eq!(c.masks.len(), 3);
+        assert_eq!(c.masks[0].clip, [10., 4., 24., 16.]);
+        assert_eq!(c.masks[1].clip, c.masks[0].clip);
+        assert_eq!(c.masks[2].clip, [17., 4., 24., 12.]);
+        assert_eq!(c.masks[2].part.rect, [20., 10., 10., 6.]);
+        assert_eq!(c.masks[2].tint, ink.linear());
+        assert_eq!(c.current_mask, 0);
+        assert!(matches!(
+            c.items.as_slice(),
+            [
+                Item::Mask(1),
+                Item::Mask(2),
+                Item::Mask(3),
+                Item::Stroke(..),
+                Item::Mask(2),
+                Item::Stroke(..),
+                Item::Mask(1),
+                Item::Stroke(..),
+                Item::Mask(0),
+            ]
+        ));
+    }
+
+    #[test]
+    fn empty_clips_execute_without_adding_ink_or_a_pass_boundary() {
+        let mut c = Canvas::default();
+        let mut calls = 0;
+        let used = c.local(Vec2::ZERO, |c| {
+            c.clipped(Rect::new(0., 0., 14., 12.), |c| {
+                for x in [14., 20., f32::NAN] {
+                    c.clipped(Rect::new(x, 0., 5., 5.), |c| {
+                        calls += 1;
+                        c.dot(1., 1., 1., Ink(0, 1.));
+                    });
+                }
+            });
+        });
+        assert_eq!(calls, 3);
+        assert!(!used && c.masks.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a graphics adapter and Windows fonts"]
+    fn moving_clip_invalidates_retained_text_and_strokes() -> io::Result<()> {
+        use crate::view::{Capture, Composition, Gpu, RGBA, Studio, instance};
+        let gpu = Gpu::new(&instance(), None)?;
+        let mut studio = Studio::new(&gpu.device, RGBA);
+        let size = (315, 145);
+        let out = Capture::new(&gpu, size);
+        let scale = 1.5;
+        let offset = Vec2::new(10., 5.);
+        let mut frame = Composition::new(size, scale);
+        // Only the clip changes. All glyph and stroke instances are cached.
+        for x in [20., 70., 20.] {
+            frame.reset(size, scale);
+            let mut group = frame.root();
+            group.content(|c| c.fill(Rect::new(0., 0., 210., 100.), 0., Ink(0, 1.)));
+            group.group(offset, |g| {
+                g.content(|c| {
+                    let white = Ink(0xffffff, 1.);
+                    c.clipped(Rect::new(x, 10., 35., 70.), |c| {
+                        c.text("WWWWWW", [0., 30.], 28., white, true, 0.);
+                        c.line([0., 65.], [140., 65.], 6., white);
+                    });
+                    c.dot(5., 52., 3., white);
+                })
+            });
+            group.glass(Glass::new(Rect::new(187., 0., 12., 12.)));
+            assert_eq!(frame.pass_count(), 2);
+            studio.draw(&gpu, out.target(), frame.drawing());
+            let image = out.read(&gpu)?;
+            let mut glyph_pixels = 0;
+            for (u, v, pixel) in image.enumerate_pixels() {
+                let p = (Vec2::new(u as f32, v as f32) + 0.5) / scale - offset;
+                let inside = (x..x + 35.).contains(&p.x);
+                if (0.0..140.).contains(&p.x) && (64.0..66.).contains(&p.y) {
+                    assert_eq!(pixel[0] > 128, inside, "wrong stroke at {p:?}");
+                }
+                if p.x < 140. && (15.0..45.).contains(&p.y) && pixel[0] > 128 {
+                    assert!(inside, "glyph escaped at {p:?}");
+                    glyph_pixels += 1;
+                }
+            }
+            assert!(glyph_pixels > 50);
+            assert!(image.get_pixel(22, 85)[0] > 128, "clip leaked to sibling");
+        }
+        Ok(())
     }
 
     #[test]

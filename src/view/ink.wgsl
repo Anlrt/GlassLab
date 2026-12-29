@@ -12,6 +12,7 @@ struct Vary {
 struct InkMask {
  part: Part,
  tint: vec4f,
+ clip: vec4f,
 }
 @group(1) @binding(0) var<storage, read> masks: array<InkMask>;
 @group(0) @binding(0) var glyphs: texture_2d<f32>;
@@ -37,8 +38,12 @@ struct InkMask {
  var rgb=v.tint.rgb;
  if (v.mask!=0u) {
     let m=masks[v.mask-1u];
-    let d=contour(v.pos.xy/viewport.z,m.part).x*viewport.z;
-    rgb=mix(rgb,m.tint.rgb,clamp(0.5-d,0.,1.)*m.tint.a);
+    let p=v.pos.xy/viewport.z;
+    if (any(p<m.clip.xy) || any(p>=m.clip.zw)) { return vec4f(0.); }
+    if (m.tint.a!=0.) {
+       let d=contour(p,m.part).x*viewport.z;
+       rgb=mix(rgb,m.tint.rgb,clamp(0.5-d,0.,1.)*m.tint.a);
+    }
  }
  if(v.param.w>1.5){
     // Local analytic refraction of a horizontal two-colour rail under a thumb.
