@@ -10,6 +10,7 @@ use glass_lab::{
     layout::{Align, Item, Key, Layout as Flow, Length, Placed},
     optics::{Animated, Color, Glass, Material, Rect, Shape, Spring, Vec2},
     routing::{Direction, Router, Source, Target},
+    ui::{Node, Phase, Ui, Value},
     view::{Canvas, Drawing, Ink},
 };
 
@@ -180,8 +181,9 @@ impl Mixer {
 pub struct Quick {
     pub metrics: Option<glass_lab::view::TextMetrics>,
     nav: Router<Hit>,
-    levels: [Slider; 5],
-    tiles: [GlassTile<'static>; 3],
+    ui: Ui<'static, Hit>,
+    levels: [f32; 5],
+    tiles: [bool; 3],
     mixer: Mixer,
     selected: Hit,
     marker: [Animated; 4],
@@ -190,29 +192,78 @@ pub struct Quick {
 impl Default for Quick {
     fn default() -> Self {
         let at = |v| Animated::new(v, Spring::SNAPPY);
-        Self {
+        let mut quick = Self {
             metrics: None,
             nav: Router::default(),
-            levels: std::array::from_fn(|i| {
-                Slider::new([0.76, 0.58, 0.82, 0.36, 0.64][i])
-                    .accent(COLORS[i])
-                    .thumb_size(knob_size(i))
-                    .track_height(rail_box(i).height)
-            }),
-            tiles: [
-                GlassTile::new("Wi-Fi", true).status("Выкл.", "Home"),
-                GlassTile::new("Bluetooth", true).status("Выкл.", "DualSense"),
-                GlassTile::new("HDR", false),
-            ],
+            ui: Ui::default(),
+            levels: [0.76, 0.58, 0.82, 0.36, 0.64],
+            tiles: [true, true, false],
             mixer: Mixer::default(),
             selected: Hit::Level(1),
             marker: Self::marker_target(Hit::Level(1)).map(at),
             strength: at(0.),
-        }
+        };
+        quick.sync();
+        quick
     }
 }
 
 impl Quick {
+    // Panel-local allocations are constant. Re-declare only when the mixer
+    // opens or closes. Its rows stop accepting input before the fade ends.
+    fn sync(&mut self) {
+        let open = self.open();
+        let [wifi, bluetooth, hdr] = self.tiles;
+        let tiles = [
+            GlassTile::new("Wi-Fi", wifi).status("Выкл.", "Home"),
+            GlassTile::new("Bluetooth", bluetooth).status("Выкл.", "DualSense"),
+            GlassTile::new("HDR", hdr),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, tile)| Node::new(Hit::Tile(i), tile_box(i), tile));
+        let levels = self.levels.into_iter().enumerate().map(|(i, value)| {
+            let rail = rail_box(i);
+            let slider = Slider::new(value)
+                .accent(COLORS[i])
+                .thumb_size(knob_size(i))
+                .track_height(rail.height);
+            Node::new(Hit::Level(i), level_bounds(rail), slider).input_enabled(i < 2 || open)
+        });
+        self.ui.sync(tiles.chain(levels), false);
+        self.commit_changes();
+    }
+
+    fn slider(&self, i: usize) -> &Slider {
+        self.ui.get::<Slider>(Hit::Level(i)).expect("level")
+    }
+
+    fn tile(&self, i: usize) -> &GlassTile<'static> {
+        self.ui.get::<GlassTile>(Hit::Tile(i)).expect("tile")
+    }
+
+    // Commit once to the model. The live preview belongs to the widget.
+    fn commit_changes(&mut self) {
+        for change in self.ui.drain() {
+            match (change.phase, change.key, change.value) {
+                (Phase::Commit, Hit::Level(i), Value::Number(v)) => self.levels[i] = v,
+                (Phase::Commit, Hit::Tile(i), Value::Toggle(v)) => self.tiles[i] = v,
+                _ => {}
+            }
+        }
+    }
+
+    // Lab owns optical picking and focus across the panel and inspector.
+    fn action(&mut self, event: Event) {
+        if matches!(self.selected, Hit::Level(i) if self.slider(i).pressed()) {
+            return;
+        }
+        self.ui.send(self.selected, Event::Focus(true));
+        self.ui.send(self.selected, event);
+        self.ui.send(self.selected, Event::Focus(false));
+        self.commit_changes();
+    }
+
     pub fn reset(&mut self) {
         let metrics = self.metrics.take();
         *self = Self::default();
@@ -224,32 +275,35 @@ impl Quick {
     }
     pub fn stick_target(&self) -> Option<f32> {
         match self.selected {
-            Hit::Level(i) => Some(self.levels[i].preview()),
-            Hit::Tile(i) => Some(self.tiles[i].value() as u8 as f32),
+            Hit::Level(i) => Some(self.slider(i).preview()),
+            Hit::Tile(i) => Some(self.tiles[i] as u8 as f32),
             _ => None,
         }
     }
     fn expand(&mut self, open: bool) {
-        if !open {
-            for (i, slider) in self.levels.iter_mut().enumerate().skip(2) {
-                slider.interact(level_bounds(rail_box(i)), Event::Cancel);
-            }
+        if self.mixer.open != open {
+            self.mixer.moving = true;
+            self.mixer.open = open;
+            self.sync();
         }
-        self.mixer.moving |= self.mixer.open != open;
-        self.mixer.open = open;
         self.selected = if open { Hit::Level(2) } else { Hit::Mixer };
     }
     pub fn activate(&mut self, hit: Hit) {
         self.selected = hit;
         match hit {
-            Hit::Tile(i) => self.tiles[i].toggle(),
+            Hit::Tile(_) => self.action(Event::Activate),
             Hit::Mixer => self.expand(!self.open()),
             _ => {}
         }
     }
     pub fn adjust(&mut self, i: usize, value: f32) {
-        if !self.levels[i].pressed() {
-            self.levels[i].set_value(value);
+        if !value.is_finite() || self.slider(i).pressed() {
+            return;
+        }
+        let value = value.clamp(0., 1.);
+        if self.levels[i] != value {
+            self.levels[i] = value;
+            self.ui.set_value(Hit::Level(i), Value::Number(value));
         }
     }
     pub fn demo(&mut self, time: f32) {
@@ -265,7 +319,11 @@ impl Quick {
         };
         self.selected = Hit::Level(index);
         self.adjust(index, 0.52 + 0.36 * (t * 3.2).sin());
-        self.tiles[2].set_value((1.7..5.5).contains(&t));
+        let hdr = (1.7..5.5).contains(&t);
+        if hdr != self.tiles[2] {
+            self.tiles[2] = hdr;
+            self.ui.set_value(Hit::Tile(2), Value::Toggle(hdr));
+        }
     }
     // Panel-local centre and size. Retarget all four springs without
     // snapping when a second navigation input arrives during the first.
@@ -336,12 +394,7 @@ impl Quick {
             self.strength.snap(0.);
             moving = true;
         }
-        for tile in &mut self.tiles {
-            moving |= tile.step(dt);
-        }
-        for (i, slider) in self.levels.iter_mut().enumerate() {
-            moving |= slider.step_in(level_bounds(rail_box(i)), dt);
-        }
+        moving |= self.ui.step(dt);
         moving
     }
 
@@ -374,18 +427,21 @@ impl Quick {
 
 impl Lab {
     pub(super) fn level_interact(&mut self, i: usize, event: Event) {
-        let bounds = level_bounds(self.quick.rail(i, self.layout, self.hidden));
+        let hit = Hit::Level(i);
+        let rail = self.quick.rail(i, self.layout, self.hidden);
+        let local = rail_box(i);
+        let event = event.local(Vec2::new(rail.x - local.x, rail.y - local.y));
         if let Event::Press(mut p) = event {
-            let hit = Hit::Level(i);
             self.activate(hit);
-            p.x = p.x.clamp(bounds.x, bounds.x + bounds.width);
-            self.quick.levels[i].interact(bounds, Event::Press(p));
-            if self.quick.levels[i].pressed() {
+            p.x = p.x.clamp(local.x, local.x + local.width);
+            self.quick.ui.send(hit, Event::Press(p));
+            if self.quick.slider(i).pressed() {
                 self.drag = Some((hit, Vec2::ZERO));
             }
         } else {
-            self.quick.levels[i].interact(bounds, event);
+            self.quick.ui.send(hit, event);
         }
+        self.quick.commit_changes();
     }
 
     // This host handles its own optical picking and uses the public router
@@ -468,23 +524,16 @@ impl Lab {
             Left | Right => {
                 let right = a == Right;
                 match q.selected {
-                    Hit::Tile(i) => q.tiles[i].set_value(right),
-                    Hit::Level(i) => {
-                        let bounds = level_bounds(rail_box(i));
-                        let slider = &mut q.levels[i];
-                        if !slider.pressed() {
-                            slider.interact(bounds, Event::Focus(true));
-                            slider.interact(bounds, Event::Step(if right { 1 } else { -1 }));
-                            slider.interact(bounds, Event::Focus(false));
-                        }
+                    Hit::Tile(_) | Hit::Level(_) => {
+                        q.action(Event::Step(if right { 1 } else { -1 }))
                     }
                     Hit::Mixer => q.expand(right),
                     _ => return false,
                 }
             }
             Move(x, _) if !self.frozen && x.abs() > 0.1 => match q.selected {
-                Hit::Level(i) => q.adjust(i, q.levels[i].value() + x * 0.008),
-                Hit::Tile(i) => q.tiles[i].set_value(x > 0.),
+                Hit::Level(i) => q.adjust(i, q.levels[i] + x * 0.008),
+                Hit::Tile(_) => q.action(Event::Step(if x > 0. { 1 } else { -1 })),
                 _ => return false,
             },
             _ => return false,
@@ -511,7 +560,9 @@ impl Lab {
             let symbol = ["sun", "volume", "", "web", "chat"][i];
             icon(c, symbol, x, y, if app { 23. } else { 31. }, color);
         }
-        self.quick.levels[i].paint_reveal(c, level_bounds(rail), opacity);
+        self.quick
+            .slider(i)
+            .paint_reveal(c, level_bounds(rail), opacity);
         if !app || self.quick.open() && opacity > 0.8 {
             self.targets.push((
                 box_at(rail.center().x, y, rail.width + 46., 38.),
@@ -521,7 +572,7 @@ impl Lab {
     }
 
     fn tile(&mut self, i: usize, c: &mut Canvas, r: Rect) {
-        self.quick.tiles[i].paint_icon_fitted(
+        self.quick.tile(i).paint_icon_fitted(
             c,
             r,
             self.quick.metrics.as_ref(),
@@ -566,9 +617,9 @@ impl Lab {
         let x = p.x;
         let y = p.y;
         let mut m = self.material();
-        m.dim = 0.62 - 0.24 * self.quick.levels[0].fraction();
+        m.dim = 0.62 - 0.24 * self.quick.slider(0).fraction();
         m.frost = m.frost.max(14.);
-        m.specular = (m.specular + self.quick.tiles[2].position() * 0.3).min(1.);
+        m.specular = (m.specular + self.quick.tile(2).position() * 0.3).min(1.);
         f.scene
             .add(GlassPanel::new().radius(44.).material(m).surface(p));
         f.underlay.fill(p, 44., Ink(0x061328, 0.29));
@@ -584,7 +635,7 @@ impl Lab {
         f.ink.text("Демо", [x + 518., y + 44.], 16., MINT, true, 0.);
         let tiles: [Rect; 3] = std::array::from_fn(|i| {
             let r = within(p, tile_box(i));
-            let tile = &self.quick.tiles[i];
+            let tile = self.quick.tile(i);
             if self.layered {
                 if let Some(badge) = tile.badge(r, m.frost) {
                     f.scene.add(badge);
@@ -700,7 +751,7 @@ mod tests {
             assert!(lab.draw("DX12").layers.is_empty());
             [0, 1].map(|i| {
                 let rail = lab.quick.rail(i, lab.layout, lab.hidden);
-                lab.quick.levels[i].thumb(level_bounds(rail)).rect
+                lab.quick.slider(i).thumb(level_bounds(rail)).rect
             })
         };
         let [brightness, volume] = knobs(&mut lab);
@@ -711,7 +762,7 @@ mod tests {
         assert_eq!(other, brightness);
         let fill = |r: Rect| r.x + 0.58 * r.width;
         assert!((fill(held) - fill(volume)).abs() < 0.001);
-        assert_eq!(lab.quick.levels[1].preview(), 0.58);
+        assert_eq!(lab.quick.slider(1).preview(), 0.58);
         assert!((held.width - volume.width).abs() > 0.01);
         lab.release();
         settle(&mut lab);
@@ -731,22 +782,45 @@ mod tests {
             lab.draw("DX12");
             let rail = lab.quick.rail(i, lab.layout, lab.hidden);
             let bounds = level_bounds(rail);
-            let start = lab.quick.levels[i].value();
-            let thumb = lab.quick.levels[i].thumb(bounds).rect;
+            let start = lab.quick.levels[i];
+            let thumb = lab.quick.slider(i).thumb(bounds).rect;
             let p = thumb.center() + Vec2::X * (thumb.width * 0.3);
             lab.move_to(p);
             lab.press();
-            assert!(lab.quick.levels[i].pressed());
-            assert_eq!(lab.quick.levels[i].preview(), start);
+            assert!(lab.quick.slider(i).pressed());
+            assert_eq!(lab.quick.slider(i).preview(), start);
             lab.update(0.1);
             lab.move_to(p + Vec2::X * (rail.width - thumb.width) * 0.1);
-            assert!((lab.quick.levels[i].preview() - start - 0.1).abs() < 0.0001);
-            assert_eq!(lab.quick.levels[i].value(), start);
+            assert!((lab.quick.slider(i).preview() - start - 0.1).abs() < 0.0001);
+            assert_eq!(lab.quick.levels[i], start);
             lab.cancel_drag();
             lab.release();
-            assert!(!lab.quick.levels[i].pressed());
-            assert_eq!(lab.quick.levels[i].preview(), start);
-            assert_eq!(lab.quick.levels[i].value(), start);
+            assert!(!lab.quick.slider(i).pressed());
+            assert_eq!(lab.quick.slider(i).preview(), start);
+            assert_eq!(lab.quick.levels[i], start);
+        }
+    }
+
+    #[test]
+    fn endpoint_capture_survives_an_unrelated_model_update() {
+        let mut lab = Lab::new((1500, 1075));
+        lab.activate(Hit::Tab(4));
+        settle(&mut lab);
+        lab.draw("test");
+        let rail = lab.quick.rail(1, lab.layout, lab.hidden);
+        for (x, expected) in [(rail.x - 22., 0.), (rail.x + rail.width + 22., 1.)] {
+            let committed = lab.quick.levels[1];
+            lab.move_to(Vec2::new(x, rail.center().y));
+            lab.press();
+            lab.quick.adjust(0, 0.25 + 0.5 * expected);
+            lab.quick.sync();
+            assert!(lab.quick.slider(1).pressed());
+            assert_eq!(lab.quick.slider(1).preview(), expected);
+            assert_eq!(lab.quick.levels[1], committed);
+            lab.release();
+            assert_eq!(lab.quick.levels[1], expected);
+            assert_eq!(lab.quick.slider(1).value(), expected);
+            settle(&mut lab);
         }
     }
 
@@ -759,22 +833,22 @@ mod tests {
         q.activate(Hit::Tile(2));
         // Matching fractional distances on the two different length rails.
         for i in [0, 2] {
-            q.adjust(i, q.levels[i].value() - 0.08);
+            q.adjust(i, q.levels[i] - 0.08);
         }
         let strain = |s: &Slider| s.deformation().strain;
         let mut difference = 0_f32;
         for _ in 0..60 {
             q.advance(dt, false);
-            difference = difference.max(strain(&q.levels[0]).distance(strain(&q.levels[2])));
-            assert_eq!(strain(&q.levels[1]), Vec2::ZERO);
+            difference = difference.max(strain(q.slider(0)).distance(strain(q.slider(2))));
+            assert_eq!(strain(q.slider(1)), Vec2::ZERO);
         }
         assert!(difference > 0.0001);
         for _ in 0..480 {
             q.advance(dt, false);
         }
         assert!(!q.advance(dt, false));
-        for slider in &q.levels {
-            assert_eq!(strain(slider), Vec2::ZERO);
+        for i in 0..q.levels.len() {
+            assert_eq!(strain(q.slider(i)), Vec2::ZERO);
         }
     }
 
@@ -931,12 +1005,12 @@ mod tests {
                     lab.hit(Vec2::new(right + 22., disclose.y)),
                     Some(Hit::Level(1))
                 );
-                let initial = lab.quick.levels[1].value();
+                let initial = lab.quick.levels[1];
                 click(&mut lab, Hit::Mixer);
                 settle(&mut lab);
                 let open = lab.quick.panel(lab.layout, lab.hidden);
                 assert_eq!(open.height - panel.height, EXPANSION);
-                assert_eq!(lab.quick.levels[1].value(), initial);
+                assert_eq!(lab.quick.levels[1], initial);
                 lab.draw("DX12");
                 for i in 2..5 {
                     let rail = lab.quick.rail(i, lab.layout, lab.hidden);
@@ -966,9 +1040,9 @@ mod tests {
         assert!(frame.is_layered());
         assert!(!lab.targets.iter().any(|&(_, h)| h == Hit::Level(2)));
         for i in 0..3 {
-            let on = lab.quick.tiles[i].value();
+            let on = lab.quick.tiles[i];
             click(&mut lab, Hit::Tile(i));
-            assert_eq!(lab.quick.tiles[i].value(), !on);
+            assert_eq!(lab.quick.tiles[i], !on);
         }
         click(&mut lab, Hit::Mixer);
         settle(&mut lab);
@@ -979,17 +1053,17 @@ mod tests {
             let rail = lab.quick.rail(i, lab.layout, lab.hidden);
             lab.move_to(rail.center());
             lab.press();
-            assert_eq!(lab.quick.levels[i].preview(), 0.5);
+            assert_eq!(lab.quick.slider(i).preview(), 0.5);
             lab.move_to(rail.center() - Vec2::X * rail.width);
-            assert_eq!(lab.quick.levels[i].preview(), 0.);
+            assert_eq!(lab.quick.slider(i).preview(), 0.);
             lab.move_to(rail.center() + Vec2::X * rail.width);
             lab.release();
-            assert_eq!(lab.quick.levels[i].value(), 1.);
+            assert_eq!(lab.quick.levels[i], 1.);
         }
         lab.command(Action::ToggleLayers);
         assert!(!lab.draw("DX12").is_layered());
         click(&mut lab, Hit::Level(4));
-        assert_eq!(lab.quick.levels[4].value(), 0.5);
+        assert_eq!(lab.quick.levels[4], 0.5);
         assert_eq!(lab.profile, glass_lab::Profile::default());
     }
 
@@ -1001,15 +1075,15 @@ mod tests {
         settle(&mut lab);
         lab.draw("test");
         let point = lab.quick.rail(2, lab.layout, false).center();
-        let committed = lab.quick.levels[2].value();
+        let committed = lab.quick.levels[2];
         lab.move_to(point);
         lab.press();
-        assert!(lab.quick.levels[2].pressed());
+        assert!(lab.quick.slider(2).pressed());
         lab.command(Action::Back);
-        assert!(!lab.quick.levels[2].pressed());
+        assert!(!lab.quick.slider(2).pressed());
         assert_ne!(lab.hit(point), Some(Hit::Level(2)));
         lab.release();
-        assert_eq!(lab.quick.levels[2].value(), committed);
+        assert_eq!(lab.quick.levels[2], committed);
         lab.update(0.06);
         let key = PANEL.rails[2].key;
         let before = lab.quick.mixer.motion.get(key).unwrap();
@@ -1061,10 +1135,10 @@ mod tests {
         lab.command(Action::Up);
         assert_eq!(lab.quick.selected, Hit::Level(0));
         lab.command(Action::Left);
-        assert!(lab.quick.levels[0].value() < 0.76);
+        assert!(lab.quick.levels[0] < 0.76);
         lab.command(Action::Up);
         lab.command(Action::Confirm);
-        assert!(lab.quick.tiles[2].value());
+        assert!(lab.quick.tiles[2]);
         lab.activate(Hit::Reset);
         lab.command(Action::Down);
         assert_eq!(lab.quick.selected, Hit::Mixer);
@@ -1083,7 +1157,7 @@ mod tests {
         assert_eq!(lab.quick.selected, Hit::Level(2));
         lab.command(Action::Down);
         lab.command(Action::Right);
-        assert!(lab.quick.levels[3].value() > 0.36);
+        assert!(lab.quick.levels[3] > 0.36);
         lab.command(Action::Down);
         lab.command(Action::Down);
         assert_eq!(lab.focus, Some(0));

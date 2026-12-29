@@ -5,8 +5,10 @@ use super::{
 };
 use glass_lab::{
     KeyedContent, Morph,
-    controls::MenuMarker,
+    controls::{Event, GlassMenu},
     optics::{Glass, Rect, Vec2},
+    routing::Source,
+    ui::{Node, Phase, Ui, Value},
     view::{Drawing, Ink},
 };
 
@@ -20,6 +22,8 @@ const ITEMS: [(Slot, &str, u32); 3] = [
     (Slot::Sunset, "Закат", 0xff9b82),
     (Slot::Grid, "Координатная сетка", 0x7b88ae),
 ];
+const LABELS: [&str; 3] = [ITEMS[0].1, ITEMS[1].1, ITEMS[2].1];
+const ROWS: Rect = Rect::new(0., 0., ROW_SIZE.x, ROW_PITCH * ITEMS.len() as f32);
 
 fn smooth(t: f32) -> f32 {
     let t = t.clamp(0., 1.);
@@ -34,11 +38,53 @@ fn swatch(rgb: u32, amount: f32) -> u32 {
     (channel(16) << 16) | (channel(8) << 8) | channel(0)
 }
 
-#[derive(Default)]
 pub struct MenuMotion {
     children: KeyedContent<Slot, 4>,
-    marker: MenuMarker,
+    ui: Ui<'static, Hit>,
     pub hovered: Option<u32>,
+}
+
+impl Default for MenuMotion {
+    fn default() -> Self {
+        let mut ui = Ui::default();
+        ui.sync(
+            [Node::new(Hit::Menu, ROWS, GlassMenu::new(&LABELS, 0))],
+            false,
+        );
+        Self {
+            children: KeyedContent::default(),
+            ui,
+            hovered: None,
+        }
+    }
+}
+
+impl MenuMotion {
+    fn control(&self) -> &GlassMenu<'static> {
+        self.ui
+            .get::<GlassMenu>(Hit::Menu)
+            .expect("background menu")
+    }
+
+    fn target(&mut self, backdrop: u32, row: Option<u32>) {
+        // A custom photo has no swatch. Navigation then starts at the last
+        // built-in row, while only the actual backdrop gets a checkmark.
+        let selected = (backdrop as usize).min(ITEMS.len() - 1);
+        let menu = self.control();
+        let current = menu.marker().shown().then_some(menu.preview() as u32);
+        if menu.value() == selected && row == current {
+            return;
+        }
+        self.ui.set_value(Hit::Menu, Value::Index(selected));
+        // Hit testing already followed the deformed rows. Feed the center
+        // of the matching local row, even while the parent is moving.
+        let event = row.map_or(Event::Cancel, |i| {
+            Event::Move(Vec2::new(ROWS.center().x, (i as f32 + 0.5) * ROW_PITCH))
+        });
+        self.ui.send(Hit::Menu, event);
+        // This preview came from the host, including scripted demo motion.
+        drop(self.ui.drain());
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,6 +96,38 @@ enum Slot {
 }
 
 impl Lab {
+    fn paper_action(&mut self, row: Option<u32>, event: Event) -> Option<u32> {
+        let source = if self.pad_focus {
+            Source::Controller
+        } else {
+            Source::Keyboard
+        };
+        let motion = &mut self.menu_motion;
+        motion.target(self.backdrop, row);
+        motion.ui.action(event, source, false);
+        motion
+            .ui
+            .drain()
+            .find_map(|change| match (event, change.phase, change.value) {
+                (Event::Step(_), Phase::Preview, Value::Index(i))
+                | (Event::Activate, Phase::Commit, Value::Index(i)) => Some(i as u32),
+                _ => None,
+            })
+    }
+
+    pub(super) fn step_paper(&mut self, step: i32) {
+        let row = self.menu_motion.hovered.take().or(self.selected_paper);
+        self.selected_paper = self.paper_action(row, Event::Step(step));
+    }
+
+    pub(super) fn pick_paper(&mut self, id: u32) {
+        // Re-selecting the same row emits no change, including the last
+        // built-in row when a custom photo is active.
+        self.backdrop = self
+            .paper_action(Some(id), Event::Activate)
+            .unwrap_or_else(|| self.menu_motion.control().value() as u32);
+    }
+
     pub fn menu_shape(&self) -> Morph {
         self.menu.morph(
             Rect::centered(ANCHOR, Vec2::splat(82.)),
@@ -74,9 +152,7 @@ impl Lab {
         // The applied background owns its label color, never the hover lens.
         // Directional navigation and the scripted demo supply explicit focus.
         let row = demo.or(motion.hovered).or(self.selected_paper);
-        motion
-            .marker
-            .target(row.filter(|_| open).map(|i| i as usize));
+        motion.target(self.backdrop, row.filter(|_| open));
         let v = if self.active == 2 {
             velocity
         } else {
@@ -84,7 +160,7 @@ impl Lab {
         };
         // The palette ID follows its label, independently of display order.
         let [a, b, c] = ITEMS.map(|(slot, ..)| slot);
-        motion.marker.step(dt)
+        motion.ui.step(dt)
             | motion
                 .children
                 .sync([Slot::Heading, a, b, c], dt, &self.menu, v, false)
@@ -179,20 +255,20 @@ impl Lab {
 
         // The highlight is an actual second refraction of the frosted menu.
         // Paint labels after that pass so moving across text never magnifies it.
-        let focus = motion.marker.position().clamp(-0.09, 2.09);
+        let marker = motion.control().marker();
+        let focus = marker.position().clamp(-0.09, 2.09);
         let lo = (focus as usize).min(1);
         let t = focus - lo as f32;
         let a = poses[lo + 1].opacity;
         let b = poses[lo + 2].opacity;
-        let opacity =
-            ((a + (b - a) * t) * morph * motion.marker.strength() * (1. - slide)).clamp(0., 1.);
+        let opacity = ((a + (b - a) * t) * morph * marker.strength() * (1. - slide)).clamp(0., 1.);
         if opacity <= 0.002 {
             return;
         }
         let (first, next) = (rows[lo], rows[lo + 1]);
         let at = first.center().lerp(next.center(), t);
         let unit = (first.height + (next.height - first.height) * t) / ROW_SIZE.y;
-        let field = motion.marker.lens(at, ROW_SIZE, unit, opacity);
+        let field = marker.lens(at, ROW_SIZE, unit, opacity);
         if self.layered && slide <= 0.001 {
             f.accents.add(field);
         } else {
@@ -266,6 +342,33 @@ mod tests {
     }
 
     #[test]
+    fn a_photo_has_no_swatch_but_can_be_replaced_by_the_last_row() {
+        let mut lab = ready();
+        lab.photo = true;
+        lab.backdrop = 3;
+        lab.command(Action::Down);
+        assert_eq!(lab.selected_paper, Some(0));
+        lab.command(Action::Up);
+        assert_eq!(lab.selected_paper, Some(2));
+        assert_eq!(lab.backdrop, 3);
+        lab.command(Action::Confirm);
+        assert_eq!(lab.backdrop, 2);
+        assert!(!lab.menu.open());
+    }
+
+    #[test]
+    fn a_pointer_pick_commits_without_waiting_for_a_frame() {
+        let mut lab = ready();
+        lab.move_to(row(&lab, 1));
+        lab.press();
+        lab.release();
+        assert_eq!(lab.backdrop, 1);
+        assert_eq!(lab.menu_motion.control().value(), 1);
+        assert!(!lab.menu.open());
+        assert!(lab.selected_paper.is_none());
+    }
+
+    #[test]
     fn hover_opens_at_the_pointer_and_recedes_in_place_without_selecting() {
         let mut lab = ready();
         let last = row(&lab, 2);
@@ -298,7 +401,7 @@ mod tests {
         for _ in 0..90 {
             lab.update(1. / 60.);
         }
-        assert_eq!(lab.menu_motion.marker.strength(), 0.);
+        assert_eq!(lab.menu_motion.control().marker().strength(), 0.);
         assert!(!lab.update(1. / 60.));
     }
 
@@ -311,7 +414,7 @@ mod tests {
             assert!(matches!(lab.hit(p), Some(Hit::Paper(_))));
             lab.pointer_moved(p);
             lab.update(1. / 120.);
-            assert!(lab.menu_motion.marker.shown());
+            assert!(lab.menu_motion.control().marker().shown());
         }
         lab.pad_command(Action::Up);
         lab.update(0.4);

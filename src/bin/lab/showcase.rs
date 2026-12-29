@@ -7,9 +7,10 @@ use super::{
 };
 use glass_lab::{
     Profile,
-    controls::{Event, GlassPanel, GlassSlider, Paint},
+    controls::{Event, GlassPanel, GlassSlider, Paint, Surface},
     fluid::Droplet,
     optics::{Animated, Color, Glass, Material, Rect, Spring, Vec2},
+    ui::{Node, Phase, Ui, Value},
     view::{Composition, Ink, Size},
 };
 use std::f32::consts::TAU;
@@ -20,6 +21,7 @@ const RAIL: f32 = 366.;
 const TRAVEL: f32 = 424.;
 const THUMB: Vec2 = Vec2::splat(76.);
 const RAIL_Y: f32 = 119.;
+const TRACK: Rect = Rect::new(RAIL, RAIL_Y - 40., TRAVEL, 80.);
 const RAIL_HEIGHT: f32 = THUMB.y * 0.75;
 const HERO_MOTION_SIZE: Vec2 = Vec2::new(76., 66.);
 const PALETTE_STEP: f32 = 61.;
@@ -32,7 +34,8 @@ const COLORS: [[u32; 3]; 3] = [
 pub struct State {
     pub palette: u32,
     pub seconds: f64,
-    pub slider: GlassSlider,
+    ui: Ui<'static, Hit>,
+    position: f32,
     selection: Animated,
     drop: Droplet,
     swatch: Droplet,
@@ -42,23 +45,79 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self {
-            palette: 0,
-            seconds: 0.,
-            manual: false,
-            previous_auto: false,
-            slider: GlassSlider::new(0.5)
-                .thumb_size(THUMB)
-                .track_height(RAIL_HEIGHT)
-                .accent(COLORS[0][0]),
-            selection: Animated::new(0., Spring::SNAPPY),
-            drop: Droplet::default(),
-            swatch: Droplet::default(),
-        }
+        Self::new(0.5)
     }
 }
 
 impl State {
+    fn new(position: f32) -> Self {
+        let mut state = Self {
+            palette: 0,
+            seconds: 0.,
+            manual: false,
+            previous_auto: false,
+            ui: Ui::default(),
+            position,
+            selection: Animated::new(0., Spring::SNAPPY),
+            drop: Droplet::default(),
+            swatch: Droplet::default(),
+        };
+        state.sync();
+        state
+    }
+
+    fn sync(&mut self) {
+        // The travelling lens supplies the swatches' visual feedback.
+        let swatches = (0..COLORS.len() as u32).map(|i| {
+            let rect = box_at(164. + i as f32 * PALETTE_STEP, RAIL_Y, 58., 58.);
+            Node::new(Hit::Palette(i), rect, Surface::flat().responsive(false))
+        });
+        let slider = GlassSlider::new(self.position)
+            .thumb_size(THUMB)
+            .track_height(RAIL_HEIGHT)
+            .accent(COLORS[self.palette as usize][0]);
+        self.ui
+            .sync(swatches.chain([Node::new(Hit::Seek, TRACK, slider)]), false);
+    }
+
+    pub fn slider(&self) -> &GlassSlider {
+        self.ui.get(Hit::Seek).expect("position slider")
+    }
+
+    // The lab picks and captures across the scene, including the extended
+    // endpoints. Forward each captured event once in panel coordinates.
+    fn send(&mut self, hit: Hit, event: Event) {
+        self.ui.send(hit, event);
+        let mut restyle = false;
+        for change in self.ui.drain() {
+            match (change.phase, change.key, change.value) {
+                (Phase::Commit, Hit::Seek, Value::Number(v)) => self.position = v,
+                (Phase::Commit, Hit::Palette(i), Value::Action) => {
+                    self.palette = i;
+                    self.selection.animate_to(i as f32, Spring::new(0.34, 0.18));
+                    restyle = true;
+                }
+                _ => {}
+            }
+        }
+        if restyle {
+            self.sync();
+        }
+    }
+
+    fn action(&mut self, hit: Hit, event: Event) {
+        self.ui.focus(Some(hit));
+        self.send(hit, event);
+        self.ui.focus(None);
+    }
+
+    fn set_position(&mut self, value: f32) {
+        let value = value.clamp(0., 1.);
+        if self.ui.set_value(Hit::Seek, Value::Number(value)) {
+            self.position = value;
+        }
+    }
+
     pub fn reset(&mut self) {
         *self = Self {
             previous_auto: self.previous_auto,
@@ -67,24 +126,22 @@ impl State {
     }
 
     pub fn select(&mut self, n: u32) {
-        self.palette = n % 3;
-        self.slider.set_accent(COLORS[self.palette as usize][0]);
-        self.selection
-            .animate_to(self.palette as f32, Spring::new(0.34, 0.18));
+        self.action(Hit::Palette(n % COLORS.len() as u32), Event::Activate);
     }
+
     fn flat_handle(&self, rail: Rect) -> Rect {
-        GlassSlider::thumb_rect(rail, THUMB, self.slider.fraction())
+        GlassSlider::thumb_rect(rail, THUMB, self.slider().fraction())
     }
 
     pub fn step(&mut self, dt: f32, running: bool, held: bool) -> bool {
         if running {
             self.seconds = (self.seconds + f64::from(dt)) % 48.;
-            if !self.manual && !self.slider.pressed() {
-                self.slider.set_value(sweep(self.seconds as f32));
+            if !self.manual && !self.slider().pressed() {
+                self.set_position(sweep(self.seconds as f32));
             }
         }
-        let moving = self.slider.step(dt) | self.selection.step(dt);
-        let speed = Vec2::X * self.slider.velocity() * TRAVEL;
+        let moving = self.ui.step(dt) | self.selection.step(dt);
+        let speed = Vec2::X * self.slider().velocity() * TRAVEL;
         let pressure = held as u8 as f32;
         let palette_speed = Vec2::X * self.selection.velocity * PALETTE_STEP;
         moving
@@ -107,18 +164,16 @@ fn origin(l: Layout) -> Vec2 {
 
 fn rail(l: Layout) -> Rect {
     let p = origin(l);
-    Rect::new(p.x + RAIL, p.y + RAIL_Y - 40., TRAVEL, 80.)
+    Rect::new(p.x + TRACK.x, p.y + TRACK.y, TRACK.width, TRACK.height)
 }
 
 impl Lab {
     pub fn showcase_press(&mut self) {
-        let r = rail(self.layout);
-        // The lab extends the seek target beyond the rail for easy access
-        // to both endpoints. Hand the actual drag to the component.
-        let mut p = self.cursor;
-        p.x = p.x.clamp(r.x, r.x + r.width);
-        self.show.slider.interact(r, Event::Press(p));
-        if self.show.slider.pressed() {
+        // Accept the lab's extra margin while mapping to the real endpoints.
+        let mut p = self.cursor - origin(self.layout);
+        p.x = p.x.clamp(TRACK.x, TRACK.x + TRACK.width);
+        self.show.send(Hit::Seek, Event::Press(p));
+        if self.show.slider().pressed() {
             self.drag = Some((Hit::Seek, Vec2::ZERO));
             self.show.manual = true;
         }
@@ -126,17 +181,17 @@ impl Lab {
     }
 
     pub fn showcase_move(&mut self, p: Vec2) {
-        self.show.slider.interact(rail(self.layout), Event::Move(p));
+        self.show
+            .send(Hit::Seek, Event::Move(p - origin(self.layout)));
     }
 
     pub fn showcase_release(&mut self) {
         self.show
-            .slider
-            .interact(rail(self.layout), Event::Release(self.cursor));
+            .send(Hit::Seek, Event::Release(self.cursor - origin(self.layout)));
     }
 
     pub fn showcase_cancel(&mut self) {
-        self.show.slider.interact(rail(self.layout), Event::Cancel);
+        self.show.send(Hit::Seek, Event::Cancel);
     }
 
     pub fn showcase_command(&mut self, a: Action) -> bool {
@@ -146,17 +201,14 @@ impl Lab {
             Left | Right => {
                 self.frozen = false;
                 self.show.manual = true;
-                let r = rail(self.layout);
-                self.show.slider.interact(r, Event::Focus(true));
-                self.show
-                    .slider
-                    .interact(r, Event::Step(if a == Left { -1 } else { 1 }));
+                if !self.show.slider().pressed() {
+                    self.show
+                        .action(Hit::Seek, Event::Step(if a == Left { -1 } else { 1 }));
+                }
             }
-            Move(x, _) if !self.frozen && x.abs() > 0.08 && !self.show.slider.pressed() => {
+            Move(x, _) if !self.frozen && x.abs() > 0.08 && !self.show.slider().pressed() => {
                 self.show.manual = true;
-                self.show
-                    .slider
-                    .set_value(self.show.slider.value() + x * 0.015);
+                self.show.set_position(self.show.position + x * 0.015);
             }
             Up => self.activate(Hit::Palette((palette + 2) % 3)),
             Down | Confirm => self.activate(Hit::Palette((palette + 1) % 3)),
@@ -168,11 +220,12 @@ impl Lab {
     pub fn composition(&mut self) -> Composition {
         let l = self.layout;
         let p = origin(l);
-        for i in 0..3 {
-            self.targets.push((
-                box_at(p.x + 164. + i as f32 * PALETTE_STEP, p.y + 119., 58., 58.),
-                Hit::Palette(i),
-            ));
+        for i in 0..COLORS.len() as u32 {
+            let hit = Hit::Palette(i);
+            let mut r = self.show.ui.bounds(hit).unwrap();
+            r.x += p.x;
+            r.y += p.y;
+            self.targets.push((r, hit));
         }
         let mut r = rail(l);
         r.x -= 50.;
@@ -191,17 +244,20 @@ impl Lab {
 }
 
 pub fn sample(size: Size, seconds: f32, moving_glass: bool) -> Composition {
-    let mut state = State::default();
-    if moving_glass {
-        state.seconds = seconds.into();
-        state.slider.snap(sweep(seconds));
-    }
+    let state = if moving_glass {
+        State {
+            seconds: seconds.into(),
+            ..State::new(sweep(seconds))
+        }
+    } else {
+        State::default()
+    };
     design(Layout::new(size), &state, Profile::default(), true, seconds)
 }
 
 fn design(l: Layout, state: &State, profile: Profile, layered: bool, time: f32) -> Composition {
     let t = state.seconds as f32 * (TAU / 48.);
-    let amount = state.slider.fraction();
+    let amount = state.slider().fraction();
     let palette = state.palette as usize;
     let mut frame = Composition::new(l.size, l.scale);
     let mut root = frame.root();
@@ -236,7 +292,6 @@ fn design(l: Layout, state: &State, profile: Profile, layered: bool, time: f32) 
     matte.tint = Some(Color::hex(0x0b1630).with_alpha(0.48));
     let p = origin(l);
     let panel = GlassPanel::new().radius(52.).material(matte);
-    let track = Rect::new(RAIL, RAIL_Y - 40., TRAVEL, 80.);
     panel.draw(&mut root, Rect::new(p.x, p.y, WIDTH, 194.), |deck| {
         deck.content(|c| {
             c.text(
@@ -258,7 +313,7 @@ fn design(l: Layout, state: &State, profile: Profile, layered: bool, time: f32) 
             c.text("Положение", [RAIL, 49.], 20., SOFT, true, 0.);
             // Draw the track beside the swatches, then share a single upper
             // optical pass between the two lenses and the value chip.
-            state.slider.paint_base(c, track);
+            state.slider().paint_base(c, TRACK);
             let ticks_y = RAIL_Y + THUMB.y * 0.5 + 9.;
             for i in 0..=40 {
                 let x = RAIL + i as f32 * TRAVEL / 40.;
@@ -280,14 +335,14 @@ fn design(l: Layout, state: &State, profile: Profile, layered: bool, time: f32) 
             clear.shadow.offset_y = 3.;
             let swatch = Glass::new(box_at(focus, 119., 64., 64.)).material(clear);
             deck.glass(state.swatch.apply(swatch));
-            deck.glass(state.slider.thumb(track));
+            deck.glass(state.slider().thumb(TRACK));
             let mut chip = clear;
             chip.tint = Some(Color::hex(0x132445).with_alpha(0.30));
             deck.glass(Glass::new(box_at(751., 50., 94., 42.)).material(chip));
         } else {
             deck.content(|c| {
                 c.outline(box_at(focus, 119., 52., 52.), 26., 2.5, WHITE);
-                let handle = state.flat_handle(track);
+                let handle = state.flat_handle(TRACK);
                 let center = handle.center();
                 c.dot(center.x, center.y, handle.width * 0.5, WHITE);
             });
@@ -318,7 +373,7 @@ mod tests {
 
     fn handle(state: &State, rail: Rect, layered: bool) -> Glass {
         if layered {
-            state.slider.thumb(rail)
+            state.slider().thumb(rail)
         } else {
             Glass::new(state.flat_handle(rail))
         }
@@ -329,9 +384,8 @@ mod tests {
         let layout = Layout::new((1920, 1080));
         let ratio =
             layout.track().height / GlassSwitch::new(false).thumb_rect(layout.track()).height;
-        let mut state = State::default();
         for value in [0., 0.5, 1.] {
-            state.slider.snap(value);
+            let state = State::new(value);
             for layered in [false, true] {
                 let handle = handle(&state, rail(layout), layered);
                 assert_eq!(handle.rect.width, handle.rect.height);
@@ -342,13 +396,12 @@ mod tests {
 
     #[test]
     fn glass_and_flat_handles_stay_flush_at_both_ends_even_while_pressed() {
-        let track = rail(Layout::new((1920, 1080)));
+        let track = TRACK;
         for value in [0., 1.] {
-            let mut state = State::default();
-            state.slider.snap(value);
-            let p = state.slider.thumb(track).rect.center() + Vec2::X * (THUMB.x * 0.35);
-            state.slider.interact(track, Event::Press(p));
-            assert!(state.slider.pressed());
+            let mut state = State::new(value);
+            let p = state.slider().thumb(track).rect.center() + Vec2::X * (THUMB.x * 0.35);
+            state.send(Hit::Seek, Event::Press(p));
+            assert!(state.slider().pressed());
             for _ in 0..36 {
                 state.step(1. / 120., false, true);
                 for layered in [false, true] {
@@ -392,28 +445,28 @@ mod tests {
         lab.activate(Hit::Tab(INDEX));
         let track = rail(lab.layout);
         let center = track.center();
-        let resting = lab.show.slider.thumb(track);
+        let resting = lab.show.slider().thumb(track);
         let _ = lab.draw("test");
         lab.move_to(center + Vec2::X * 37.);
         lab.press();
-        assert_eq!(lab.show.slider.preview(), 0.5);
+        assert_eq!(lab.show.slider().preview(), 0.5);
         for _ in 0..60 {
             lab.update(1. / 120.);
         }
-        let expanded = lab.show.slider.thumb(track);
+        let expanded = lab.show.slider().thumb(track);
         assert!(expanded.rect.width > THUMB.x * 1.08);
         assert!(expanded.strain().x > 0.);
-        assert_eq!(lab.show.slider.fraction(), 0.5);
+        assert_eq!(lab.show.slider().fraction(), 0.5);
         lab.release();
-        assert_eq!(lab.show.slider.thumb(track).rect, expanded.rect);
+        assert_eq!(lab.show.slider().thumb(track).rect, expanded.rect);
         for _ in 0..180 {
             lab.update(1. / 120.);
         }
-        let settled = lab.show.slider.thumb(track);
+        let settled = lab.show.slider().thumb(track);
         assert_eq!(settled.rect, resting.rect);
         assert_eq!(settled.strain(), Vec2::ZERO);
         assert_eq!(settled.world_offset(Vec2::ZERO), Vec2::ZERO);
-        assert_eq!(lab.show.slider.fraction(), 0.5);
+        assert_eq!(lab.show.slider().fraction(), 0.5);
     }
 
     #[test]
@@ -437,6 +490,27 @@ mod tests {
     }
 
     #[test]
+    fn palette_rebuild_keeps_drag_and_commits_only_on_release() {
+        let mut lab = Lab::new((1280, 720));
+        lab.activate(Hit::Tab(INDEX));
+        let _ = lab.composition();
+        let track = rail(lab.layout);
+        lab.move_to(track.center());
+        lab.press();
+        lab.move_to(track.center() + Vec2::X * TRAVEL);
+        lab.command(Action::Down);
+        assert_eq!(lab.show.palette, 1);
+        assert!(lab.show.slider().pressed());
+        assert_eq!(lab.show.slider().preview(), 1.);
+        assert_eq!(lab.show.position, 0.5);
+        lab.release();
+        assert_eq!(lab.show.position, 1.);
+        lab.command(Action::Up);
+        assert_eq!(lab.show.slider().value(), 1.);
+        assert!(lab.show.ui.drain().next().is_none());
+    }
+
+    #[test]
     fn leaving_layers_cancels_the_preview_and_keeps_a_shared_optical_pass() {
         let mut lab = Lab::new((1920, 1080));
         lab.activate(Hit::Tab(INDEX));
@@ -446,13 +520,13 @@ mod tests {
         lab.move_to(center);
         lab.press();
         lab.move_to(center + Vec2::X * TRAVEL);
-        assert_eq!(lab.show.slider.preview(), 1.);
-        assert_eq!(lab.show.slider.value(), 0.5);
+        assert_eq!(lab.show.slider().preview(), 1.);
+        assert_eq!(lab.show.slider().value(), 0.5);
         lab.activate(Hit::Tab(0));
-        assert!(!lab.show.slider.pressed());
-        assert_eq!(lab.show.slider.preview(), 0.5);
+        assert!(!lab.show.slider().pressed());
+        assert_eq!(lab.show.slider().preview(), 0.5);
         lab.release();
-        assert_eq!(lab.show.slider.value(), 0.5);
+        assert_eq!(lab.show.slider().value(), 0.5);
     }
 
     #[test]
@@ -469,12 +543,12 @@ mod tests {
                 assert_eq!(lab.hit(center), Some(Hit::Seek));
                 lab.move_to(center + Vec2::X * 20.);
                 lab.press();
-                assert_eq!(lab.show.slider.preview(), 0.5);
+                assert_eq!(lab.show.slider().preview(), 0.5);
                 lab.move_to(center + Vec2::X * 500.);
-                assert_eq!(lab.show.slider.preview(), 1.);
+                assert_eq!(lab.show.slider().preview(), 1.);
                 lab.move_to(center - Vec2::X * 500.);
                 lab.release();
-                assert_eq!(lab.show.slider.value(), 0.);
+                assert_eq!(lab.show.slider().value(), 0.);
                 assert!(lab.drag.is_none());
             }
         }

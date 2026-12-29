@@ -13,7 +13,7 @@ pub const SCENES: usize = 6;
 const TRAVEL: f32 = 120.;
 const KNOB: Vec2 = Vec2::new(31.68, 22.44);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Hit {
     Tab(usize),
     Palette(u32),
@@ -421,7 +421,7 @@ impl Lab {
             }
             Hit::Wallpaper => self.backdrop = (self.backdrop + 1) % if self.photo { 4 } else { 3 },
             Hit::Paper(id) => {
-                self.backdrop = id;
+                self.pick_paper(id);
                 self.menu.set(false);
                 self.auto = false;
             }
@@ -762,7 +762,7 @@ impl Lab {
                 lab.lens[1].target,
                 lab.switch.target(),
                 lab.quick.stick_target(),
-                lab.show.slider.preview(),
+                lab.show.slider().preview(),
             )
         };
         let before = targets(self);
@@ -787,13 +787,7 @@ impl Lab {
         if self.active == 2 && self.menu.open() && !self.auto && self.focus.is_none() {
             match a {
                 Up | Down => {
-                    let prev = self
-                        .menu_motion
-                        .hovered
-                        .or(self.selected_paper)
-                        .unwrap_or(self.backdrop.min(2));
-                    self.menu_motion.hovered = None;
-                    self.selected_paper = Some((prev + if a == Up { 2 } else { 1 }) % 3);
+                    self.step_paper(if a == Up { -1 } else { 1 });
                     return;
                 }
                 Confirm if let Some(i) = self.menu_motion.hovered.or(self.selected_paper) => {
