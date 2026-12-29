@@ -1,5 +1,5 @@
 use super::{ImageTarget, TextMetrics, native::Part, texture};
-use crate::optics::{Glass, Rect, Vec2};
+use crate::optics::{Glass, Rect, Shape, Vec2};
 use ab_glyph::{Font, ScaleFont, point};
 use std::collections::HashMap;
 use std::io;
@@ -87,7 +87,7 @@ impl LabelMotion {
 enum Item {
     Mask(u32),
     Thumb(Rect, [f32; 4]),
-    Stroke(Rect, f32, f32, f32, [f32; 4]),
+    Stroke(Rect, Shape, f32, f32, [f32; 4]),
     Label(Arc<str>, Vec2, f32, [f32; 4], bool, f32, LabelMotion),
 }
 /// Front layer. Coordinates are logical points. Alignment runs from 0 (left) to 1 (right).
@@ -195,14 +195,23 @@ impl Canvas {
     }
 
     pub fn fill(&mut self, rect: Rect, r: f32, c: Ink) {
-        self.items.push(Item::Stroke(rect, r, 0., 0., c.linear()));
+        self.fill_shape(rect, Shape::Rounded(r), c);
+    }
+    /// Flat ink with the same rest contour as a glass surface.
+    pub fn fill_shape(&mut self, rect: Rect, shape: Shape, c: Ink) {
+        self.items
+            .push(Item::Stroke(rect, shape, 0., 0., c.linear()));
     }
     pub fn thumb(&mut self, rect: Rect, c: Ink) {
         self.items.push(Item::Thumb(rect, c.linear()));
     }
     pub fn outline(&mut self, rect: Rect, r: f32, width: f32, c: Ink) {
+        self.outline_shape(rect, Shape::Rounded(r), width, c);
+    }
+    /// Place the stroke inside the supplied contour, in logical points.
+    pub fn outline_shape(&mut self, rect: Rect, shape: Shape, width: f32, c: Ink) {
         self.items
-            .push(Item::Stroke(rect, r, width, 0., c.linear()));
+            .push(Item::Stroke(rect, shape, width, 0., c.linear()));
     }
     pub fn dot(&mut self, x: f32, y: f32, r: f32, c: Ink) {
         self.fill(Rect::new(x - r, y - r, 2. * r, 2. * r), r, c);
@@ -212,7 +221,7 @@ impl Canvas {
         let v = b - a;
         self.items.push(Item::Stroke(
             Rect::centered((a + b) * 0.5, Vec2::new(v.length() + w, w)),
-            w * 0.5,
+            Shape::Capsule,
             0.,
             v.y.atan2(v.x),
             c.linear(),
@@ -570,14 +579,17 @@ impl Brush {
                         param: [0., 0., 0., 2.],
                     });
                 }
-                Item::Stroke(r, radius, w, angle, color) => {
+                Item::Stroke(r, shape, w, angle, color) => {
                     let p = r.center() * k;
-                    let radius = radius.min(r.width.min(r.height) * 0.5);
+                    let half = Vec2::new(r.width, r.height) * 0.5;
+                    let (radius, curve) = shape.contour(half).gpu(k);
                     self.instances.push(Quad {
                         rect: [p.x, p.y, r.width * k, r.height * k],
                         tint: *color,
-                        atlas: [0.; 4],
-                        param: [k * radius, k * w, *angle, 0.],
+                        // Only glyphs need atlas UVs. Reuse these lanes for
+                        // the curve without changing the vertex stride.
+                        atlas: curve,
+                        param: [radius, k * w, *angle, 0.],
                     });
                 }
                 _ => self.label(queue, item, k),

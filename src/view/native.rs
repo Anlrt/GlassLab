@@ -24,6 +24,8 @@ struct SurfaceData {
     lighting: [f32; 4],
     shade: [f32; 4],
     parts: [u32; 4],
+    profiles: [f32; 4],
+    response: [f32; 4],
 }
 
 #[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
@@ -32,18 +34,22 @@ pub(super) struct Part {
     pub(super) rect: [f32; 4],
     corner: [f32; 4],
     flow: [f32; 4],
+    curve: [f32; 4],
 }
 
 impl Part {
     pub(super) fn new(glass: &crate::optics::Glass, scale: f32) -> Self {
         let r = glass.rect;
         let center = r.center() * scale;
-        let half = Vec2::new(r.width, r.height) * (0.5 * scale);
+        let half = Vec2::new(r.width, r.height) * 0.5;
+        let (radius, curve) = glass.shape.contour(half).gpu(scale);
+        let half = half * scale;
         let (shift, across) = glass.flow_map();
         let [a, b, d] = glass.stretch_matrix();
         Self {
             rect: [center.x, center.y, half.x, half.y],
-            corner: [glass.corner_radius() * scale, d, -b, a],
+            corner: [radius, d, -b, a],
+            curve,
             flow: [
                 shift.x * scale,
                 shift.y * scale,
@@ -69,7 +75,8 @@ impl Batch {
             // Enhanced bounds the blue index by 1.96 and adds at most
             // 0.105 * depth for the shallow interior lens. The extra two
             // pixels include the directional reconstruction taps.
-            let pad = 2.5 * surface.optics[1] + 2.;
+            let pad =
+                (2.5 * surface.optics[1] + surface.profiles[1]).max(1.7 * surface.profiles[3]) + 2.;
             min = min.min(Vec2::new(x, y) - pad);
             max = max.max(Vec2::new(r, b) + pad);
         }
@@ -133,7 +140,28 @@ impl Batch {
                 tint: m.tint.map_or([0.; 4], |c| Ink(c.rgb, c.alpha).linear()),
                 lighting: [cos, sin, m.specular.clamp(0., 1.), m.dim.clamp(0., 1.)],
                 shade: [dy, blur, sh.opacity.clamp(0., 1.), join],
-                parts: [first as u32, layer.parts.len() as u32, 0, 0],
+                parts: [
+                    first as u32,
+                    layer.parts.len() as u32,
+                    m.finish.key.clamp(0., 2.).to_bits(),
+                    m.finish.fill.clamp(0., 2.).to_bits(),
+                ],
+                profiles: [
+                    m.finish.inner_width.max(0.) * scale,
+                    m.finish.outer.depth.max(0.) * scale,
+                    m.finish.outer.width.max(0.) * scale,
+                    m.finish.transition.max(0.) * scale,
+                ],
+                response: [
+                    m.finish.edge_frost.clamp(0., 1.),
+                    m.finish.bleed.clamp(0., 1.),
+                    m.finish.adaptation.clamp(-1., 1.),
+                    if m.finish.inner_width > 0. {
+                        m.finish.width_weight.clamp(0., 1.)
+                    } else {
+                        0.
+                    },
+                ],
             });
         }
     }
@@ -246,18 +274,23 @@ fn storage(device: &Device, name: &'static str, size: u64) -> Buffer {
 
 impl Renderer {
     pub fn new(device: &Device, format: TextureFormat) -> Self {
+        // Only the final material colour uses the optional short type. In
+        // particular UVs, gradients and distance fields stay f32 even at 4K.
+        let precision = if device.features().contains(Features::SHADER_F16) {
+            "enable f16;\nalias Tone = f16;\n"
+        } else {
+            "alias Tone = f32;\n"
+        };
+        let optics = concat!(
+            include_str!("contour.wgsl"),
+            "\n",
+            include_str!("native.wgsl"),
+            "\n",
+            include_str!("enhanced.wgsl"),
+        );
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Glass Lab optics"),
-            source: ShaderSource::Wgsl(
-                concat!(
-                    include_str!("contour.wgsl"),
-                    "\n",
-                    include_str!("native.wgsl"),
-                    "\n",
-                    include_str!("enhanced.wgsl")
-                )
-                .into(),
-            ),
+            source: ShaderSource::Wgsl([precision, optics].concat().into()),
         });
         let compile = |label, vertex, fragment, blend| {
             device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -358,6 +391,19 @@ impl Renderer {
         }
     }
 
+    /// Resolution of the filtered backdrop, independent of the output.
+    pub fn backdrop_scale(&self) -> super::BackdropScale {
+        self.frost.scale()
+    }
+
+    /// Replace the filtered backdrop lazily on the next draw.
+    pub fn set_backdrop_scale(&mut self, scale: super::BackdropScale) {
+        if self.frost.scale() != scale {
+            self.bindings = None;
+            self.frost.set_scale(scale);
+        }
+    }
+
     pub fn optical_model(&self) -> OpticalModel {
         self.programs.model
     }
@@ -451,6 +497,12 @@ impl Renderer {
             None
         };
         let sharp = self.batch.surfaces.is_empty() || (overlay && max_frost == 0.);
+        // viewport.w: +1 sharp only, 0 half-resolution, -1 quarter-resolution.
+        let backdrop = match (sharp, frost.scale()) {
+            (true, _) => 1.,
+            (_, super::BackdropScale::Half) => 0.,
+            (_, super::BackdropScale::Quarter) => -1.,
+        };
         let blurred = if sharp {
             if !overlay {
                 frost.release();
@@ -479,7 +531,7 @@ impl Renderer {
             frame.size.0 as f32,
             frame.size.1 as f32,
             scale,
-            sharp as u8 as f32,
+            backdrop,
             x as f32,
             y as f32,
             w as f32,

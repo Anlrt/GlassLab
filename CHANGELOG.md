@@ -2,7 +2,13 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.6.0 · Unreleased
+## 0.6.1 · Unreleased
+
+- Added continuous corners and full superellipses shared by glass, vector ink, masks and hit testing.
+- Added independent refraction bands, variable edge frost, colour spill, luminance response and opposing highlights to Enhanced. [Material guide and migration](docs/materials.md).
+- Added interactive press and release materials to buttons, surfaces and forms. Optional quarter-size backdrop filtering and half-precision colour composition leave geometry at full precision.
+
+## 0.6.0
 
 - Added [virtualized collections](docs/collections.md) with stable selection, drag capture, filtering and bounded per-cell state. Nested canvas clips work with translated shapes, text and tint masks.
 - Added Glass Home, an offline example with a carousel, library, favorites, audio controls and confirmation dialogs. It supports mouse, keyboard and controller input.

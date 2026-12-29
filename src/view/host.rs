@@ -252,6 +252,16 @@ impl Compositor {
         Ok(())
     }
 
+    /// Select the filtered backdrop resolution for all current and future layers.
+    pub fn set_backdrop_scale(&mut self, scale: super::BackdropScale) {
+        self.stack.set_backdrop_scale(scale);
+    }
+
+    /// Current filtered backdrop resolution.
+    pub fn backdrop_scale(&self) -> super::BackdropScale {
+        self.stack.backdrop_scale()
+    }
+
     /// Select the response for all current and future layers.
     pub fn set_optical_model(&mut self, model: OpticalModel) {
         self.stack.set_optical_model(model);

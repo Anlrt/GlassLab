@@ -81,8 +81,14 @@ struct InkMask {
     }
  }else{
     let r=v.param.x;
-    let q=abs(v.dp)-v.size*.5+r;
-    let d=length(max(q,vec2f(0)))+min(max(q.x,q.y),0.)-r;
+    let box_d=abs(v.dp)-v.size*.5;
+    var d:f32;
+    if(v.atlas.z>0.){
+       d=curve_field(box_d,v.atlas).x;
+    }else{
+       let q=box_d+r;
+       d=length(max(q,vec2f(0)))+min(max(q.x,q.y),0.)-r;
+    }
     let edge=select(d,abs(d+0.5*v.param.y)-v.param.y*.5,v.param.y>0.);
     a=clamp(0.5-edge,0.,1.);
  }

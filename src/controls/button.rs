@@ -6,7 +6,7 @@ use {
     crate::view::{Canvas, Group, Ink},
 };
 
-/// A momentary action. The hit shape stays stable while the glass compresses.
+/// A momentary action. The hit shape stays stable while the glass animates.
 /// Releasing outside cancels the click. An empty label allows custom icon ink.
 #[derive(Clone, Copy, Debug)]
 pub struct GlassButton<'a> {
@@ -32,6 +32,27 @@ impl<'a> GlassButton<'a> {
 
     pub fn material(mut self, material: Material) -> Self {
         self.body.set_material(Some(material));
+        self
+    }
+
+    /// Use the same contour for pointer input, optical edges and focus.
+    pub fn shape(mut self, shape: Shape) -> Self {
+        self.body = self.body.shape(shape);
+        self
+    }
+
+    pub(crate) fn hit_shape(&self) -> Shape {
+        self.body.hit_shape()
+    }
+
+    /// Lift into a transparent lens on press. See [Surface::interactive].
+    pub fn interactive(self) -> Self {
+        self.interactive_with(Material::lens())
+    }
+
+    /// Use a custom engaged appearance with the same press and release motion.
+    pub fn interactive_with(mut self, engaged: Material) -> Self {
+        self.body = self.body.interactive_with(engaged);
         self
     }
 
@@ -88,6 +109,11 @@ impl Paint for GlassButton<'_> {
     fn focused(&self) -> bool {
         self.focused()
     }
+
+    fn focus_geometry(&self, bounds: Rect) -> (Rect, Shape) {
+        (bounds, self.hit_shape())
+    }
+
     fn lens(&self, bounds: Rect) -> Option<Glass> {
         Some(self.surface(bounds))
     }
@@ -95,12 +121,17 @@ impl Paint for GlassButton<'_> {
         let r = self.body.visual_rect(bounds);
         let opacity = if self.enabled() { 1. } else { 0.42 };
         if self.hovered() || self.focused() {
-            let alpha = if self.pressed() && self.hovered() {
+            let alpha = if self.body.interactive_lens() && !self.reduced_motion() {
+                // Let the lens itself provide the pressed appearance.
+                0.08 * (1. - self.body.pressure().clamp(0., 1.))
+            } else if self.pressed() && self.hovered() {
                 0.21
             } else {
                 0.08
             };
-            c.fill(r, r.height * 0.5, Ink(self.accent, alpha));
+            if alpha > 0. {
+                c.fill_shape(r, self.hit_shape(), Ink(self.accent, alpha));
+            }
         }
         if !self.label.is_empty() {
             c.text(
@@ -119,14 +150,14 @@ impl Paint for GlassButton<'_> {
 /// A panel does not clip content or capture input.
 #[derive(Clone, Copy, Debug)]
 pub struct GlassPanel {
-    radius: f32,
+    shape: Shape,
     material: Material,
 }
 
 impl Default for GlassPanel {
     fn default() -> Self {
         Self {
-            radius: 32.,
+            shape: Shape::Rounded(32.),
             material: crate::Profile::matte().material(),
         }
     }
@@ -137,8 +168,12 @@ impl GlassPanel {
         Self::default()
     }
 
-    pub fn radius(mut self, points: f32) -> Self {
-        self.radius = points.max(0.);
+    pub fn radius(self, points: f32) -> Self {
+        self.shape(Shape::Rounded(points.max(0.)))
+    }
+
+    pub fn shape(mut self, shape: Shape) -> Self {
+        self.shape = shape;
         self
     }
 
@@ -148,9 +183,7 @@ impl GlassPanel {
     }
 
     pub fn surface(&self, bounds: Rect) -> Glass {
-        Glass::new(bounds)
-            .shape(Shape::Rounded(self.radius))
-            .material(self.material)
+        Glass::new(bounds).shape(self.shape).material(self.material)
     }
 
     #[cfg(feature = "drawing")]

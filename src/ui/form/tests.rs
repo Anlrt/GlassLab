@@ -3,6 +3,39 @@ use crate::{controls::Event, routing::Source};
 const R: Rect = Rect::new(0., 0., 500., 300.);
 
 #[test]
+fn shaped_lens_keeps_capture_and_animated_material_across_rebuilds() {
+    let mut form = Form::default();
+    let key = Key::ROOT.child("action");
+    let draw = |f: &mut Form<'static>| {
+        f.build(R, false, |ui| {
+            ui.key(key)
+                .button("Open")
+                .size(120., 40.)
+                .shape(Shape::Continuous(10.))
+                .material(Material::regular())
+                .interactive()
+                .clicked()
+        })
+    };
+    assert!(!draw(&mut form));
+    let r = form.ui.bounds(key).unwrap();
+    // Inside this corner, outside the default capsule.
+    let edge = Vec2::new(r.x + 2., r.y + 2.);
+    form.ui.input(Event::Press(edge));
+    form.ui.step(0.03);
+    let before = form.ui.get::<GlassButton>(key).unwrap().surface(r);
+    assert!(before.rect.height > r.height);
+    assert!(!draw(&mut form));
+    let after = form.ui.get::<GlassButton>(key).unwrap().surface(r);
+    assert_eq!(after.material.frost, before.material.frost);
+    assert_eq!(after.rect, before.rect);
+    assert_eq!(form.ui.captured(), Some(key));
+    form.ui.input(Event::Release(edge));
+    assert!(draw(&mut form));
+    assert!(!draw(&mut form));
+}
+
+#[test]
 fn nested_fit_fill_padding_and_spacers_share_input_rects() {
     let mut form = Form::default();
     let mut volume = 0.25;

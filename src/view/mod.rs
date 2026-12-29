@@ -11,6 +11,7 @@ mod profiling;
 mod stack;
 use crate::optics::Scene;
 pub use composition::{Composition, Group};
+pub use frost::BackdropScale;
 pub use grouping::GlassGrouping;
 pub use host::{Backdrop, ComposeError, Compositor};
 pub use ink::{Canvas, Ink};
@@ -40,6 +41,13 @@ pub struct Gpu {
 impl Gpu {
     pub fn new(inst: &Instance, surface: Option<&Surface>) -> io::Result<Self> {
         Self::request(inst, surface, Features::empty())
+    }
+
+    /// Opt in to half-precision colour composition on devices that support it.
+    /// Inspect `device.features()` for `SHADER_F16` to check the negotiated path.
+    /// Geometry and optics always use full precision.
+    pub fn with_half_color(inst: &Instance, surface: Option<&Surface>) -> io::Result<Self> {
+        Self::request(inst, surface, Features::SHADER_F16)
     }
 
     /// Request optional timestamp support for offscreen diagnostics only.
@@ -75,7 +83,11 @@ impl Gpu {
             }))
         };
         let (device, queue) = if !optional.is_empty() && adapter.features().contains(optional) {
-            let extra = adapter.features() & Features::TIMESTAMP_QUERY_INSIDE_PASSES;
+            let extra = if optional.contains(Features::TIMESTAMP_QUERY) {
+                adapter.features() & Features::TIMESTAMP_QUERY_INSIDE_PASSES
+            } else {
+                Features::empty()
+            };
             request(optional | extra)
                 .or_else(|err| {
                     if extra.is_empty() {
@@ -304,6 +316,16 @@ impl Studio {
         self.backdrop = None;
         self.cache = None;
     }
+    /// Select the filtered backdrop resolution for all current and future layers.
+    pub fn set_backdrop_scale(&mut self, scale: BackdropScale) {
+        self.stack.set_backdrop_scale(scale);
+    }
+
+    /// Current filtered backdrop resolution.
+    pub fn backdrop_scale(&self) -> BackdropScale {
+        self.stack.backdrop_scale()
+    }
+
     /// Select a shading model for the entire composition, including future
     /// layers. The material profile, cached wallpaper and geometry survive.
     pub fn set_optical_model(&mut self, model: OpticalModel) {

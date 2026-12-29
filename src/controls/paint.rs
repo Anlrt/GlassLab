@@ -68,11 +68,12 @@ pub(crate) fn paint_batch<'a>(
                     rect.width + 10.,
                     rect.height + 10.,
                 );
-                let radius = match shape {
-                    Shape::Capsule => halo.height.min(halo.width) * 0.5,
-                    Shape::Rounded(radius) => radius.max(0.) + 5.,
+                let outer = match shape {
+                    Shape::Rounded(radius) => Shape::Rounded(radius.max(0.) + 5.),
+                    Shape::Continuous(radius) => Shape::Continuous(radius.max(0.) + 5.),
+                    Shape::Capsule | Shape::Superellipse(_) => shape,
                 };
-                c.outline(halo, radius, 2., Ink(0x9efff1, 0.94));
+                c.outline_shape(halo, outer, 2., Ink(0x9efff1, 0.94));
             }
         }
     });

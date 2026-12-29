@@ -3,6 +3,9 @@
 pub use crate::motion::{Animated, Spring};
 pub use glam::Vec2;
 
+mod finish;
+pub use finish::{Finish, Refraction};
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
     pub x: f32,
@@ -32,6 +35,75 @@ impl Rect {
 pub enum Shape {
     Capsule,
     Rounded(f32),
+    /// Straight sides joined by fourth-order corners. The radius is the
+    /// extent of each corner along the edges, clamped to half the short side.
+    Continuous(f32),
+    /// A Lamé curve fitted to both dimensions. The exponent is clamped to
+    /// 2..=8. Two gives an ellipse. Four (also the nonfinite fallback)
+    /// gives a squircle in square bounds.
+    Superellipse(f32),
+}
+
+// A central rectangle swept by an axis-aligned Lᵖ ball. A single descriptor
+// keeps pointer tests, the shear support and both GPU pipelines in sync.
+#[derive(Clone, Copy)]
+pub(crate) struct Contour {
+    axes: Vec2,
+    exponent: f32,
+}
+
+impl Shape {
+    pub(crate) fn contour(self, half: Vec2) -> Contour {
+        let short = half.min_element().max(0.);
+        let radius = |v: f32| Vec2::splat(v.max(0.).min(short));
+        let (axes, exponent) = match self {
+            Self::Capsule => (Vec2::splat(short), 2.),
+            Self::Rounded(r) => (radius(r), 2.),
+            Self::Continuous(r) => (radius(r), 4.),
+            Self::Superellipse(n) => (half, if n.is_finite() { n.clamp(2., 8.) } else { 4. }),
+        };
+        Contour { axes, exponent }
+    }
+}
+
+impl Contour {
+    fn circular(self) -> bool {
+        self.axes.min_element() <= 0. || (self.exponent == 2. && self.axes.x == self.axes.y)
+    }
+
+    fn contains(self, local: Vec2, half: Vec2) -> bool {
+        let q = (local.abs() - half + self.axes).max(Vec2::ZERO);
+        if self.circular() {
+            return q.length_squared() <= self.axes.x * self.axes.x;
+        }
+        let u = q / self.axes;
+        u.x.powf(self.exponent) + u.y.powf(self.exponent) <= 1.
+    }
+
+    fn span(self, direction: Vec2, half: Vec2) -> f32 {
+        // The support of a p-ball is its dual norm with q = p/(p-1).
+        // Keep the shear coordinate in [-1, 1] even on wider diagonals.
+        let radius = if self.circular() {
+            self.axes.x
+        } else {
+            let q = self.exponent / (self.exponent - 1.);
+            let u = direction.abs() * self.axes;
+            (u.x.powf(q) + u.y.powf(q)).powf(q.recip())
+        };
+        radius + direction.abs().dot(half - self.axes)
+    }
+
+    #[cfg(feature = "drawing")]
+    pub(crate) fn gpu(self, scale: f32) -> (f32, [f32; 4]) {
+        let radius = self.axes.min_element() * scale;
+        let curve = if self.circular() || radius < 0.0001 {
+            [0.; 4]
+        } else {
+            let inv = (self.axes * scale).recip();
+            [inv.x, inv.y, self.exponent, self.exponent.recip()]
+        };
+        (radius, curve)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -68,6 +140,8 @@ pub struct Material {
     pub dim: f32,
     pub tint: Option<Color>,
     pub shadow: Shadow,
+    /// Enhanced optical response. Neutral by default for existing clear lenses.
+    pub finish: Finish,
 }
 impl Material {
     pub const fn clear() -> Self {
@@ -79,6 +153,7 @@ impl Material {
             specular: 0.65,
             dim: 0.,
             tint: None,
+            finish: Finish::NEUTRAL,
             shadow: Shadow {
                 offset_y: 10.,
                 blur: 19.,
@@ -155,13 +230,6 @@ impl Glass {
         };
         self
     }
-    pub(crate) fn corner_radius(&self) -> f32 {
-        let half = 0.5 * self.rect.width.min(self.rect.height);
-        match self.shape {
-            Shape::Rounded(pt) => pt.max(0.).min(half),
-            Shape::Capsule => half,
-        }
-    }
     // Slide each chord along the direction of travel by A * (t² - 1/4).
     // The transverse coordinate t is unchanged, so the inverse is exact.
     // A disk has mean t² = 1/4, keeping its centroid at the pointer.
@@ -171,8 +239,7 @@ impl Glass {
         }
         let across = self.flow.perp().normalize_or_zero();
         let half = Vec2::new(self.rect.width, self.rect.height) * 0.5;
-        let r = self.corner_radius();
-        let span = (r + across.abs().dot(half - Vec2::splat(r))).max(0.001);
+        let span = self.shape.contour(half).span(across, half).max(0.001);
         (self.flow * span, across / span)
     }
     // Exponential of a traceless symmetric 2x2 matrix. The inverse uses the
@@ -207,10 +274,11 @@ impl Glass {
     /// Hit test the same deformed contour used by the renderer.
     pub fn contains(&self, point: Vec2) -> bool {
         let half = Vec2::new(self.rect.width, self.rect.height) * 0.5;
-        let r = self.corner_radius();
+        if half.min_element() <= 0. || !half.is_finite() || !point.is_finite() {
+            return false;
+        }
         let local = self.local_offset(point - self.rect.center());
-        let q = local.abs() - half + Vec2::splat(r);
-        q.max(Vec2::ZERO).length_squared() <= r * r
+        local.is_finite() && self.shape.contour(half).contains(local, half)
     }
     pub fn container(mut self, id: ContainerId) -> Self {
         self.group = Some(id);

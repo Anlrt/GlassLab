@@ -198,6 +198,23 @@ impl Stack {
         &self.ink.fonts
     }
 
+    pub fn backdrop_scale(&self) -> super::BackdropScale {
+        self.upper_frost.scale()
+    }
+
+    pub fn set_backdrop_scale(&mut self, scale: super::BackdropScale) {
+        if self.backdrop_scale() == scale {
+            return;
+        }
+        // Even identical geometry now samples a different image. Invalidate
+        // retained prefixes and release all bind groups pointing at old mips.
+        self.resident = [None, None];
+        self.upper_frost.set_scale(scale);
+        for stage in &mut self.stages {
+            stage.renderer.set_backdrop_scale(scale);
+        }
+    }
+
     pub fn optical_model(&self) -> super::OpticalModel {
         self.stages[0].renderer.optical_model()
     }

@@ -6,6 +6,8 @@ struct Sheet {
     light: vec4f,    // light direction, specular gain, absorption
     shade: vec4f,    // contact offset, softness, opacity, fusion distance
     spans: vec4u,
+    profiles: vec4f, // inner width, outward depth and width, frost transition
+    response: vec4f, // edge frost, bleed, adaptation, explicit width weight
 }
 struct Vertex {
     @builtin(position) position: vec4f,
@@ -84,9 +86,9 @@ fn field(p: vec2f, layer: Sheet) -> Surface {
 // Reconstruct a smooth cubic B-spline at one integer mip using four pairs of
 // bilinear weights. Fractional levels have different texel centers.
 fn softLevel(uv: vec2f, level: u32) -> vec3f {
-    // Frost mip zero starts at half resolution. Integer shifts give the
-    // same floor on odd extents without re-querying the texture per ray.
-    let size = vec2f(max(vec2u(frame.viewport.xy) >> vec2u(level + 1u), vec2u(1u)));
+    // Both pyramid scales round down on odd extents. Avoid a texture query per ray.
+    let first = select(1u, 2u, frame.viewport.w < 0.);
+    let size = vec2f(max(vec2u(frame.viewport.xy) >> vec2u(level + first), vec2u(1u)));
     let q = uv * size - 0.5;
     let f = fract(q);
     let t = 1. - f;
@@ -110,19 +112,23 @@ fn through(uv: vec2f, sigma: f32) -> vec3f {
     if frame.viewport.w > 0.5 || sigma <= 0.02 {
         return textureSampleLevel(background, filtering, uv, 0.).rgb;
     }
-    // The first level is half-size. Account for both the downsample footprint
-    // and the reconstruction filter in physical pixels.
+    // Work in full-resolution pixels. For quarter size the wide reduction
+    // contributes 1.75, each next one adds 1.75 * 16 * 4^(m-1), and the
+    // B-spline adds 16 * 4^m / 3. Total variance = (44/3)*4^m - 91/12.
+    let quarter = frame.viewport.w < 0.;
+    let curve = select(vec2f(3.68, 1.58), vec2f(14.666667, 7.583333), quarter);
     let variance = sigma*sigma;
-    if variance < 2.1 {
+    let low = variance * select(1., 2.1/(14.666667-7.583333), quarter);
+    if low < 2.1 {
         let sharp = textureSampleLevel(background, filtering, uv, 0.).rgb;
-        if variance < 0.45 {
-            return mix(sharp, textureSampleLevel(diffuse, filtering, uv, 0.).rgb, variance*0.48);
+        if low < 0.45 {
+            return mix(sharp, textureSampleLevel(diffuse, filtering, uv, 0.).rgb, low*0.48);
         }
         let base = textureSampleLevel(diffuse, filtering, uv, 0.).rgb;
-        let soft = mix(base, softLevel(uv, 0u), smoothstep(0.45,2.1,variance));
-        return mix(sharp,soft,variance/2.1);
+        let soft = mix(base, softLevel(uv, 0u), smoothstep(0.45,2.1,low));
+        return mix(sharp,soft,low/2.1);
     }
-    let lod = clamp(0.5*log2((variance+1.58)/3.68), 0., f32(textureNumLevels(diffuse)-1u));
+    let lod = clamp(0.5*log2((variance+curve.y)/curve.x), 0., f32(textureNumLevels(diffuse)-1u));
     let l = u32(lod);
     let a = softLevel(uv, l);
     if fract(lod) < 0.001 { return a; }

@@ -7,7 +7,7 @@ use crate::{
         Surface,
     },
     layout::{Align, Item, Key, Layout, Length, MeasureText, Placed},
-    optics::{Material, Rect, Vec2},
+    optics::{Material, Rect, Shape, Vec2},
 };
 use std::{collections::HashMap, hash::Hash, ops::RangeInclusive};
 
@@ -209,12 +209,20 @@ paint_options!(
     GlassButton<'_>,
     GlassTile<'_>
 );
+paint_options!(shape, Shape, GlassButton<'_>, Surface);
+paint_options!(interactive_with, Material, GlassButton<'_>, Surface);
 impl Slot<'_, GlassButton<'_>> {
+    pub fn interactive(self) -> Self {
+        self.style(GlassButton::interactive)
+    }
     pub fn clicked(&self) -> bool {
         self.changed()
     }
 }
 impl Slot<'_, Surface> {
+    pub fn interactive(self) -> Self {
+        self.style(Surface::interactive)
+    }
     pub fn clicked(&self) -> bool {
         self.changed()
     }

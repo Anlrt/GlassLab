@@ -28,19 +28,27 @@ pub struct Surface {
     input: Interaction,
     pressure: Animated,
     material: Option<Material>,
+    engaged: Option<Material>,
+    pulse: f32,
     shape: Shape,
     inscribed: bool,
     responsive: bool,
 }
 
 impl Surface {
+    const RELEASE: Spring = Spring::new(0.31, 0.22);
+
     pub(crate) fn restyle(&mut self, next: Self) {
         self.shape = next.shape;
         self.material = next.material;
+        self.engaged = next.engaged;
         self.inscribed = next.inscribed;
         self.responsive = next.responsive;
         if !self.responsive {
             self.settle();
+        } else if self.engaged.is_none() && self.pulse > 0. {
+            self.pulse = 0.;
+            self.pressure.animate_to(0., Self::RELEASE);
         }
     }
 
@@ -55,6 +63,8 @@ impl Surface {
             input: Interaction::default(),
             pressure: Animated::new(0., Spring::SNAPPY),
             material: None,
+            engaged: None,
+            pulse: 0.,
             shape: Shape::Capsule,
             inscribed: false,
             responsive: true,
@@ -83,6 +93,34 @@ impl Surface {
 
     pub fn material(&self) -> Option<Material> {
         self.material
+    }
+
+    /// Lift into a clear lens while pressed. Reserve a margin of 6% of the
+    /// short side (up to 3.6 points) around the resting bounds. Capture and
+    /// focus retain the original shape. A flat surface still emits no glass.
+    ///
+    /// ```
+    /// use glass_lab::{controls::{Event, Surface}, optics::{Material, Rect}};
+    /// let mut key = Surface::new(Material::regular()).interactive();
+    /// let r = Rect::new(0., 0., 120., 40.);
+    /// key.interact(r, Event::Press(r.center()));
+    /// key.step(0.05);
+    /// assert!(key.visual_rect(r).height > r.height);
+    /// ```
+    pub fn interactive(self) -> Self {
+        self.interactive_with(Material::lens())
+    }
+
+    /// Like [Self::interactive], with an explicit material at full pressure.
+    /// The resting and engaged states share one optical surface.
+    pub fn interactive_with(mut self, engaged: Material) -> Self {
+        self.engaged = Some(engaged);
+        self
+    }
+
+    #[cfg(feature = "drawing")]
+    pub(crate) fn interactive_lens(&self) -> bool {
+        self.engaged.is_some()
     }
 
     pub fn shape(mut self, shape: Shape) -> Self {
@@ -136,18 +174,30 @@ impl Surface {
             return bounds;
         }
         let size = Vec2::new(bounds.width, bounds.height);
+        if self.engaged.is_some() {
+            let grow = 0.12 * size.min_element().min(60.) * self.pressure.value;
+            return Rect::centered(bounds.center(), size + Vec2::splat(grow));
+        }
         Rect::centered(bounds.center(), size * (1. - 0.056 * self.pressure.value))
     }
 
     pub fn lens(&self, allocation: Rect) -> Option<Glass> {
         let mut material = self.material?;
         let pressure = self.pressure.value;
-        material.shadow.offset_y *= 1. - pressure * 0.65;
-        material.shadow.opacity *= 1. - pressure * 0.52;
+        if let Some(engaged) = self.engaged {
+            if self.reduced_motion() && self.responsive && self.pressed() && self.hovered() {
+                material = engaged;
+            } else if pressure > 0. {
+                material = material.mix(engaged, pressure.min(1.));
+            }
+        } else {
+            material.shadow.offset_y *= 1. - pressure * 0.65;
+            material.shadow.opacity *= 1. - pressure * 0.52;
+        }
         if !self.enabled() {
             material.dim = material.dim.max(0.55);
             material.specular *= 0.25;
-        } else if self.responsive && self.hovered() {
+        } else if self.responsive && self.hovered() && self.engaged.is_none() {
             material.specular = (material.specular + 0.10).min(1.);
         }
         Some(
@@ -167,24 +217,50 @@ impl Surface {
         let activated =
             matches!(gesture, Gesture::Activate) || (hit && matches!(gesture, Gesture::Release(_)));
         if self.responsive && !self.reduced_motion() {
-            if activated {
-                // A tap can begin and end between two rendered frames.
+            if self.engaged.is_some() {
+                // A tap can begin and end between two frames. Finish a short
+                // attack before releasing, keeping the spring's velocity.
+                // Passive pointer updates during reconciliation must not
+                // restart this pulse or prematurely end it.
+                if activated {
+                    self.pulse = 0.035 * (1. - self.pressure.value).clamp(0., 1.);
+                } else if self.pressed()
+                    || matches!(event, Event::Cancel | Event::Focus(false))
+                    || matches!(gesture, Gesture::Cancel | Gesture::Release(_))
+                {
+                    self.pulse = 0.;
+                }
+            } else if activated {
                 self.pressure.snap(1.);
             }
-            if self.pressed() && self.hovered() {
+            if (self.pressed() && self.hovered()) || self.pulse > 0. {
                 self.pressure.animate_to(1., Spring::INTERACTIVE);
             } else {
-                self.pressure.animate_to(0., Spring::new(0.31, 0.22));
+                self.pressure.animate_to(0., Self::RELEASE);
             }
         }
         activated.then_some(())
     }
 
     fn settle(&mut self) {
+        self.pulse = 0.;
         self.pressure.snap(0.);
     }
 
     pub fn step(&mut self, dt: f32) -> bool {
+        if self.pulse > 0. {
+            if !(dt.is_finite() && dt > 0.) {
+                return true;
+            }
+            let attack = dt.min(self.pulse);
+            self.pressure.step(attack);
+            self.pulse -= attack;
+            if self.pulse > 0. {
+                return true;
+            }
+            self.pressure.animate_to(0., Self::RELEASE);
+            return self.pressure.step(dt - attack);
+        }
         self.pressure.step(dt)
     }
 
@@ -282,6 +358,83 @@ mod tests {
     use super::*;
 
     const R: Rect = Rect::new(0., 0., 120., 40.);
+
+    #[test]
+    fn lift_tracks_drag_and_reentry_without_moving_the_hit_region() {
+        let mut s = Surface::new(Material::regular()).interactive();
+        let p = R.center();
+        s.interact(R, Event::Press(p));
+        s.step(0.03);
+        let mid = s.lens(R).unwrap();
+        assert!(mid.rect.height > R.height);
+        assert!(mid.material.frost < Material::regular().frost);
+        assert!(mid.material.frost > Material::lens().frost);
+        assert!(!s.step(1.));
+        let active = s.lens(R).unwrap();
+        assert_eq!(active.material.finish, Material::lens().finish);
+        let edge = Vec2::new(-1., p.y);
+        assert!(active.contains(edge) && !s.contains(R, edge));
+        s.interact(R, Event::Move(edge));
+        assert!(s.step(0.035));
+        let departing = (s.pressure.value, s.pressure.velocity);
+        assert!(s.pressed() && !s.hovered() && departing.1 < 0.);
+        s.interact(R, Event::Move(p));
+        assert_eq!(departing, (s.pressure.value, s.pressure.velocity));
+        assert!(!s.step(1.));
+        assert_eq!(s.interact(R, Event::Release(edge)), None);
+        assert!(!s.step(2.));
+        assert_eq!(s.visual_rect(R), R);
+        assert_eq!(
+            s.lens(R).unwrap().material.finish,
+            Material::regular().finish
+        );
+    }
+
+    #[test]
+    fn tap_and_controller_pulse_survive_frame_splitting_and_cancellation() {
+        let mut tap = Surface::clear().interactive();
+        let mut key = tap;
+        key.interact(R, Event::Focus(true));
+        assert_eq!(key.interact(R, Event::Activate), Some(()));
+        tap.interact(R, Event::Press(R.center()));
+        assert_eq!(tap.interact(R, Event::Release(R.center())), Some(()));
+        assert_eq!(tap.pressure(), 0.);
+        assert!(tap.step(f32::NAN));
+        assert!(tap.step(0.05));
+        for _ in 0..5 {
+            key.interact(R, Event::Move(R.center()));
+            assert!(key.step(0.01));
+        }
+        assert!((tap.pressure() - key.pressure()).abs() < 1e-5);
+        assert!(tap.pressure() > 0.5);
+        assert!(!tap.step(2.));
+        assert_eq!(tap.visual_rect(R), R);
+        for cancel in [Event::Cancel, Event::Focus(false)] {
+            tap.interact(R, Event::Focus(true));
+            tap.interact(R, Event::Activate);
+            tap.interact(R, cancel);
+            assert!(!tap.step(0.01));
+            assert_eq!(tap.pressure(), 0.);
+        }
+    }
+
+    #[test]
+    fn reduced_motion_uses_static_lens_feedback_without_committing() {
+        let mut s = Surface::clear().interactive_with(Material::regular());
+        s.interact(R, Event::Press(R.center()));
+        assert!(s.step(0.01));
+        s.set_reduced_motion(true);
+        assert!(!s.step(0.01));
+        assert_eq!(s.visual_rect(R), R);
+        assert_eq!(
+            s.lens(R).unwrap().material.finish,
+            Material::regular().finish
+        );
+        s.set_enabled(false);
+        assert!(!s.pressed());
+        assert_eq!(s.lens(R).unwrap().material.finish, Material::clear().finish);
+        assert_eq!(s.interact(R, Event::Release(R.center())), None);
+    }
 
     #[test]
     fn surface_keeps_capture_and_hit_geometry_when_restyled() {

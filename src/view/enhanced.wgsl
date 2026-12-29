@@ -26,6 +26,26 @@ fn ray_sample(uv: vec2f, axis: vec2f, sigma: f32) -> vec3f {
     return through(uv, sigma);
 }
 
+// Tone is f32 by default and f16 only on explicitly enabled devices. Avoid
+// hard light/dark switches on moving artwork. A rational shoulder compresses
+// bright regions; dark ink uses the complementary response.
+alias Spectrum = vec3<Tone>;
+fn finish_color(rgb: vec3f, tint: vec4f, dim: f32, adapt: f32, shine: f32) -> vec3f {
+    var c = Spectrum(rgb);
+    if adapt != 0. {
+        let y = clamp(dot(c, Spectrum(0.2126, 0.7152, 0.0722)), 0., 1.);
+        if adapt > 0. {
+            c *= 1./(1.+Tone(adapt)*5.5*y);
+        } else {
+            c = mix(c, Spectrum(1.), -Tone(adapt)*0.46*(1.-y));
+        }
+    }
+    let transmission = 1.-Tone(dim);
+    c = mix(c * (transmission*transmission), Spectrum(tint.rgb), Tone(tint.a));
+    c += (Spectrum(1.)-c)*Spectrum(0.92,0.97,1.)*Tone(shine);
+    return vec3f(c);
+}
+
 @fragment
 fn enhanced(v: Vertex) -> @location(0) vec4f {
     let p = v.position.xy + frame.tile.xy;
@@ -55,19 +75,31 @@ fn enhanced(v: Vertex) -> @location(0) vec4f {
     let depth = min(layer.material.y, radius * 0.96);
     let power = layer.material.x;
     let dome = max(0., 1.-inset/radius);
-    let lip = max(0.85, 0.24*depth + 0.017*min(radius, 2.*depth));
+    let profile = layer.profiles;
+    let lip = max(0.85, mix(0.24*depth + 0.017*min(radius, 2.*depth),
+                           profile.x, layer.response.w));
     let t = inset/lip;
-    let frost = v.frost;
+    // Keep fine detail at the silhouette. Use the same physical filter
+    // footprint throughout the interior, independent of backdrop resolution.
+    let edge = 1.-smoothstep(0., max(0.01, profile.w), inset);
+    let frost = v.frost * (1.-edge*(1.-layer.response.x));
     let axis = n/frame.viewport.xy;
     let center = p/frame.viewport.xy;
     let interior = min(0.043*radius, 0.105*depth)*power*dome;
-    let base = center - axis*interior;
+    // The thin return at the edge bends in the opposite direction. Its
+    // strength and falloff do not follow the inner, dispersive ray.
+    let outer_width = max(profile.z, 0.01);
+    let u = min(1.,inset/outer_width);
+    let outward = min(profile.y, radius) * (1.-u*u*(3.-2.*u));
+    // d(source inset)/d(inset) = 1 + outer_rate - inner_rate.
+    let outer_rate = min(profile.y,radius) * (6.*u*(1.-u)/outer_width);
+    let base = center + axis*(outward-interior);
     var light: vec3f;
     var highlight = 0.;
     // Most of a large panel has no measurable rim deflection. Avoid the
     // spectral and reflection work there, including for a neutral material.
     if t >= 4.5 || dome <= 0. || power <= 0. || depth <= 0. {
-        light = through(base, frost);
+        light = ray_sample(base, axis, max(frost, min(1.95, outer_rate*0.28867513)));
     } else {
         let denom = 0.72 + 0.28*t;
         let roll = exp(-0.94*t*t/denom) * smoothstep(0.,0.49,dome);
@@ -92,7 +124,8 @@ fn enhanced(v: Vertex) -> @location(0) vec4f {
             // A box of width w has sigma w/sqrt(12). Keep a narrow floor
             // for pixels straddling the turning point of the silhouette.
             let tip = 0.9*roll*roll*power*smoothstep(0.,2.,depth);
-            sigma = clamp((rate - vec3f(1.))*0.28867513, vec3f(max(frost,tip)), vec3f(1.95));
+            let net = rate - vec3f(outer_rate);
+            sigma = clamp(max(net - vec3f(1.), -net)*0.28867513, vec3f(max(frost,tip)), vec3f(1.95));
         }
         let uv = base - axis*bend.g;
         light = ray_sample(uv, axis, sigma.g);
@@ -124,8 +157,9 @@ fn enhanced(v: Vertex) -> @location(0) vec4f {
 
             // Two narrow softboxes follow the actual scene light. The broad
             // shoulder stays faint on small controls and on frosted panes.
-            let key = bell((1.-facing)*5.5);
-            let fill = bell((1.+facing)*4.3);
+            let lamps = bitcast<vec2f>(layer.spans.zw);
+            let key = lamps.x * bell((1.-facing)*5.5);
+            let fill = lamps.y * bell((1.+facing)*4.3);
             let extent = smoothstep(6., 65., radius/pt);
             let stripe = bell((inset - 0.88*pt)/max(0.76, 0.91*pt));
             let energy = layer.light.z * (0.050 + 0.136*extent) * bevel;
@@ -133,13 +167,19 @@ fn enhanced(v: Vertex) -> @location(0) vec4f {
             // opposite shoulder. Its colour comes from the actual backdrop.
             let return_light = max(reflected - light, vec3f(0.));
             light += return_light * (bevel * 0.14 * (0.28+fill) * focus);
-            let shoulder = extent * (0.055 + 0.04*facing*facing);
+            let shoulder = min(lamps.x, lamps.y) * extent * (0.055 + 0.04*facing*facing);
             highlight = energy*((key + 0.63*fill + shoulder)*stripe + (0.32*key+0.12*fill)*roll)*roll;
         }
     }
 
-    let transmission = 1.-layer.light.w;
-    light = mix(light * (transmission*transmission), layer.tint.rgb, layer.tint.a);
-    light += (vec3f(1.)-light)*vec3f(0.92,0.97,1.)*highlight;
+    // Spill from neighbouring artwork, using the existing low-frequency
+    // view. Bring only positive colour differences into the glass.
+    let bleed = layer.response.y * edge;
+    if bleed > 0.001 {
+        let spread = min(0.54*depth, 0.7*profile.w);
+        let nearby = through(center + axis*(inset+spread), v.frost);
+        light += max(nearby-light, vec3f(0.))*bleed;
+    }
+    light = finish_color(light, layer.tint, layer.light.w, layer.response.z, highlight);
     return vec4f(light*coverage, coverage + shadow*(1.-coverage));
 }
