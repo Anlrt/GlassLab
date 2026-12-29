@@ -34,6 +34,20 @@ pub struct Surface {
 }
 
 impl Surface {
+    pub(crate) fn restyle(&mut self, next: Self) {
+        self.shape = next.shape;
+        self.material = next.material;
+        self.inscribed = next.inscribed;
+        self.responsive = next.responsive;
+        if !self.responsive {
+            self.settle();
+        }
+    }
+
+    pub(crate) fn hit_shape(&self) -> Shape {
+        self.shape
+    }
+
     control_input!();
 
     pub fn flat() -> Self {
@@ -217,6 +231,19 @@ impl Surface {
             base,
             front,
         }
+    }
+}
+
+#[cfg(feature = "drawing")]
+impl Paint for Surface {
+    fn lens(&self, bounds: Rect) -> Option<Glass> {
+        self.lens(bounds)
+    }
+    fn focused(&self) -> bool {
+        self.focused()
+    }
+    fn focus_geometry(&self, bounds: Rect) -> (Rect, Shape) {
+        (self.bounds(bounds), self.shape)
     }
 }
 

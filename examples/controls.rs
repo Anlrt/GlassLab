@@ -7,36 +7,33 @@
     windows_subsystem = "windows"
 )]
 
+use Control::*;
 use glass_lab::{
     Profile,
     controls::{
-        Event, GlassButton, GlassMenu, GlassPanel, GlassSlider, GlassSwitch, GlassTile,
-        SegmentedControl, Slider, paint_controls,
+        GlassButton, GlassMenu, GlassPanel, GlassSlider, GlassSwitch, GlassTile, SegmentedControl,
+        Slider,
     },
-    optics::{Color, Rect, Shape, Vec2},
-    routing::{Router, Target},
+    layout::{Align, Item, Layout, Length, Placed},
+    optics::{Color, Rect, Vec2},
+    ui::{Node, Ui},
     view::{self, Capture, Composition, Drawing, Gpu, Ink, Size, Studio},
 };
 use std::io;
 
 #[cfg(any(feature = "desktop", test))]
-use glass_lab::routing::{Direction, Source};
+use glass_lab::{
+    controls::Event,
+    routing::{Direction, Source},
+    ui::{Change, Phase, Value},
+};
 
 #[cfg(feature = "desktop")]
 #[path = "controls/window.rs"]
 mod window;
 
-// All seven hit areas use the panel's local coordinate space.
 const PANEL: Vec2 = Vec2::new(824., 480.);
-const TRACKS: [Rect; 7] = [
-    Rect::new(40., 96., 472., 50.),
-    Rect::new(40., 211., 472., 52.),
-    Rect::new(40., 330., 472., 22.),
-    Rect::new(418., 400., 90., 32.),
-    Rect::new(401., 27., 111., 44.),
-    Rect::new(576., 86., 214., 236.),
-    Rect::new(578., 354., 210., 78.),
-];
+const ANGLES: [f32; 4] = [-34., 0., 45., 90.];
 
 fn layout(size: Size) -> (f32, Rect) {
     let px = Vec2::new(size.0 as f32, size.1 as f32);
@@ -44,176 +41,204 @@ fn layout(size: Size) -> (f32, Rect) {
     (scale, Rect::centered(px / scale * 0.5, PANEL))
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+enum Control {
+    Background,
+    Depth,
+    Frost,
+    Reduce,
+    Reset,
+    Light,
+    Dispersion,
+}
+
+// Only committed values belong to the application.
+struct Preferences {
+    background: usize,
+    depth: f32,
+    frost: f32,
+    reduce: bool,
+    light: usize,
+    dispersion: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            background: 0,
+            depth: 47.,
+            frost: 13.,
+            reduce: false,
+            light: 0,
+            dispersion: true,
+        }
+    }
+}
+
 struct Settings {
-    background: SegmentedControl<'static>,
-    depth: GlassSlider,
-    frost: Slider,
-    reduce: GlassSwitch,
-    reset: GlassButton<'static>,
-    light: GlassMenu<'static>,
-    dispersion: GlassTile<'static>,
-    router: Router<usize>,
+    prefs: Preferences,
+    ui: Ui<'static, Control>,
     scene: Composition,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         let mut settings = Self {
-            background: SegmentedControl::new(&["Aurora", "Sunset", "Grid"], 0),
-            depth: GlassSlider::new(47.).range(1.0..=80.).increment(1.),
-            frost: Slider::new(13.)
-                .range(0.0..=40.)
-                .increment(1.)
-                .accent(0x99ccff),
-            reduce: GlassSwitch::new(false),
-            reset: GlassButton::new("Reset").accent(0xa6fff0),
-            light: GlassMenu::new(&["−34°", "0°", "+45°", "+90°"], 0),
-            dispersion: GlassTile::new("Dispersion", true).status("Off", "On"),
-            router: Router::default(),
+            prefs: Preferences::default(),
+            ui: Ui::default(),
             scene: Composition::new((1, 1), 1.),
         };
-        settings.targets();
+        settings.sync();
         settings
     }
 }
 
+#[cfg(any(feature = "desktop", test))]
 impl Settings {
-    // Keep press allocations fixed. Thumb lenses can extend beyond the tracks.
-    fn targets(&mut self) {
-        let track = |i| Target::new(i, TRACKS[i]);
-        let pill = |i| track(i).shape(Shape::Capsule);
-        let segment = self
-            .background
-            .track(TRACKS[0])
-            .lens(self.background.motion());
-        let events = self.router.update([
-            pill(0).lens(segment).enabled(self.background.enabled()),
-            track(1)
-                .lens(self.depth.thumb(TRACKS[1]))
-                .enabled(self.depth.enabled()),
-            track(2)
-                .lens(self.frost.thumb(TRACKS[2]))
-                .enabled(self.frost.enabled()),
-            pill(3)
-                .lens(self.reduce.thumb(TRACKS[3]))
-                .enabled(self.reduce.enabled()),
-            pill(4).click().enabled(self.reset.enabled()),
-            track(5).click().enabled(self.light.enabled()),
-            pill(6).click().enabled(self.dispersion.enabled()),
-        ]);
-        self.deliver(events);
-    }
-
-    fn sync_motion(&mut self) {
-        let reduced = self.reduce.value();
-        self.reduce.set_reduced_motion(reduced);
-        self.depth.set_reduced_motion(reduced);
-        self.frost.set_reduced_motion(reduced);
-        self.background.set_reduced_motion(reduced);
-        self.reset.set_reduced_motion(reduced);
-        self.light.set_reduced_motion(reduced);
-        self.dispersion.set_reduced_motion(reduced);
-    }
-
-    fn send(&mut self, i: usize, event: Event) {
-        let r = TRACKS[i];
-        match i {
-            0 => {
-                self.background.interact(r, event);
+    fn apply_changes(&mut self) {
+        let prefs = &mut self.prefs;
+        let mut changed = false;
+        for Change { key, phase, value } in self.ui.drain() {
+            if phase != Phase::Commit {
+                continue;
             }
-            1 => {
-                self.depth.interact(r, event);
-            }
-            2 => {
-                self.frost.interact(r, event);
-            }
-            3 => {
-                if self.reduce.interact(r, event).is_some() {
-                    self.sync_motion();
+            match (key, value) {
+                (Background, Value::Index(i)) => prefs.background = i,
+                (Depth, Value::Number(x)) => prefs.depth = x,
+                (Frost, Value::Number(x)) => prefs.frost = x,
+                (Reduce, Value::Toggle(on)) => prefs.reduce = on,
+                (Light, Value::Index(i)) => prefs.light = i,
+                (Dispersion, Value::Toggle(on)) => prefs.dispersion = on,
+                (Reset, Value::Action) => {
+                    // Preserve the user's motion preference.
+                    *prefs = Preferences {
+                        reduce: prefs.reduce,
+                        ..Preferences::default()
+                    };
                 }
+                _ => unreachable!("unexpected value for {key:?}"),
             }
-            4 => {
-                if self.reset.interact(r, event).is_some() {
-                    self.background.set_value(0);
-                    self.depth.set_value(47.);
-                    self.frost.set_value(13.);
-                    self.light.set_value(0);
-                    self.dispersion.set_value(true);
-                    // Keep the user's motion preference.
-                }
-            }
-            5 => {
-                self.light.interact(r, event);
-            }
-            6 => {
-                self.dispersion.interact(r, event);
-            }
-            _ => unreachable!(),
+            changed = true;
+        }
+        if changed {
+            self.sync();
         }
     }
 
-    fn deliver(&mut self, events: Vec<(usize, Event)>) {
-        for (i, event) in events {
-            self.send(i, event);
-        }
+    fn input(&mut self, event: Event) {
+        self.ui.input(event);
+        self.apply_changes();
     }
 
-    fn focus(&mut self, next: Option<usize>) {
-        let events = self.router.focus(next);
-        self.deliver(events);
-    }
-
-    // A keyboard or controller adapter supplies the same logical actions.
-    #[cfg(any(feature = "desktop", test))]
     fn navigate(&mut self, direction: i32, source: Source) {
         // Walk the menu vertically. Leave at either end of the list.
-        let events = if self.light.focused()
-            && (0..4).contains(&(self.light.preview() as i32 + direction))
+        let menu = self.ui.get::<GlassMenu>(Light).unwrap();
+        if menu.focused() && (0..ANGLES.len() as i32).contains(&(menu.preview() as i32 + direction))
         {
-            self.router.action(Event::Step(direction), source, false)
+            self.ui.action(Event::Step(direction), source, false);
         } else {
             let way = if direction < 0 {
                 Direction::Previous
             } else {
                 Direction::Next
             };
-            self.router.navigate(way, source)
-        };
-        self.deliver(events);
-    }
-
-    fn input(&mut self, event: Event) {
-        if event.position().is_some() {
-            self.targets();
+            self.ui.navigate(way, source);
         }
-        let events = self.router.route(event);
-        self.deliver(events);
+        self.apply_changes();
     }
+}
 
-    fn step(&mut self, dt: f32) -> bool {
-        self.background.step(dt)
-            | self.depth.step(dt)
-            | self.frost.step(dt)
-            | self.reduce.step(dt)
-            | self.reset.step(dt)
-            | self.light.step(dt)
-            | self.dispersion.step(dt)
+impl Settings {
+    fn sync(&mut self) {
+        // Both columns use logical coordinates local to the panel.
+        let [background, _, depth, _, frost] = Layout::column().place(
+            Placed::root(Rect::new(40., 96., 472., 256.)),
+            [
+                Item::new(Background).height(Length::fixed(50.)),
+                Item::new("depth label").height(Length::fixed(65.)),
+                Item::new(Depth).height(Length::fixed(52.)),
+                Item::new("blur label").height(Length::fixed(67.)),
+                Item::new(Frost),
+            ],
+        );
+        let [light, dispersion] = Layout::column()
+            .gap(32.)
+            .align(Align::Center, Align::Start)
+            .place(
+                Placed::root(Rect::new(576., 86., 214., 346.)),
+                [
+                    Item::new(Light),
+                    Item::new(Dispersion).fixed(Vec2::new(210., 78.)),
+                ],
+            );
+
+        let p = &self.prefs;
+        self.ui.sync(
+            [
+                Node::new(
+                    Background,
+                    background.rect,
+                    SegmentedControl::new(&["Aurora", "Sunset", "Grid"], p.background),
+                ),
+                Node::new(
+                    Depth,
+                    depth.rect,
+                    GlassSlider::new(p.depth).range(1.0..=80.).increment(1.),
+                ),
+                Node::new(
+                    Frost,
+                    frost.rect,
+                    Slider::new(p.frost)
+                        .range(0.0..=40.)
+                        .increment(1.)
+                        .accent(0x99ccff),
+                ),
+                Node::new(
+                    Reduce,
+                    Rect::new(418., 400., 90., 32.),
+                    GlassSwitch::new(p.reduce),
+                ),
+                Node::new(
+                    Reset,
+                    Rect::new(401., 27., 111., 44.),
+                    GlassButton::new("Reset").accent(0xa6fff0),
+                ),
+                Node::new(
+                    Light,
+                    light.rect,
+                    GlassMenu::new(&["−34°", "0°", "+45°", "+90°"], p.light),
+                ),
+                Node::new(
+                    Dispersion,
+                    dispersion.rect,
+                    GlassTile::new("Dispersion", p.dispersion).status("Off", "On"),
+                ),
+            ],
+            p.reduce,
+        );
     }
 
     fn draw(&mut self, size: Size) -> &Drawing {
         let (scale, rect) = layout(size);
         let scene = &mut self.scene;
         scene.reset(size, scale);
-        scene.set_light_angle([-34., 0., 45., 90.][self.light.value()]);
+        scene.set_light_angle(ANGLES[self.prefs.light]);
+
+        // Read previews and animated positions directly from the live controls.
+        let depth = self.ui.get::<GlassSlider>(Depth).unwrap();
+        let frost = self.ui.get::<Slider>(Frost).unwrap();
+        let dispersion = self.ui.get::<GlassTile>(Dispersion).unwrap();
+        let background = self.ui.get::<SegmentedControl>(Background).unwrap();
+        scene.set_backdrop(background.preview() as u32);
         let mut material = Profile::matte().material();
-        material.depth = 1. + 79. * self.depth.fraction();
-        material.frost = 40. * self.frost.fraction();
-        material.dispersion = 0.62 * self.dispersion.position().clamp(0., 1.);
+        material.depth = 1. + 79. * depth.fraction();
+        material.frost = 40. * frost.fraction();
+        material.dispersion = 0.62 * dispersion.position().clamp(0., 1.);
         material.dim = 0.31;
         material.tint = Some(Color::hex(0x091830).with_alpha(0.52));
         let panel = GlassPanel::new().radius(46.).material(material);
-        panel.draw(&mut scene.root(), rect, |ui| {
-            ui.content(|c| {
+        self.ui.panel(&mut scene.root(), rect, panel, |group| {
+            group.content(|c| {
                 let white = Ink(0xf4faff, 1.);
                 let soft = Ink(0xc0d4ef, 1.);
                 c.text("Glass settings", [40., 48.], 30., white, true, 0.);
@@ -222,7 +247,7 @@ impl Settings {
                 c.text("Depth", [41., 183.], 19., white, true, 0.);
                 c.text("Blur", [41., 301.], 19., white, true, 0.);
                 c.text(
-                    &format!("{:.0} pt", self.depth.preview()),
+                    &format!("{:.0} pt", depth.preview()),
                     [511., 183.],
                     18.,
                     Ink(0x99ffed, 1.),
@@ -230,7 +255,7 @@ impl Settings {
                     1.,
                 );
                 c.text(
-                    &format!("{:.0} pt", self.frost.preview()),
+                    &format!("{:.0} pt", frost.preview()),
                     [511., 301.],
                     18.,
                     Ink(0x99ccff, 1.),
@@ -240,7 +265,7 @@ impl Settings {
                 c.fill(Rect::new(40., 377., 472., 1.), 0., Ink(0xbedfff, 0.18));
                 c.text("Reduce motion", [41., 416.], 19., white, true, 0.);
                 c.text(
-                    if self.reduce.value() { "On" } else { "Off" },
+                    if self.prefs.reduce { "On" } else { "Off" },
                     [391., 416.],
                     16.,
                     soft,
@@ -248,21 +273,8 @@ impl Settings {
                     1.,
                 );
             });
-            paint_controls(
-                ui,
-                &[
-                    (&self.background, TRACKS[0]),
-                    (&self.depth, TRACKS[1]),
-                    (&self.frost, TRACKS[2]),
-                    (&self.reduce, TRACKS[3]),
-                    (&self.reset, TRACKS[4]),
-                    (&self.light, TRACKS[5]),
-                    (&self.dispersion, TRACKS[6]),
-                ],
-            );
         });
         debug_assert_eq!(scene.pass_count(), 2);
-        scene.set_backdrop(self.background.preview() as u32);
         scene.drawing()
     }
 }
@@ -273,11 +285,8 @@ fn main() -> io::Result<()> {
     let mut path = None;
     while let Some(arg) = args.next() {
         if arg == "--reduced-motion" {
-            if !settings.reduce.value() {
-                settings.focus(Some(3));
-                settings.input(Event::Activate);
-                settings.focus(None);
-            }
+            settings.prefs.reduce = true;
+            settings.sync();
         } else if arg == "--preview" {
             path = Some(
                 args.next()
@@ -288,7 +297,7 @@ fn main() -> io::Result<()> {
         }
     }
     if let Some(path) = path {
-        settings.step(0.);
+        settings.ui.step(0.);
         let gpu = Gpu::new(&view::instance(), None)?;
         let mut studio = Studio::new(&gpu.device, view::RGBA);
         let size = (1280, 800);
@@ -310,62 +319,141 @@ mod tests {
 
     #[test]
     fn menu_and_tile_reuse_a_frame_and_preserve_the_last_choice_on_blur() {
-        let mut ui = Settings::default();
-        ui.focus(Some(5));
-        ui.navigate(1, Source::Keyboard);
-        assert_eq!((ui.light.value(), ui.light.preview()), (0, 1));
-        ui.input(Event::Activate);
-        ui.navigate(1, Source::Keyboard);
-        ui.input(Event::Focus(false));
-        assert_eq!((ui.light.value(), ui.light.preview()), (1, 1));
-        assert_eq!(ui.draw((960, 640)).scene.light_degrees, 0.);
-        let p = TRACKS[6].center();
-        ui.input(Event::Press(p));
-        ui.input(Event::Release(p));
-        assert!(!ui.dispersion.value());
-        ui.focus(Some(4));
-        ui.input(Event::Activate);
-        assert_eq!(ui.draw((1280, 800)).scene.light_degrees, -34.);
-        assert!(ui.dispersion.value());
+        let mut settings = Settings::default();
+        settings.ui.focus(Some(Light));
+        settings.navigate(1, Source::Keyboard);
+        assert_eq!(
+            (
+                settings.prefs.light,
+                settings.ui.get::<GlassMenu>(Light).unwrap().preview()
+            ),
+            (0, 1)
+        );
+        settings.input(Event::Activate);
+        settings.navigate(1, Source::Keyboard);
+        settings.input(Event::Focus(false));
+        assert_eq!(
+            (
+                settings.prefs.light,
+                settings.ui.get::<GlassMenu>(Light).unwrap().preview()
+            ),
+            (1, 1)
+        );
+        assert_eq!(settings.draw((960, 640)).scene.light_degrees, 0.);
+        let p = settings.ui.bounds(Dispersion).unwrap().center();
+        settings.input(Event::Press(p));
+        settings.input(Event::Release(p));
+        assert!(!settings.prefs.dispersion);
+        settings.ui.focus(Some(Reset));
+        settings.input(Event::Activate);
+        assert_eq!(settings.draw((1280, 800)).scene.light_degrees, -34.);
+        assert!(settings.prefs.dispersion);
     }
 
     #[test]
     fn host_can_cancel_pointer_input_and_apply_discrete_actions() {
-        let mut ui = Settings::default();
-        ui.navigate(1, Source::Keyboard);
-        ui.input(Event::Step(1));
-        assert_eq!(ui.background.value(), 1);
-        let p = TRACKS[1].center();
-        ui.input(Event::Press(p));
-        ui.input(Event::Move(p + Vec2::X * 300.));
-        assert_eq!(ui.depth.preview(), 80.);
-        ui.input(Event::Cancel);
-        assert_eq!(ui.depth.preview(), 47.);
-        ui.focus(Some(3));
-        ui.input(Event::Activate);
-        assert!(ui.depth.reduced_motion());
-        ui.focus(Some(4));
-        ui.input(Event::Activate);
-        assert_eq!(ui.background.value(), 0);
-        assert!(ui.reduce.value());
-        assert!(!ui.step(0.016));
-        assert!(ui.draw((960, 640)).is_layered());
+        let mut settings = Settings::default();
+        settings.navigate(1, Source::Keyboard);
+        settings.input(Event::Step(1));
+        assert_eq!(settings.prefs.background, 1);
+        let p = settings.ui.bounds(Depth).unwrap().center();
+        settings.input(Event::Press(p));
+        settings.input(Event::Move(p + Vec2::X * 300.));
+        assert_eq!(
+            settings.ui.get::<GlassSlider>(Depth).unwrap().preview(),
+            80.
+        );
+        settings.input(Event::Cancel);
+        assert_eq!(
+            settings.ui.get::<GlassSlider>(Depth).unwrap().preview(),
+            47.
+        );
+        settings.ui.focus(Some(Reduce));
+        settings.input(Event::Activate);
+        assert!(
+            settings
+                .ui
+                .get::<GlassSlider>(Depth)
+                .unwrap()
+                .reduced_motion()
+        );
+        settings.ui.focus(Some(Reset));
+        settings.input(Event::Activate);
+        assert_eq!(settings.prefs.background, 0);
+        assert!(settings.prefs.reduce);
+        assert!(!settings.ui.step(0.016));
+        assert!(settings.draw((960, 640)).is_layered());
     }
 
     #[test]
     fn captured_slider_crosses_the_menu_without_selecting_a_row() {
-        let mut ui = Settings::default();
-        ui.input(Event::Press(TRACKS[1].center()));
-        ui.input(Event::Move(TRACKS[5].center()));
-        assert_eq!(ui.router.captured(), Some(1));
-        assert_eq!(ui.depth.preview(), 80.);
-        assert_eq!(ui.light.preview(), 0);
-        ui.input(Event::Release(TRACKS[5].center()));
-        assert_eq!(ui.depth.value(), 80.);
-        assert_eq!(ui.light.value(), 0);
-        assert_eq!(ui.router.hovered(), Some(5));
-        assert_eq!(ui.router.focused(), None);
-        ui.navigate(1, Source::Controller);
-        assert_eq!(ui.router.focused(), Some(0));
+        let mut settings = Settings::default();
+        let p = settings.ui.bounds(Depth).unwrap().center();
+        let menu = settings.ui.bounds(Light).unwrap().center();
+        settings.input(Event::Press(p));
+        settings.input(Event::Move(menu));
+        assert_eq!(settings.ui.captured(), Some(Depth));
+        assert_eq!(
+            settings.ui.get::<GlassSlider>(Depth).unwrap().preview(),
+            80.
+        );
+        assert_eq!(settings.ui.get::<GlassMenu>(Light).unwrap().preview(), 0);
+        settings.input(Event::Release(menu));
+        assert_eq!(settings.prefs.depth, 80.);
+        assert_eq!(settings.prefs.light, 0);
+        assert_eq!(settings.ui.hovered(), Some(Light));
+        assert_eq!(settings.ui.focused(), None);
+        settings.navigate(1, Source::Controller);
+        assert_eq!(settings.ui.focused(), Some(Background));
+    }
+
+    #[test]
+    fn rebuild_preserves_focus_and_uncommitted_selection() {
+        let mut settings = Settings::default();
+        settings.ui.focus(Some(Light));
+        settings.navigate(1, Source::Controller);
+        settings.prefs.frost = 20.;
+        settings.sync();
+
+        assert_eq!(settings.ui.focused(), Some(Light));
+        assert_eq!(settings.ui.source(), Some(Source::Controller));
+        assert_eq!(settings.ui.get::<GlassMenu>(Light).unwrap().preview(), 1);
+        assert_eq!(settings.prefs.light, 0);
+        assert_eq!(settings.ui.get::<Slider>(Frost).unwrap().value(), 20.);
+        settings.input(Event::Activate);
+        assert_eq!(settings.prefs.light, 1);
+    }
+
+    #[test]
+    fn host_reset_interrupts_drag_without_replaying_a_commit() {
+        let mut settings = Settings::default();
+        settings.ui.focus(Some(Depth));
+        settings.input(Event::Step(1));
+        assert_eq!(settings.prefs.depth, 48.);
+        let p = settings.ui.bounds(Depth).unwrap().center();
+        let end = p + Vec2::X * 300.;
+        settings.input(Event::Press(p));
+        settings.input(Event::Move(end));
+        assert_eq!(
+            settings.ui.get::<GlassSlider>(Depth).unwrap().preview(),
+            80.
+        );
+        assert_eq!(settings.prefs.depth, 48.);
+
+        settings.prefs = Preferences::default();
+        settings.sync();
+        assert_eq!(settings.ui.captured(), None);
+        let slider = settings.ui.get::<GlassSlider>(Depth).unwrap();
+        assert!(!slider.pressed());
+        assert_eq!(slider.preview(), 47.);
+        assert!(
+            settings
+                .ui
+                .drain()
+                .all(|change| change.phase != Phase::Commit)
+        );
+        settings.input(Event::Release(end));
+        assert_eq!(settings.prefs.depth, 47.);
+        assert!(settings.ui.drain().next().is_none());
     }
 }

@@ -197,6 +197,6 @@ pub use switch::GlassSwitch;
 pub use tile::GlassTile;
 
 #[cfg(feature = "drawing")]
-mod paint;
+pub(crate) mod paint;
 #[cfg(feature = "drawing")]
 pub use paint::{Paint, paint_controls};

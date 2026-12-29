@@ -35,10 +35,16 @@ pub trait Paint {
 /// resulting geometry and ink. For overlapping controls call this once per
 /// optical depth.
 pub fn paint_controls(group: &mut Group<'_>, controls: &[(&dyn Paint, Rect)]) {
+    paint_batch(group, controls.iter().copied());
+}
+
+pub(crate) fn paint_batch<'a>(
+    group: &mut Group<'_>,
+    controls: impl Iterator<Item = (&'a dyn Paint, Rect)> + Clone,
+) {
     let visible = || {
         controls
-            .iter()
-            .copied()
+            .clone()
             .filter(|(_, r)| r.width > 0. && r.height > 0. && r.center().is_finite())
     };
     group.content(|c| {

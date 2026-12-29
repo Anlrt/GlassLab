@@ -58,6 +58,8 @@ cargo run --release --no-default-features --features drawing --example surfaces 
 
 ## Подключение библиотеки Rust
 
+Начните с [руководства по декларативному API](docs/declarative.ru.md) и [минимального примера](examples/declarative.rs). Приложение хранит подтверждённые значения, а Glass Lab запоминает захват, фокус и движение по ключу элемента. Команда `cargo run --no-default-features --example declarative` запускает пример без окна и графического устройства.
+
 Если каталог вашего проекта находится рядом с `GlassLab`, добавьте зависимость в `Cargo.toml`.
 
 ```toml

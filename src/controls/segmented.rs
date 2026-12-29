@@ -135,6 +135,17 @@ pub struct SegmentedControl<'a> {
 }
 
 impl<'a> SegmentedControl<'a> {
+    pub(crate) fn choices(&self) -> &[&str] {
+        self.labels
+    }
+    pub(crate) fn restyle(&mut self, next: Self) {
+        self.labels = next.labels;
+        #[cfg(feature = "drawing")]
+        {
+            self.accent = next.accent;
+        }
+    }
+
     /// Start at rest, clamping the initial index to the available choices.
     pub fn new(labels: &'a [&'a str], selection: usize) -> Self {
         Self {

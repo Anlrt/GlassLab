@@ -16,6 +16,12 @@ pub struct GlassButton<'a> {
 }
 
 impl<'a> GlassButton<'a> {
+    pub(crate) fn restyle(&mut self, next: Self) {
+        self.label = next.label;
+        self.accent = next.accent;
+        self.body.restyle(next.body);
+    }
+
     pub fn new(label: &'a str) -> Self {
         Self {
             label,

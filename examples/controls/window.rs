@@ -44,11 +44,11 @@ fn dispatch(settings: &mut Settings, source: Source, action: Action) -> bool {
         Action::East => Event::Cancel,
         _ => return false,
     };
-    let events = settings.router.action(event, source, false);
-    settings.deliver(events);
+    settings.ui.action(event, source, false);
     if event == Event::Cancel {
-        settings.focus(None);
+        settings.ui.focus(None);
     }
+    settings.apply_changes();
     true
 }
 
@@ -153,7 +153,7 @@ impl View {
         };
         let now = Instant::now();
         let dt = self.clock.map_or(0., |last| (now - last).as_secs_f32());
-        let moving = settings.step(dt);
+        let moving = settings.ui.step(dt);
         self.clock = moving.then_some(now);
         let drawing = settings.draw((size.width, size.height));
         self.studio.draw(
@@ -271,9 +271,9 @@ impl ApplicationHandler for App {
                 changed |= dispatch(&mut self.settings, Source::Controller, action);
             }
             if connected && !view.pad.connected() {
-                let events = self.settings.router.disconnect(Source::Controller);
-                changed |= !events.is_empty();
-                self.settings.deliver(events);
+                changed |= self.settings.ui.source() == Some(Source::Controller);
+                self.settings.ui.disconnect(Source::Controller);
+                self.settings.apply_changes();
             }
             if changed {
                 view.window.request_redraw();
@@ -298,6 +298,7 @@ pub(super) fn run(settings: Settings) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Depth, GlassSlider};
     use super::*;
 
     #[cfg(windows)]
@@ -312,7 +313,7 @@ mod tests {
                 let mut view = View::new(el, &mut settings).unwrap();
                 dispatch(&mut settings, Source::Keyboard, Action::Down);
                 dispatch(&mut settings, Source::Controller, Action::Right);
-                assert_eq!(settings.background.value(), 1);
+                assert_eq!(settings.prefs.background, 1);
                 view.redraw(&mut settings).unwrap();
                 view.gpu.wait();
                 self.0 = view.clock.is_some();
@@ -349,34 +350,40 @@ mod tests {
         assert_eq!(keyboard(KeyCode::ArrowRight, true), Some(Action::Right));
         dispatch(&mut settings, Source::Keyboard, Action::Down);
         dispatch(&mut settings, Source::Controller, Action::Right);
-        assert_eq!(settings.background.value(), 1);
-        assert_eq!(settings.router.source(), Some(Source::Controller));
+        assert_eq!(settings.prefs.background, 1);
+        assert_eq!(settings.ui.source(), Some(Source::Controller));
         dispatch(&mut settings, Source::Keyboard, Action::Left);
-        assert_eq!(settings.background.value(), 0);
+        assert_eq!(settings.prefs.background, 0);
         for _ in 0..3 {
             dispatch(&mut settings, Source::Controller, Action::Down);
         }
         dispatch(&mut settings, Source::Controller, Action::South);
-        assert!(settings.reduce.value());
+        assert!(settings.prefs.reduce);
         assert!(!dispatch(
             &mut settings,
             Source::Controller,
             Action::Move(0.1, 0.1)
         ));
         dispatch(&mut settings, Source::Controller, Action::East);
-        assert!(settings.router.focused().is_none());
+        assert!(settings.ui.focused().is_none());
     }
 
     #[test]
     fn back_cancels_an_active_pointer_drag() {
         let mut settings = Settings::default();
-        let p = super::super::TRACKS[1].center();
+        let p = settings.ui.bounds(Depth).unwrap().center();
         settings.input(Event::Press(p));
         settings.input(Event::Move(p + Vec2::X * 300.));
-        assert_eq!(settings.depth.preview(), 80.);
+        assert_eq!(
+            settings.ui.get::<GlassSlider>(Depth).unwrap().preview(),
+            80.
+        );
         dispatch(&mut settings, Source::Controller, Action::East);
-        assert_eq!(settings.depth.preview(), 47.);
-        assert!(!settings.depth.pressed());
-        assert!(settings.router.focused().is_none());
+        assert_eq!(
+            settings.ui.get::<GlassSlider>(Depth).unwrap().preview(),
+            47.
+        );
+        assert!(!settings.ui.get::<GlassSlider>(Depth).unwrap().pressed());
+        assert!(settings.ui.focused().is_none());
     }
 }

@@ -121,6 +121,17 @@ pub struct GlassMenu<'a> {
 }
 
 impl<'a> GlassMenu<'a> {
+    pub(crate) fn choices(&self) -> &[&str] {
+        self.labels
+    }
+    pub(crate) fn restyle(&mut self, next: Self) {
+        self.labels = next.labels;
+        #[cfg(feature = "drawing")]
+        {
+            self.accent = next.accent;
+        }
+    }
+
     control_input!();
 
     /// Borrow the row labels and select the nearest valid index.

@@ -19,6 +19,12 @@ pub struct GlassTile<'a> {
 }
 
 impl<'a> GlassTile<'a> {
+    pub(crate) fn restyle(&mut self, next: Self) {
+        self.title = next.title;
+        self.status = next.status;
+        self.accent = next.accent;
+    }
+
     control_input!();
 
     pub fn new(title: &'a str, value: bool) -> Self {

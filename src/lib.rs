@@ -11,6 +11,7 @@ pub mod routing;
 mod segment;
 pub use segment::SegmentedMotion;
 pub mod transition;
+pub mod ui;
 #[cfg(test)]
 use optics::Rect;
 use optics::{Color, Material};

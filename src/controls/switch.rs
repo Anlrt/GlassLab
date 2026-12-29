@@ -48,6 +48,10 @@ pub struct GlassSwitch {
 }
 
 impl GlassSwitch {
+    pub(crate) fn restyle(&mut self, next: Self) {
+        self.material = next.material;
+    }
+
     /// Create a settled switch.
     pub fn new(value: bool) -> Self {
         Self {

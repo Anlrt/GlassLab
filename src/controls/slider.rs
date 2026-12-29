@@ -15,7 +15,7 @@ pub type Slider = SliderControl<false>;
 /// A transparent lens over a thick track. The fill is refracted by the lens.
 pub type GlassSlider = SliderControl<true>;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Scale {
     min: f32,
     max: f32,
@@ -122,6 +122,17 @@ pub struct SliderControl<const GLASS: bool> {
 }
 
 impl<const GLASS: bool> SliderControl<GLASS> {
+    pub(crate) fn same_range(&self, next: &Self) -> bool {
+        self.scale == next.scale
+    }
+    pub(crate) fn restyle(&mut self, next: Self) {
+        self.scale = next.scale;
+        self.thumb_size = next.thumb_size;
+        self.track_height = next.track_height;
+        self.material = next.material;
+        self.accent = next.accent;
+    }
+
     control_input!();
 
     /// Continuous by default, with a 0..=1 range and 5% navigation steps.
