@@ -122,6 +122,22 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn device_names_stay_within_the_tile_after_dpi_changes() {
+        let fonts = TextMetrics::segoe_ui().unwrap();
+        for scale in [1., 1.25, 1.5, 2.] {
+            for name in [
+                "Гостиная — беспроводная гарнитура",
+                "DualSense Wireless Controller",
+            ] {
+                let fit = fonts.ellipsize(name, 15., false, scale, 80.);
+                assert!(fit.ends_with('…'));
+                assert!(fonts.measure_text(&fit, 15., false, scale).x <= 80.);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn labels_use_ink_rounding_and_fit_utf8_without_allocating_when_unchanged() {
         let metrics = TextMetrics::segoe_ui().unwrap();
         for (text, prefix, bold) in [("Громкость", "Гро", true), ("Volume", "Vol", false)]

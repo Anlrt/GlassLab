@@ -2,7 +2,12 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.5.3 · Unreleased
+## 0.5.4 · Unreleased
+
+- Added an optional input router with clipping, transformed hit areas, capture cancellation, directional focus, scopes and device-specific navigation.
+- Glass Controls now routes pointer and keyboard or controller events to individual targets. Quick Settings keeps keyboard focus separate from the moving gamepad lens.
+
+## 0.5.3
 
 - Added keyed layout motion with reversible geometry, fading exits, immediate placement and retained child animation across reordering. The mixer and menu use the new APIs.
 - Added independent, fused and shared glass groups. The layout gap, fusion distance and padding can be adjusted separately.

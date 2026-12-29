@@ -572,7 +572,8 @@ impl Lab {
                     .push((box_at(cx, row.y + 23., width / 2., 46.), Hit::Mode(i == 1)));
             }
         });
-        if self.pad_focus && self.focus == Some(0) {
+        let show_focus = self.pad_focus || self.key_focus;
+        if show_focus && self.focus == Some(0) {
             c.outline(row, 23., 2., MINT);
         }
         if !self.reference_layout {
@@ -607,7 +608,7 @@ impl Lab {
                 2 => format!("{:.1} pt", material.frost),
                 _ => format!("{:.0} %", v * 100.),
             };
-            let focus = self.pad_focus && self.focus == Some(i + 1);
+            let focus = show_focus && self.focus == Some(i + 1);
             c.text(
                 name,
                 [x, y],
@@ -639,7 +640,7 @@ impl Lab {
         c.fill(
             face,
             face.height * 0.5,
-            if self.pad_focus && self.focus == Some(6) {
+            if show_focus && self.focus == Some(6) {
                 WHITE
             } else if self.save_button.hovered() {
                 Ink(0xb4fff3, 1.)

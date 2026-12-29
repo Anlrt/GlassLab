@@ -13,10 +13,14 @@ use glass_lab::{
         Event, GlassButton, GlassMenu, GlassPanel, GlassSlider, GlassSwitch, GlassTile,
         SegmentedControl, Slider, paint_controls,
     },
-    optics::{Color, Rect, Vec2},
+    optics::{Color, Rect, Shape, Vec2},
+    routing::{Router, Target},
     view::{self, Capture, Composition, Drawing, Gpu, Ink, Size, Studio},
 };
 use std::io;
+
+#[cfg(any(feature = "desktop", test))]
+use glass_lab::routing::{Direction, Source};
 
 #[cfg(feature = "desktop")]
 #[path = "controls/window.rs"]
@@ -48,13 +52,13 @@ struct Settings {
     reset: GlassButton<'static>,
     light: GlassMenu<'static>,
     dispersion: GlassTile<'static>,
-    focus: Option<usize>,
+    router: Router<usize>,
     scene: Composition,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self {
+        let mut settings = Self {
             background: SegmentedControl::new(&["Aurora", "Sunset", "Grid"], 0),
             depth: GlassSlider::new(47.).range(1.0..=80.).increment(1.),
             frost: Slider::new(13.)
@@ -65,13 +69,41 @@ impl Default for Settings {
             reset: GlassButton::new("Reset").accent(0xa6fff0),
             light: GlassMenu::new(&["−34°", "0°", "+45°", "+90°"], 0),
             dispersion: GlassTile::new("Dispersion", true).status("Off", "On"),
-            focus: None,
+            router: Router::default(),
             scene: Composition::new((1, 1), 1.),
-        }
+        };
+        settings.targets();
+        settings
     }
 }
 
 impl Settings {
+    // Keep press allocations fixed. Thumb lenses can extend beyond the tracks.
+    fn targets(&mut self) {
+        let track = |i| Target::new(i, TRACKS[i]);
+        let pill = |i| track(i).shape(Shape::Capsule);
+        let segment = self
+            .background
+            .track(TRACKS[0])
+            .lens(self.background.motion());
+        let events = self.router.update([
+            pill(0).lens(segment).enabled(self.background.enabled()),
+            track(1)
+                .lens(self.depth.thumb(TRACKS[1]))
+                .enabled(self.depth.enabled()),
+            track(2)
+                .lens(self.frost.thumb(TRACKS[2]))
+                .enabled(self.frost.enabled()),
+            pill(3)
+                .lens(self.reduce.thumb(TRACKS[3]))
+                .enabled(self.reduce.enabled()),
+            pill(4).click().enabled(self.reset.enabled()),
+            track(5).click().enabled(self.light.enabled()),
+            pill(6).click().enabled(self.dispersion.enabled()),
+        ]);
+        self.deliver(events);
+    }
+
     fn sync_motion(&mut self) {
         let reduced = self.reduce.value();
         self.reduce.set_reduced_motion(reduced);
@@ -120,47 +152,42 @@ impl Settings {
         }
     }
 
+    fn deliver(&mut self, events: Vec<(usize, Event)>) {
+        for (i, event) in events {
+            self.send(i, event);
+        }
+    }
+
     fn focus(&mut self, next: Option<usize>) {
-        if self.focus == next {
-            return;
-        }
-        if let Some(i) = self.focus.take() {
-            self.send(i, Event::Focus(false));
-        }
-        self.focus = next;
-        if let Some(i) = next {
-            self.send(i, Event::Focus(true));
-        }
+        let events = self.router.focus(next);
+        self.deliver(events);
     }
 
     // A keyboard or controller adapter supplies the same logical actions.
-    fn navigate(&mut self, direction: i32) {
+    #[cfg(any(feature = "desktop", test))]
+    fn navigate(&mut self, direction: i32, source: Source) {
         // Walk the menu vertically. Leave at either end of the list.
-        if self.light.focused() && (0..4).contains(&(self.light.preview() as i32 + direction)) {
-            self.input(Event::Step(direction));
-            return;
-        }
-        let n = TRACKS.len();
-        let next = match self.focus {
-            Some(i) => (i as i32 + direction).rem_euclid(n as i32) as usize,
-            None if direction < 0 => n - 1,
-            None => 0,
+        let events = if self.light.focused()
+            && (0..4).contains(&(self.light.preview() as i32 + direction))
+        {
+            self.router.action(Event::Step(direction), source, false)
+        } else {
+            let way = if direction < 0 {
+                Direction::Previous
+            } else {
+                Direction::Next
+            };
+            self.router.navigate(way, source)
         };
-        self.focus(Some(next));
+        self.deliver(events);
     }
 
     fn input(&mut self, event: Event) {
-        if matches!(event, Event::Press(_) | Event::Focus(false)) {
-            self.focus(None);
+        if event.position().is_some() {
+            self.targets();
         }
-        if matches!(event, Event::Step(_) | Event::Activate) && self.focus.is_none() {
-            self.navigate(1);
-        }
-        // The targets here don't overlap. Each control only acts on its own
-        // press and ignores releases unless it captured the pointer.
-        for i in 0..TRACKS.len() {
-            self.send(i, event);
-        }
+        let events = self.router.route(event);
+        self.deliver(events);
     }
 
     fn step(&mut self, dt: f32) -> bool {
@@ -285,10 +312,10 @@ mod tests {
     fn menu_and_tile_reuse_a_frame_and_preserve_the_last_choice_on_blur() {
         let mut ui = Settings::default();
         ui.focus(Some(5));
-        ui.navigate(1);
+        ui.navigate(1, Source::Keyboard);
         assert_eq!((ui.light.value(), ui.light.preview()), (0, 1));
         ui.input(Event::Activate);
-        ui.navigate(1);
+        ui.navigate(1, Source::Keyboard);
         ui.input(Event::Focus(false));
         assert_eq!((ui.light.value(), ui.light.preview()), (1, 1));
         assert_eq!(ui.draw((960, 640)).scene.light_degrees, 0.);
@@ -305,7 +332,7 @@ mod tests {
     #[test]
     fn host_can_cancel_pointer_input_and_apply_discrete_actions() {
         let mut ui = Settings::default();
-        ui.navigate(1);
+        ui.navigate(1, Source::Keyboard);
         ui.input(Event::Step(1));
         assert_eq!(ui.background.value(), 1);
         let p = TRACKS[1].center();
@@ -323,5 +350,22 @@ mod tests {
         assert!(ui.reduce.value());
         assert!(!ui.step(0.016));
         assert!(ui.draw((960, 640)).is_layered());
+    }
+
+    #[test]
+    fn captured_slider_crosses_the_menu_without_selecting_a_row() {
+        let mut ui = Settings::default();
+        ui.input(Event::Press(TRACKS[1].center()));
+        ui.input(Event::Move(TRACKS[5].center()));
+        assert_eq!(ui.router.captured(), Some(1));
+        assert_eq!(ui.depth.preview(), 80.);
+        assert_eq!(ui.light.preview(), 0);
+        ui.input(Event::Release(TRACKS[5].center()));
+        assert_eq!(ui.depth.value(), 80.);
+        assert_eq!(ui.light.value(), 0);
+        assert_eq!(ui.router.hovered(), Some(5));
+        assert_eq!(ui.router.focused(), None);
+        ui.navigate(1, Source::Controller);
+        assert_eq!(ui.router.focused(), Some(0));
     }
 }

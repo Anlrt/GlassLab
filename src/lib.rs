@@ -7,6 +7,7 @@ pub use keyed::{KeyedMotion, Pose};
 pub mod layout;
 mod motion;
 pub mod optics;
+pub mod routing;
 mod segment;
 pub use segment::SegmentedMotion;
 pub mod transition;

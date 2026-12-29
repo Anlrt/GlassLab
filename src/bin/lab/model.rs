@@ -117,6 +117,7 @@ pub struct Lab {
     pub mode: SegmentedMotion,
     pub tab: SegmentedMotion,
     pub pad_focus: bool,
+    pub key_focus: bool,
     pub lens: [Animated; 2],
     pub fluid: Fluid,
     pub light: Animated,
@@ -170,6 +171,7 @@ impl Lab {
             mode: SegmentedMotion::new(0),
             tab: SegmentedMotion::new(0),
             pad_focus: false,
+            key_focus: false,
             lens: [at(layout.center.x), at(layout.center.y)],
             fluid: Fluid::default(),
             light: at(-34.),
@@ -441,7 +443,7 @@ impl Lab {
             Hit::Reset => {
                 self.cancel_drag();
                 if self.active == 4 {
-                    self.quick = Quick::default();
+                    self.quick.reset();
                 }
                 if self.active == super::showcase::INDEX {
                     self.show.reset();
@@ -567,6 +569,7 @@ impl Lab {
     }
     pub fn press(&mut self) {
         self.pad_focus = false;
+        self.key_focus = false;
         if self.inspector_pressed() {
             return;
         }
@@ -651,9 +654,10 @@ impl Lab {
     // Keep pointer coordinates and the OS cursor up to date even on a paused
     // frame. Outside a drag, lighting and hover can change pixels.
     pub fn pointer_moved(&mut self, p: Vec2) -> bool {
-        let hide_focus = self.pad_focus && !self.frozen && p != self.cursor;
+        let hide_focus = (self.pad_focus || self.key_focus) && !self.frozen && p != self.cursor;
         if hide_focus {
             self.pad_focus = false;
+            self.key_focus = false;
         }
         let state = |lab: &Self| {
             (
@@ -745,6 +749,7 @@ impl Lab {
         let show_focus = !self.pad_focus && !self.frozen;
         if !self.frozen {
             self.pad_focus = true;
+            self.key_focus = false;
         }
         if !matches!(a, Action::Move(..)) {
             self.command(a);

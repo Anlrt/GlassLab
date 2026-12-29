@@ -7,22 +7,20 @@ use super::{
 use glass_lab::{
     KeyedMotion, Pose,
     controls::{Event, GlassPanel, GlassTile, Paint, Slider},
-    layout::Key,
-    layout::{Align, Item, Layout as Flow, Length, Placed},
+    layout::{Align, Item, Key, Layout as Flow, Length, Placed},
     optics::{Animated, Color, Glass, Material, Rect, Shape, Spring, Vec2},
+    routing::{Direction, Router, Source, Target},
     view::{Canvas, Drawing, Ink},
 };
 
-const ORDER: [Hit; 9] = [
-    Hit::Tile(0),
-    Hit::Tile(1),
-    Hit::Tile(2),
-    Hit::Level(0),
-    Hit::Level(1),
-    Hit::Mixer,
-    Hit::Level(2),
-    Hit::Level(3),
-    Hit::Level(4),
+const INSPECTOR: [Hit; 7] = [
+    Hit::Mode(false),
+    Hit::Slider(0),
+    Hit::Slider(1),
+    Hit::Slider(2),
+    Hit::Slider(3),
+    Hit::Slider(4),
+    Hit::Save,
 ];
 const COLORS: [u32; 5] = [0xffdb94, MINT.0, 0xbfb1ff, 0x7adfff, 0xffafad];
 // The demo's logical width is constant. Resizing changes the panel origin
@@ -33,6 +31,7 @@ const TILE_GAP: f32 = 12.;
 #[cfg(test)]
 const TILE_RADIUS: f32 = 28.;
 const ICON_X: f32 = 44.;
+const ICON_TO_RAIL: f32 = 40.;
 const PILL_HEIGHT: f32 = 82.;
 const APP_PITCH: f32 = 54.;
 const EXPANSION: f32 = 3. * APP_PITCH + 10.;
@@ -74,7 +73,7 @@ impl PanelLayout {
             Flow::row()
                 .align(Align::Start, Align::Center)
                 .insets(
-                    if app { 108. } else { 84. },
+                    ICON_X + ICON_TO_RAIL + if app { 24. } else { 0. },
                     0.,
                     if i == 0 { 41. } else { right },
                     0.,
@@ -180,6 +179,7 @@ impl Mixer {
 
 pub struct Quick {
     pub metrics: Option<glass_lab::view::TextMetrics>,
+    nav: Router<Hit>,
     levels: [Slider; 5],
     tiles: [GlassTile<'static>; 3],
     mixer: Mixer,
@@ -192,6 +192,7 @@ impl Default for Quick {
         let at = |v| Animated::new(v, Spring::SNAPPY);
         Self {
             metrics: None,
+            nav: Router::default(),
             levels: std::array::from_fn(|i| {
                 Slider::new([0.76, 0.58, 0.82, 0.36, 0.64][i])
                     .accent(COLORS[i])
@@ -212,6 +213,12 @@ impl Default for Quick {
 }
 
 impl Quick {
+    pub fn reset(&mut self) {
+        let metrics = self.metrics.take();
+        *self = Self::default();
+        self.metrics = metrics;
+    }
+
     pub fn open(&self) -> bool {
         self.mixer.open
     }
@@ -381,24 +388,77 @@ impl Lab {
         }
     }
 
+    // This host handles its own optical picking and uses the public router
+    // solely for navigation. Build the order on a key event, never per draw.
+    fn quick_navigate(&mut self, direction: Direction) {
+        use Direction::{Next, Previous};
+        let panel = self.quick.panel(self.layout, self.hidden);
+        let target = |key| {
+            let [x, y, w, h] = Quick::marker_target(key);
+            Target::new(key, box_at(panel.x + x, panel.y + y, w, h))
+        };
+        let after = if self.hidden {
+            Hit::Tile(0)
+        } else {
+            INSPECTOR[0]
+        };
+        let mut tiles = [0, 1, 2].map(|i| target(Hit::Tile(i)));
+        let mut inspector = INSPECTOR.map(|key| {
+            Target::new(
+                key,
+                match key {
+                    Hit::Mode(_) => self.mode_track().rect,
+                    Hit::Slider(i) => self.material_rail(i),
+                    _ => self.layout.save_bounds(),
+                },
+            )
+            .enabled(!self.hidden)
+        });
+        if self.hidden {
+            tiles[0] = tiles[0].neighbor(Previous, Hit::Level(4));
+        } else {
+            inspector[0] = inspector[0].neighbor(Previous, Hit::Level(4));
+        }
+        let levels = [
+            target(Hit::Level(0)),
+            target(Hit::Level(1)),
+            target(Hit::Mixer).neighbor(Next, Hit::Level(2)),
+        ];
+        let mut apps = [2, 3, 4].map(|i| {
+            target(Hit::Level(i))
+                .scope(Hit::Mixer)
+                .enabled(self.quick.open())
+        });
+        apps[0] = apps[0].neighbor(Previous, Hit::Mixer);
+        apps[2] = apps[2].neighbor(Next, after);
+        let current = self.focus.map_or(self.quick.selected, |i| INSPECTOR[i]);
+        let source = if self.pad_focus {
+            Source::Controller
+        } else {
+            Source::Keyboard
+        };
+        let nav = &mut self.quick.nav;
+        nav.update(tiles.into_iter().chain(levels).chain(apps).chain(inspector));
+        nav.focus(Some(current));
+        nav.navigate(direction, source);
+        if let Some(key) = nav.focused() {
+            self.focus = INSPECTOR.iter().position(|&h| h == key);
+            if self.focus.is_none() {
+                self.quick.selected = key;
+            }
+        }
+    }
+
     /// Up/down traverses the visible rows, then the material inspector.
     pub fn quick_command(&mut self, a: Action) -> bool {
         use Action::*;
         let q = &mut self.quick;
         match a {
-            Up | Down => {
-                let rows = if q.open() { ORDER.len() } else { 6 };
-                let count = rows + if self.hidden { 0 } else { 7 };
-                let i = self.focus.map_or_else(
-                    || ORDER.iter().position(|&h| h == q.selected).unwrap_or(0),
-                    |n| n + rows,
-                );
-                let next = (i + if a == Up { count - 1 } else { 1 }) % count;
-                self.focus = next.checked_sub(rows);
-                if next < rows {
-                    q.selected = ORDER[next];
-                }
-            }
+            Up | Down => self.quick_navigate(if a == Up {
+                Direction::Previous
+            } else {
+                Direction::Next
+            }),
             Back if self.focus.is_none() && q.open() => q.expand(false),
             _ if self.focus.is_some() => return false,
             Confirm => match q.selected {
@@ -434,13 +494,11 @@ impl Lab {
         true
     }
 
-    fn level(&mut self, i: usize, c: &mut Canvas, opacity: f32) {
-        let rail = self.quick.rail(i, self.layout, self.hidden);
+    fn level(&mut self, i: usize, rail: Rect, c: &mut Canvas, opacity: f32) {
         let y = rail.center().y;
         let app = i >= 2;
         let color = Ink(COLORS[i], opacity);
-        let panel = self.quick.panel(self.layout, self.hidden);
-        let x = panel.x + GUTTER + ICON_X + if app { 24. } else { 0. };
+        let x = rail.x - ICON_TO_RAIL;
         if app {
             c.fill(box_at(x, y, 34., 34.), 11., Ink(color.0, opacity * 0.15));
         }
@@ -475,7 +533,7 @@ impl Lab {
         self.targets.push((r, Hit::Tile(i)));
     }
 
-    fn mixer(&mut self, pill: Rect, c: &mut Canvas) {
+    fn mixer(&mut self, panel: Rect, pill: Rect, c: &mut Canvas) {
         let x = pill.x - PANEL.volume.rect.x + PANEL.disclosure.center().x;
         let y = pill.y + PANEL.disclosure.center().y - PANEL.volume.rect.y;
         let direction = 1. - 2. * self.quick.mixer.progress().clamp(0., 1.);
@@ -490,15 +548,15 @@ impl Lab {
         self.targets.push((box_at(x, y, 52., 52.), Hit::Mixer));
         // Reveal the application tracks in the expanding volume capsule.
         // Each needs enough space for its icon before it can take a click.
-        for i in 2..COLORS.len() {
-            let Some(pose) = self.quick.mixer.motion.get(PANEL.rails[i].key) else {
+        for (i, row) in PANEL.rails.iter().enumerate().skip(2) {
+            let Some(pose) = self.quick.mixer.motion.get(row.key) else {
                 continue;
             };
-            let rail = self.quick.rail(i, self.layout, self.hidden);
+            let rail = within(panel, pose.rect);
             let room = pill.y + pill.height - rail.center().y;
             let opacity = ((room - 17.) / 20.).clamp(0., pose.opacity);
             if opacity >= 0.01 {
-                self.level(i, c, opacity);
+                self.level(i, rail, c, opacity);
             }
         }
     }
@@ -574,9 +632,18 @@ impl Lab {
             self.tile(i, ink, tile);
         }
         for i in 0..2 {
-            self.level(i, ink, 1.);
+            self.level(i, within(p, rail_box(i)), ink, 1.);
         }
-        self.mixer(volume, ink);
+        self.mixer(p, volume, ink);
+        // A small steady keyboard cue costs no additional optical plane.
+        // Only gamepad navigation animates the full lens.
+        if self.key_focus && self.focus.is_none() && !self.pad_focus && !self.auto {
+            let [cx, cy, _, h] = Quick::marker_target(self.quick.selected);
+            let baseline = cy + h * 0.5 - 9.;
+            if baseline < p.height - GUTTER {
+                ink.fill(box_at(p.x + cx, p.y + baseline, 24., 3.), 1.5, MINT);
+            }
+        }
         ink
     }
 }
@@ -956,6 +1023,34 @@ mod tests {
         assert!(!lab.quick.mixer.advance(0., true));
         assert_eq!(lab.quick.mixer.extent(), EXPANSION);
         assert!(lab.quick.mixer.motion.interactive(key));
+    }
+
+    #[test]
+    fn hidden_inspector_wraps_through_open_scope_and_keyboard_never_adds_a_lens() {
+        let mut lab = Lab::new((1500, 1075));
+        lab.activate(Hit::Tab(4));
+        lab.activate(Hit::Hide);
+        lab.activate(Hit::Mixer);
+        settle(&mut lab);
+        let down = |l: &mut Lab| assert!(View::keyboard(l, KeyCode::ArrowDown, false));
+        for hit in [Hit::Level(3), Hit::Level(4), Hit::Tile(0)] {
+            down(&mut lab);
+            assert_eq!(lab.quick.selected, hit);
+            assert_eq!(lab.focus, None);
+            assert!(lab.key_focus && !lab.pad_focus);
+            assert!(lab.draw("test").layers.is_empty());
+        }
+        lab.pad_command(Action::Up);
+        lab.update(1. / 60.);
+        assert!(lab.pad_focus && !lab.key_focus);
+        assert_eq!(lab.quick.selected, Hit::Level(4));
+        assert_eq!(lab.draw("test").layers.len(), 1);
+        lab.command(Action::Back);
+        assert_eq!(lab.quick.selected, Hit::Mixer);
+        down(&mut lab);
+        assert_eq!(lab.quick.selected, Hit::Tile(0));
+        lab.pointer_moved(Vec2::new(600., 450.));
+        assert!(!lab.key_focus && !lab.pad_focus);
     }
 
     #[test]

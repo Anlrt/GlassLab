@@ -307,6 +307,10 @@ impl View {
             return false;
         }
         l.pad_focus = false;
+        l.key_focus = matches!(
+            code,
+            ArrowUp | ArrowDown | ArrowLeft | ArrowRight | Enter | Escape
+        );
         if l.help {
             l.help = false;
             return true;
@@ -539,6 +543,7 @@ impl ApplicationHandler for App {
                     v.lab.cancel_drag();
                     v.lab.pointer_left();
                     v.lab.pad_focus = false;
+                    v.lab.key_focus = false;
                 }
                 if let Some(pad) = v.pad.as_mut() {
                     // Disarm on blur. Drain stale events and require a neutral

@@ -2,7 +2,7 @@
 #[path = "../../support/gamepad.rs"]
 mod gamepad;
 
-use super::{Event, Gpu, Settings, Studio, Vec2, layout, view};
+use super::{Event, Gpu, Settings, Source, Studio, Vec2, layout, view};
 use gamepad::{Action, Pad};
 use glass_lab::wgpu::{CurrentSurfaceTexture, Surface, SurfaceConfiguration};
 use std::{
@@ -32,18 +32,22 @@ fn keyboard(code: KeyCode, repeat: bool) -> Option<Action> {
 }
 
 // Both sources enter through one route. Only directional actions repeat.
-fn dispatch(settings: &mut Settings, action: Action) -> bool {
-    match action {
-        Action::Down => settings.navigate(1),
-        Action::Up => settings.navigate(-1),
-        Action::Left => settings.input(Event::Step(-1)),
-        Action::Right => settings.input(Event::Step(1)),
-        Action::South => settings.input(Event::Activate),
-        Action::East => {
-            settings.input(Event::Cancel);
-            settings.focus(None);
+fn dispatch(settings: &mut Settings, source: Source, action: Action) -> bool {
+    let event = match action {
+        Action::Down | Action::Up => {
+            settings.navigate(if action == Action::Down { 1 } else { -1 }, source);
+            return true;
         }
+        Action::Left => Event::Step(-1),
+        Action::Right => Event::Step(1),
+        Action::South => Event::Activate,
+        Action::East => Event::Cancel,
         _ => return false,
+    };
+    let events = settings.router.action(event, source, false);
+    settings.deliver(events);
+    if event == Event::Cancel {
+        settings.focus(None);
     }
     true
 }
@@ -207,7 +211,7 @@ impl ApplicationHandler for App {
                 view.cursor = None;
                 settings.input(Event::Cancel);
             }
-            WindowEvent::CursorMoved { position, .. } => {
+            WindowEvent::CursorMoved { position, .. } if view.focused && !view.occluded => {
                 let size = view.window.inner_size();
                 if size.width == 0 || size.height == 0 {
                     return;
@@ -222,7 +226,7 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 state,
                 ..
-            } => {
+            } if view.focused && !view.occluded => {
                 let Some(p) = view.cursor else { return };
                 settings.input(if state == ElementState::Pressed {
                     Event::Press(p)
@@ -230,14 +234,16 @@ impl ApplicationHandler for App {
                     Event::Release(p)
                 });
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+            WindowEvent::KeyboardInput { event, .. }
+                if view.focused && !view.occluded && event.state == ElementState::Pressed =>
+            {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
                 };
                 let Some(action) = keyboard(code, event.repeat) else {
                     return;
                 };
-                dispatch(settings, action);
+                dispatch(settings, Source::Keyboard, action);
             }
             WindowEvent::RedrawRequested => {
                 if let Err(e) = view.redraw(settings) {
@@ -260,8 +266,14 @@ impl ApplicationHandler for App {
         let now = Instant::now();
         if now >= next {
             let mut changed = false;
+            let connected = view.pad.connected();
             for action in view.pad.poll(true) {
-                changed |= dispatch(&mut self.settings, action);
+                changed |= dispatch(&mut self.settings, Source::Controller, action);
+            }
+            if connected && !view.pad.connected() {
+                let events = self.settings.router.disconnect(Source::Controller);
+                changed |= !events.is_empty();
+                self.settings.deliver(events);
             }
             if changed {
                 view.window.request_redraw();
@@ -298,8 +310,8 @@ mod tests {
             fn resumed(&mut self, el: &ActiveEventLoop) {
                 let mut settings = Settings::default();
                 let mut view = View::new(el, &mut settings).unwrap();
-                dispatch(&mut settings, Action::Down);
-                dispatch(&mut settings, Action::Right);
+                dispatch(&mut settings, Source::Keyboard, Action::Down);
+                dispatch(&mut settings, Source::Controller, Action::Right);
                 assert_eq!(settings.background.value(), 1);
                 view.redraw(&mut settings).unwrap();
                 view.gpu.wait();
@@ -335,19 +347,24 @@ mod tests {
         assert_eq!(keyboard(KeyCode::Space, true), None);
         assert_eq!(keyboard(KeyCode::Enter, true), None);
         assert_eq!(keyboard(KeyCode::ArrowRight, true), Some(Action::Right));
-        dispatch(&mut settings, Action::Down);
-        dispatch(&mut settings, Action::Right);
+        dispatch(&mut settings, Source::Keyboard, Action::Down);
+        dispatch(&mut settings, Source::Controller, Action::Right);
         assert_eq!(settings.background.value(), 1);
-        dispatch(&mut settings, Action::Left);
+        assert_eq!(settings.router.source(), Some(Source::Controller));
+        dispatch(&mut settings, Source::Keyboard, Action::Left);
         assert_eq!(settings.background.value(), 0);
         for _ in 0..3 {
-            dispatch(&mut settings, Action::Down);
+            dispatch(&mut settings, Source::Controller, Action::Down);
         }
-        dispatch(&mut settings, Action::South);
+        dispatch(&mut settings, Source::Controller, Action::South);
         assert!(settings.reduce.value());
-        assert!(!dispatch(&mut settings, Action::Move(0.1, 0.1)));
-        dispatch(&mut settings, Action::East);
-        assert!(settings.focus.is_none());
+        assert!(!dispatch(
+            &mut settings,
+            Source::Controller,
+            Action::Move(0.1, 0.1)
+        ));
+        dispatch(&mut settings, Source::Controller, Action::East);
+        assert!(settings.router.focused().is_none());
     }
 
     #[test]
@@ -357,9 +374,9 @@ mod tests {
         settings.input(Event::Press(p));
         settings.input(Event::Move(p + Vec2::X * 300.));
         assert_eq!(settings.depth.preview(), 80.);
-        dispatch(&mut settings, Action::East);
+        dispatch(&mut settings, Source::Controller, Action::East);
         assert_eq!(settings.depth.preview(), 47.);
         assert!(!settings.depth.pressed());
-        assert!(settings.focus.is_none());
+        assert!(settings.router.focused().is_none());
     }
 }

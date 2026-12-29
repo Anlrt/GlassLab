@@ -109,6 +109,19 @@ The [surface example](../examples/surfaces.rs) combines these techniques. The [i
 - `set_enabled(false)` cancels capture and clears focus. `set_reduced_motion(true)` removes interpolation while retaining the current choice. Use `Slider::step_in` to account for the actual rail length when animating a bank of vector sliders.
 - Redraw when an input changes the scene. After each tick paint even the final settled frame. Stop scheduling animation frames once all controls return false. A static layout can reuse its last drawing.
 
+## Routing a changing panel
+
+The optional [router](../src/routing.rs) works without a window or the drawing feature. [Glass Controls](../examples/controls.rs) uses it to dispatch to individual controls. The original single-control API remains available.
+
+1. Keep one `Router<K>` for one pointer and its focus context. Give each target a stable key. Publish the layout in navigation order through `update`. Higher z wins. When z is equal the last painted target wins.
+2. Register resting bounds for buttons and add `click()` to cancel release behind an overlay. A draggable target keeps capture beyond the viewport. Include an overhanging thumb with `lens()`. Use `enabled(false)` for a fading exit. Deliver cancellations to the old control before dropping it.
+3. Use `Target::space` to apply the panel offset once. For physical pixels use `Space::default().scaled(scale).translated(origin).clipped(viewport).translated(-scroll)`. For logical input omit the pixel scale. A clip stays fixed as its children scroll.
+4. Forward each pointer event through `route`. Deliver all returned key/event pairs in order to the matching control's `interact` method using local bounds. Handle events returned by `update` too, even if the pointer has stayed still. Only commit when the control reports a change.
+5. Use `navigate` for focus movement and `action(Event::Step(1), source, repeat)` for increasing the focused value. Set `scope(anchor)` on nested rows and `neighbor(direction, key)` at explicit entry and exit points. Closing the scope returns focus to its anchor. Keyboard focus can use a static indicator while controller focus uses an animated lens.
+6. Send `Cancel` on capture loss and `Focus(false)` on deactivation. Call `disconnect(Source::Controller)` when the controller goes away. Suppress inactive input and handle physical button repeat in the adapter.
+
+See [layout and keyed motion](layout.md) for sizing, transitions and optical groups.
+
 ## Optical passes and storage
 
 Import `Paint` for a single control's `draw` method. Pass a slice of non-overlapping siblings to `paint_controls` to paint all tracks, then the lenses, then foreground ink and focus. This lets several lenses sample the same backdrop. Use a separate batch for a foreground element that must refract its siblings. A panel with multiple peer lenses uses two planned passes including the base. This count differs from the number of GPU draw calls.
