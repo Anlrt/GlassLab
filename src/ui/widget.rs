@@ -25,6 +25,13 @@ macro_rules! widgets {
         impl Widget<'_> {
             pub(super) fn pressed(&self)->bool {match self { $(Self::$kind(c)=>c.pressed()),* }}
             pub(super) fn enabled(&self)->bool {match self { $(Self::$kind(c)=>c.enabled()),* }}
+            pub(super) fn settle(&mut self) {
+                match self { $(Self::$kind(c)=>{
+                    let reduced=c.reduced_motion();
+                    c.set_reduced_motion(true);
+                    if !reduced {c.set_reduced_motion(false);}
+                }),* }
+            }
             pub(super) fn configure(&mut self,enabled:bool,reduced:bool) {
                 match self { $(Self::$kind(c)=>{
                     c.set_enabled(enabled);

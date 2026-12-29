@@ -2,6 +2,7 @@
 
 mod draw;
 mod fluid;
+mod inspector;
 mod live;
 mod menu;
 mod model;

@@ -39,10 +39,11 @@ impl Lab {
         if self.hidden || self.help {
             return None;
         }
-        if self.tab_track().lens(&self.tab).contains(p) {
+        if self.tab_track().lens(self.tab()).contains(p) {
             return Some(Hit::Tab(self.active));
         }
-        if self.active != super::showcase::INDEX && self.mode_track().lens(&self.mode).contains(p) {
+        if self.active != super::showcase::INDEX && self.mode_track().lens(self.mode()).contains(p)
+        {
             return Some(Hit::Mode(self.profile.frosted));
         }
         None
@@ -67,21 +68,21 @@ mod tests {
     fn scene_grab_clamps_without_changing_scene_until_release() {
         let mut lab = setup();
         let track = lab.tab_track();
-        let start = track.lens(&lab.tab).rect;
+        let start = track.lens(lab.tab()).rect;
         lab.move_to(start.center() + Vec2::X * 32.);
         lab.press();
         lab.update(0.25);
-        let held = track.lens(&lab.tab).rect;
+        let held = track.lens(lab.tab()).rect;
         assert!(held.height > start.height * 1.50 && held.width > start.width * 1.37);
         lab.move_to(Vec2::new(track.center(3.35) + 32., 490.));
         lab.update(0.35);
-        assert!((lab.tab.position() - 3.35).abs() < 0.001);
+        assert!((lab.tab().position() - 3.35).abs() < 0.001);
         assert_eq!(lab.active, 0);
         lab.release();
         assert_eq!(lab.active, 3);
         lab.update(0.4);
         lab.update(0.4);
-        lab.move_to(track.lens(&lab.tab).rect.center());
+        lab.move_to(track.lens(lab.tab()).rect.center());
         lab.press();
         lab.move_to(Vec2::new(9000., 0.));
         lab.release();
@@ -128,7 +129,7 @@ mod tests {
     fn dragging_previews_material_and_cancel_preserves_both_presets() {
         let mut lab = setup();
         let track = lab.mode_track();
-        let start = track.lens(&lab.mode).rect.center();
+        let start = track.lens(lab.mode()).rect.center();
         let before = lab.profile;
         lab.move_to(start);
         lab.press();

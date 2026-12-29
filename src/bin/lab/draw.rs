@@ -243,6 +243,7 @@ impl Lab {
     pub fn draw(&mut self, api: &str) -> Drawing {
         let l = self.layout;
         let (w, h) = (l.w, l.h);
+        self.sync_editor();
         self.targets.clear();
         let show = self.active == super::showcase::INDEX;
         let extended = show || self.extended_nav;
@@ -269,7 +270,7 @@ impl Lab {
             let bar = box_at(cx, 59., 12. + span * count as f32, 62.);
             panel(s, bar, 31.);
             let tab = track.paint(
-                &self.tab,
+                self.tab(),
                 &mut f.underlay,
                 Ink(0x74dcea, 0.20),
                 self.layered,
@@ -280,17 +281,8 @@ impl Lab {
             // Refract a single run of ink. The accent follows the actual
             // contour even when it cuts through a glyph or a stroke.
             f.underlay.tint_through(&tab, MINT, |rail| {
-                for (i, (glyph, label, offset)) in [
-                    ("lens", "Линза", 31.),
-                    ("union", "Слияние", 42.),
-                    ("menu", "Меню", 31.),
-                    ("switch", "Тумблер", 43.),
-                    ("panel", "Панель", 35.),
-                    ("layers", "Слои", 26.),
-                ]
-                .into_iter()
-                .take(count)
-                .enumerate()
+                for (i, (glyph, label, offset)) in
+                    super::inspector::TABS.into_iter().take(count).enumerate()
                 {
                     let x = track.center(i as f32);
                     let start = x - offset;
@@ -543,14 +535,14 @@ impl Lab {
         let width = r.width - 56.;
         c.text("Материал", [x, y + 40.], 25., WHITE, true, 0.);
         let reset = self.layout.reset_bounds();
-        let face = self.reset_button.visual_rect(reset);
+        let face = self.editor.button(Hit::Reset).visual_rect(reset);
         icon(
             c,
             "reset",
             face.center().x,
             face.center().y,
             face.height * 0.5,
-            if self.reset_button.hovered() {
+            if self.editor.button(Hit::Reset).hovered() {
                 WHITE
             } else {
                 SOFT
@@ -560,12 +552,12 @@ impl Lab {
         let track = self.mode_track();
         let row = track.rect;
         rails.fill(row, 23., Ink(0x000b1d, 0.38));
-        let selected = track.paint(&self.mode, rails, Ink(0xb4e3ff, 0.18), self.layered);
+        let selected = track.paint(self.mode(), rails, Ink(0xb4e3ff, 0.18), self.layered);
         if self.layered {
             accents.add(selected);
         }
         rails.tint_through(&selected, MINT, |rails| {
-            for (i, label) in ["Прозрачный", "Матовый"].iter().enumerate() {
+            for (i, label) in super::inspector::MODES.iter().enumerate() {
                 let cx = track.center(i as f32);
                 rails.text(label, [cx, row.y + 22.], 16., MUTED, true, 0.5);
                 self.targets
@@ -635,14 +627,14 @@ impl Lab {
                 .push((b(x - 13., yy - 17., width + 26., 36.), Hit::Slider(i)));
         }
         let save = self.layout.save_bounds();
-        let face = self.save_button.visual_rect(save);
+        let face = self.editor.button(Hit::Save).visual_rect(save);
         let scale = face.height / save.height;
         c.fill(
             face,
             face.height * 0.5,
             if show_focus && self.focus == Some(6) {
                 WHITE
-            } else if self.save_button.hovered() {
+            } else if self.editor.button(Hit::Save).hovered() {
                 Ink(0xb4fff3, 1.)
             } else {
                 MINT

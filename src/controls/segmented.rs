@@ -128,6 +128,7 @@ impl SegmentTrack {
 #[derive(Clone, Copy, Debug)]
 pub struct SegmentedControl<'a> {
     labels: &'a [&'a str],
+    inset: Option<Vec2>,
     input: Interaction,
     motion: SegmentedMotion,
     #[cfg(feature = "drawing")]
@@ -140,6 +141,7 @@ impl<'a> SegmentedControl<'a> {
     }
     pub(crate) fn restyle(&mut self, next: Self) {
         self.labels = next.labels;
+        self.inset = next.inset;
         #[cfg(feature = "drawing")]
         {
             self.accent = next.accent;
@@ -150,6 +152,7 @@ impl<'a> SegmentedControl<'a> {
     pub fn new(labels: &'a [&'a str], selection: usize) -> Self {
         Self {
             labels,
+            inset: None,
             input: Interaction::default(),
             motion: SegmentedMotion::new(selection.min(labels.len().saturating_sub(1))),
             #[cfg(feature = "drawing")]
@@ -158,6 +161,12 @@ impl<'a> SegmentedControl<'a> {
     }
 
     control_input!();
+
+    /// Keep a host-painted track and the pointer lens on the same insets.
+    pub fn inset(mut self, inset: Vec2) -> Self {
+        self.inset = inset.is_finite().then(|| inset.max(Vec2::ZERO));
+        self
+    }
 
     /// Set the sRGB label color inside the moving lens (0xRRGGBB).
     #[cfg(feature = "drawing")]
@@ -205,7 +214,9 @@ impl<'a> SegmentedControl<'a> {
         SegmentTrack {
             rect: bounds,
             count,
-            inset: gap.min(cell * 0.1),
+            inset: self
+                .inset
+                .map_or_else(|| gap.min(cell * 0.1), |gap| gap.min(cell * 0.45)),
         }
     }
 

@@ -1,9 +1,10 @@
 use super::{fluid::Fluid, menu::MenuMotion, pad::Action, quick::Quick};
 use glass_lab::{
-    Profile, Reveal, SegmentedMotion,
-    controls::{Event, GlassSwitch, Slider, Surface},
-    fluid::{Droplet, substeps},
+    Profile, Reveal,
+    controls::{Event, GlassSwitch, Slider},
+    fluid::substeps,
     optics::{Animated, Glass, Rect, Shape, Spring, Vec2},
+    ui::Value,
     view::{OpticalModel, Size},
 };
 use std::io;
@@ -11,7 +12,7 @@ use std::io;
 pub const SCENES: usize = 6;
 #[cfg(test)]
 const TRAVEL: f32 = 120.;
-const KNOB: Vec2 = Vec2::new(31.68, 22.44);
+pub(super) const KNOB: Vec2 = Vec2::new(31.68, 22.44);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Hit {
@@ -98,13 +99,9 @@ pub struct Lab {
     pub morph: Animated,
     pub switch_mix: Animated,
     pub switch: GlassSwitch,
-    pub reset_button: Surface,
-    pub save_button: Surface,
+    pub(super) editor: super::inspector::Editor,
     menu_grab: Option<Vec2>,
-    pub knobs: [Droplet; 5],
-    slider_delta: [f32; 5],
     pub layered: bool,
-    pub grip: [Animated; 5],
     pub presets: [Profile; 2],
     pub auto: bool,
     pub frozen: bool,
@@ -114,8 +111,6 @@ pub struct Lab {
     pub menu: Reveal,
     pub menu_motion: MenuMotion,
     pub selected_paper: Option<u32>,
-    pub mode: SegmentedMotion,
-    pub tab: SegmentedMotion,
     pub pad_focus: bool,
     pub key_focus: bool,
     pub lens: [Animated; 2],
@@ -136,7 +131,7 @@ impl Lab {
     pub fn new(size: Size) -> Self {
         let layout = Layout::new(size);
         let at = |v| Animated::new(v, Spring::SNAPPY);
-        Self {
+        let mut lab = Self {
             layout,
             reference_layout: false,
             extended_nav: false,
@@ -152,13 +147,9 @@ impl Lab {
             morph: at(0.),
             switch_mix: at(0.),
             switch: GlassSwitch::new(true),
-            reset_button: Surface::flat().circle(),
-            save_button: Surface::flat(),
+            editor: Default::default(),
             menu_grab: None,
-            knobs: [Droplet::default(); 5],
-            slider_delta: [0.; 5],
             layered: true,
-            grip: [at(0.); 5],
             presets: [Profile::default(), Profile::matte()],
             auto: false,
             frozen: false,
@@ -168,8 +159,6 @@ impl Lab {
             menu: Reveal::default(),
             menu_motion: MenuMotion::default(),
             selected_paper: None,
-            mode: SegmentedMotion::new(0),
-            tab: SegmentedMotion::new(0),
             pad_focus: false,
             key_focus: false,
             lens: [at(layout.center.x), at(layout.center.y)],
@@ -185,12 +174,15 @@ impl Lab {
             fps: 0,
             fullscreen: false,
             pad: false,
-        }
+        };
+        lab.sync_editor();
+        lab
     }
     pub fn resize(&mut self, size: Size) {
         self.cancel_drag();
         self.pointer_left();
         self.layout = Layout::new(size);
+        self.sync_editor();
         self.center();
         self.targets.clear();
     }
@@ -223,15 +215,17 @@ impl Lab {
         }
     }
     pub fn set_profile(&mut self, p: Profile) {
-        self.slider_delta = [0.; 5];
+        if matches!(self.drag, Some((Hit::Slider(_) | Hit::Mode(_), _))) {
+            self.cancel_drag();
+        }
         self.frozen = false;
         self.presets[self.profile.frosted as usize] = self.profile;
         self.profile = p;
         self.presets[p.frosted as usize] = p;
-        self.mode.select(p.frosted as usize);
+        self.editor.profile(p);
     }
     pub fn values(&self) -> [f32; 5] {
-        Self::slider_values(self.profile.material())
+        Self::slider_values(self.preview_profile().material())
     }
 
     pub(super) fn slider_values(p: glass_lab::optics::Material) -> [f32; 5] {
@@ -258,28 +252,15 @@ impl Lab {
         )
     }
     pub(super) fn material_thumb(&self, i: usize, rail: Rect, value: f32) -> Rect {
-        let pressure = 1. + (2.8 / 11.) * self.grip[i].value;
-        let motion = self.knobs[i].sample();
-        let stretch = 1. + motion.strain.x + motion.flow.x.abs() * 0.6;
-        Slider::thumb_rect(
-            rail,
-            KNOB * pressure * Vec2::new(stretch, stretch.recip()),
-            value,
-        )
+        // The selected material can be between two presets. Use the same
+        // deformed thumb as input and anchor it at the visible fill boundary.
+        let thumb = self.editor.slider(i).thumb(rail).rect;
+        Slider::thumb_rect(rail, Vec2::new(thumb.width, thumb.height), value)
     }
     fn adjust(&mut self, i: usize, v: f32) {
         let v = v.clamp(0., 1.);
-        if !self.frozen {
-            self.slider_delta[i] += (v - self.values()[i]) * (self.material_rail(i).width - KNOB.x);
-        }
-        let p = &mut self.profile;
-        match i {
-            0 => p.refraction = v,
-            1 => p.depth = 1. + v * 79.,
-            2 => p.frost = v * 40.,
-            3 => p.dispersion = v,
-            _ => p.specular = v,
-        }
+        Self::write_parameter(&mut self.profile, i, v);
+        self.editor.set_parameter(i, v, self.frozen);
     }
     pub fn aim(&mut self, p: Vec2) {
         let pt = self.layout.clamp(p, self.hidden);
@@ -303,11 +284,11 @@ impl Lab {
         self.lens[1].animate_to(p.y, spring);
     }
     pub fn material(&self) -> glass_lab::optics::Material {
-        let mut m = self.profile.material();
+        let mut m = self.preview_profile().material();
         let other = self.presets[!self.profile.frosted as usize].material();
         // Preview the material continuously while dragging. The committed
         // profile, including its edited values, only changes on release.
-        let opacity = self.mode.position().clamp(0., 1.);
+        let opacity = self.mode().position().clamp(0., 1.);
         let t = (opacity - self.profile.frosted as u8 as f32).abs();
         let mix = |a: f32, b: f32| a + (b - a) * t;
         m.refraction = mix(m.refraction, other.refraction);
@@ -347,10 +328,10 @@ impl Lab {
             .rev()
             .find(|(r, h)| {
                 if matches!(h, Hit::Reset) {
-                    return self.reset_button.contains(*r, p);
+                    return self.editor.button(Hit::Reset).contains(*r, p);
                 }
                 if matches!(h, Hit::Save) {
-                    return self.save_button.contains(*r, p);
+                    return self.editor.button(Hit::Save).contains(*r, p);
                 }
                 if matches!(h, Hit::Tile(_)) {
                     return Glass::new(*r).contains(p);
@@ -405,7 +386,8 @@ impl Lab {
                 self.active = i;
                 self.merge
                     .animate_to(if i == 1 { 1. } else { 0. }, Spring::new(0.52, 0.22));
-                self.tab.select(i);
+                self.sync_editor();
+                self.editor.select_scene(i);
                 self.morph
                     .animate_to(if i == 2 { 1. } else { 0. }, Spring::new(0.49, 0.12));
                 self.switch_mix
@@ -509,14 +491,10 @@ impl Lab {
     // Both surfaces have stable hit regions. Only the surface that captured
     // the press can commit on release, even after moving over its neighbor.
     fn inspector_event(&mut self, event: Event) -> Option<Hit> {
-        let reset = self
-            .reset_button
-            .interact(self.layout.reset_bounds(), event);
-        let save = self.save_button.interact(self.layout.save_bounds(), event);
-        reset.map(|_| Hit::Reset).or(save.map(|_| Hit::Save))
+        self.editor.button_event(event)
     }
     fn inspector_pressed(&self) -> bool {
-        self.reset_button.pressed() || self.save_button.pressed()
+        self.editor.button_pressed()
     }
     pub fn cancel_drag(&mut self) {
         self.inspector_event(Event::Cancel);
@@ -527,8 +505,9 @@ impl Lab {
             }
             Some((Hit::Seek, _)) => self.showcase_cancel(),
             Some((Hit::Level(i), _)) => self.level_interact(i, Event::Cancel),
-            Some((Hit::Tab(_), _)) => self.tab.cancel(),
-            Some((Hit::Mode(_), _)) => self.mode.cancel(),
+            Some((h @ (Hit::Tab(_) | Hit::Mode(_) | Hit::Slider(_)), _)) => {
+                self.editor.event(h, Event::Cancel);
+            }
             _ => {}
         }
     }
@@ -547,18 +526,12 @@ impl Lab {
             }
             Some((Hit::Seek, _)) => self.showcase_release(),
             Some((Hit::Level(i), _)) => self.level_interact(i, Event::Release(self.cursor)),
-            Some((Hit::Tab(_), _)) => {
-                if let Some(i) = self.tab.release()
-                    && i != self.active
-                {
-                    self.activate(Hit::Tab(i));
-                }
-            }
-            Some((Hit::Mode(_), _)) => {
-                if let Some(i) = self.mode.release()
-                    && (i != 0) != self.profile.frosted
-                {
-                    self.activate(Hit::Mode(i != 0));
+            Some((h @ (Hit::Tab(_) | Hit::Mode(_) | Hit::Slider(_)), _)) => {
+                match (h, self.editor.event(h, Event::Release(self.cursor))) {
+                    (Hit::Tab(_), Some(Value::Index(i))) => self.activate(Hit::Tab(i)),
+                    (Hit::Mode(_), Some(Value::Index(i))) => self.activate(Hit::Mode(i != 0)),
+                    (Hit::Slider(i), Some(Value::Number(v))) => self.adjust(i, v),
+                    _ => {}
                 }
             }
             _ => {}
@@ -568,6 +541,10 @@ impl Lab {
         }
     }
     pub fn press(&mut self) {
+        if self.drag.is_some() {
+            return;
+        }
+        self.editor.cue(None);
         self.pad_focus = false;
         self.key_focus = false;
         if self.inspector_pressed() {
@@ -582,11 +559,7 @@ impl Lab {
             self.focus = None;
             self.frozen = false;
             self.drag = Some((hit, p));
-            match hit {
-                Hit::Tab(_) => self.tab.grab(self.tab_track().index(p.x)),
-                Hit::Mode(_) => self.mode.grab(self.mode_track().index(p.x)),
-                _ => unreachable!(),
-            }
+            self.editor.event(hit, Event::Press(p));
             return;
         }
         let h = self.hit(p);
@@ -630,10 +603,11 @@ impl Lab {
             }
             Some(hit @ Hit::Slider(i)) => {
                 let rail = self.material_rail(i);
-                let v = Self::slider_values(self.material())[i];
-                let (drag, value) = Slider::grab(rail, self.material_thumb(i, rail, v), v, p);
-                self.drag = Some((hit, drag));
-                self.adjust(i, value);
+                let pointer = Vec2::new(p.x.clamp(rail.x, rail.x + rail.width), p.y);
+                self.editor.event(hit, Event::Press(pointer));
+                if self.editor.slider(i).pressed() {
+                    self.drag = Some((hit, Vec2::ZERO));
+                }
             }
             Some(other) => self.activate(other),
             None if self.active == 2 => {
@@ -664,8 +638,8 @@ impl Lab {
                 lab.light.target,
                 lab.menu_motion.hovered,
                 lab.selected_paper,
-                lab.reset_button.hovered(),
-                lab.save_button.hovered(),
+                lab.editor.button(Hit::Reset).hovered(),
+                lab.editor.button(Hit::Save).hovered(),
             )
         };
         let before = state(self);
@@ -675,8 +649,9 @@ impl Lab {
 
     pub fn pointer_left(&mut self) -> bool {
         self.cursor_present = false;
-        let changed =
-            self.inspector_pressed() || self.reset_button.hovered() || self.save_button.hovered();
+        let changed = self.inspector_pressed()
+            || self.editor.button(Hit::Reset).hovered()
+            || self.editor.button(Hit::Save).hovered();
         self.inspector_event(Event::Cancel);
         self.menu_motion.hovered.take().is_some() || changed
     }
@@ -716,14 +691,11 @@ impl Lab {
         }
         if let Some((hit, offset)) = self.drag {
             match hit {
-                Hit::Tab(_) => {
-                    let track = self.tab_track();
-                    self.tab.drag_to(track.index(p.x), track.count);
+                Hit::Tab(_) | Hit::Mode(_) | Hit::Slider(_) => {
+                    self.editor.event(hit, Event::Move(p));
                 }
-                Hit::Mode(_) => self.mode.drag_to(self.mode_track().index(p.x), 2),
                 Hit::Seek => self.showcase_move(p),
                 Hit::Level(i) => self.level_interact(i, Event::Move(p)),
-                Hit::Slider(i) => self.adjust(i, (p.x - offset.x) / offset.y),
                 Hit::Lens => self.aim(p - offset),
                 Hit::Menu if self.menu_grab.is_none_or(|start| p.distance(start) >= 5.) => {
                     self.menu_grab = None;
@@ -874,13 +846,13 @@ impl Lab {
         }
     }
     fn pause(&mut self) {
-        self.slider_delta = [0.; 5];
+        self.editor.pause();
         self.frozen = true;
     }
 
     pub fn update(&mut self, dt: f32) -> bool {
         // Pausing an experiment must not strand the Save button mid-press.
-        (!self.frozen && self.advance(dt)) | self.reset_button.step(dt) | self.save_button.step(dt)
+        (!self.frozen && self.advance(dt)) | self.editor.feedback(dt)
     }
     fn advance(&mut self, dt: f32) -> bool {
         // The first redraw after sleep supplies a zero delta. Keep the
@@ -894,12 +866,11 @@ impl Lab {
         if self.active == 2 {
             self.refresh_menu_hover();
         }
-        let speed = std::mem::take(&mut self.slider_delta).map(|d| d / frame.max(0.0001));
         let mut moving = false;
         for (i, h) in substeps(frame).enumerate() {
             // Sample continuous targets at each midpoint, including at 30 Hz.
             let t = self.timer + (i as f64 + 0.5) * f64::from(h);
-            moving = self.tick(h, t as f32, &speed);
+            moving = self.tick(h, t as f32);
         }
         if self.auto {
             self.timer += f64::from(frame);
@@ -907,13 +878,13 @@ impl Lab {
         moving
     }
 
-    fn tick(&mut self, dt: f32, t: f32, speed: &[f32; 5]) -> bool {
+    fn tick(&mut self, dt: f32, t: f32) -> bool {
         if self.active == super::showcase::INDEX {
             return self
                 .show
                 .step(dt, self.auto, matches!(self.drag, Some((Hit::Seek, _))))
                 | self.light.step(dt)
-                | self.tab.step(dt);
+                | self.editor.advance(dt);
         }
         if self.auto {
             if self.active == 4 {
@@ -943,6 +914,8 @@ impl Lab {
         }
 
         let pressed = self.drag.map(|(hit, _)| hit);
+        self.editor
+            .cue(self.focus.filter(|_| self.pad_focus && !self.hidden));
         let old_velocity = Vec2::new(self.lens[0].velocity, self.lens[1].velocity);
         let mut moving = self.auto
             | (self.active == 4
@@ -956,8 +929,7 @@ impl Lab {
             | self.morph.step(dt)
             | self.switch_mix.step(dt)
             | self.menu.advance(dt)
-            | self.tab.step(dt)
-            | self.mode.step(dt)
+            | self.editor.advance(dt)
             | self.light.step(dt);
         let velocity =
             (old_velocity + Vec2::new(self.lens[0].velocity, self.lens[1].velocity)) * 0.5;
@@ -969,13 +941,6 @@ impl Lab {
             self.merge.value.max(0.),
             pressed,
         );
-        for (i, pulse) in self.grip.iter_mut().enumerate() {
-            let down = pressed == Some(Hit::Slider(i));
-            let focused = (self.pad_focus && self.focus == Some(i + 1)) || down;
-            pulse.animate_to(focused as u8 as f32, Spring::new(0.24, 0.38));
-            moving |= pulse.step(dt);
-            moving |= self.knobs[i].step(dt, KNOB, Vec2::X * speed[i], down as u8 as f32);
-        }
         moving
     }
 }
@@ -993,15 +958,15 @@ mod tests {
         lab.move_to(reset);
         lab.press();
         lab.update(1. / 60.);
-        assert!(lab.reset_button.pressure() > 0. && lab.profile.frosted);
+        assert!(lab.editor.button(Hit::Reset).pressure() > 0. && lab.profile.frosted);
         lab.move_to(Vec2::ZERO);
         lab.release();
         assert!(lab.profile.frosted);
         lab.move_to(save);
         lab.press();
-        assert!(lab.save_button.pressed());
+        assert!(lab.editor.button(Hit::Save).pressed());
         lab.activate(Hit::Hide);
-        assert!(!lab.save_button.pressed());
+        assert!(!lab.editor.button(Hit::Save).pressed());
         lab.release();
         assert!(lab.toast.is_empty());
 
@@ -1018,6 +983,28 @@ mod tests {
         lab.set_profile(Profile::matte());
         lab.release();
         assert!(lab.profile.frosted);
+    }
+
+    #[test]
+    fn parameter_preview_cancels_on_resize_and_keyboard_focus_does_not_cancel_a_new_drag() {
+        let mut lab = Lab::new((1600, 900));
+        lab.focus = Some(1);
+        lab.pad_focus = true;
+        lab.update(1. / 60.);
+        lab.draw("test");
+        let saved = lab.profile;
+        let rail = lab.material_rail(0);
+        lab.move_to(rail.center());
+        lab.press();
+        lab.update(1. / 60.);
+        assert!(lab.editor.slider(0).pressed());
+        assert_eq!(lab.profile, saved);
+        assert_eq!(lab.material().refraction, 0.5);
+        lab.resize((1920, 1080));
+        lab.release();
+        assert_eq!(lab.profile, saved);
+        assert_eq!(lab.material().refraction, saved.refraction);
+        assert!(!lab.editor.slider(0).pressed());
     }
 
     #[test]
@@ -1053,10 +1040,10 @@ mod tests {
         lab.adjust(0, 0.95);
         lab.command(Action::Freeze);
         lab.update(1. / 60.);
-        assert_eq!(lab.knobs[0].sample(), Default::default());
+        assert_eq!(lab.editor.slider(0).deformation(), Default::default());
         lab.adjust(0, 0.3);
         lab.update(1. / 60.);
-        assert!(lab.knobs[0].sample().flow.x < 0.);
+        assert!(lab.editor.slider(0).deformation().flow.x < 0.);
     }
 
     #[test]
@@ -1410,7 +1397,8 @@ mod tests {
             .0;
         lab.move_to(row.center());
         lab.press();
-        lab.drag = None;
+        assert_eq!(lab.profile.refraction, Profile::default().refraction);
+        lab.release();
         assert!((lab.profile.refraction - 0.5).abs() < 0.001);
         lab.activate(Hit::Mode(true));
         lab.activate(Hit::Mode(false));

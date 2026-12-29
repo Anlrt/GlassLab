@@ -268,6 +268,14 @@ impl<'a, K: Copy + Eq + Hash> Ui<'a, K> {
         }
     }
 
+    /// End transient animation without changing the model or the user's
+    /// reduced-motion preference. Useful for paused editors.
+    pub fn settle(&mut self, key: K) {
+        if let Some(&i) = self.index.get(&key) {
+            self.nodes[i].widget.settle();
+            self.dirty = true;
+        }
+    }
     /// Access an existing low-level control for specialized drawing.
     pub fn get<T: Component<'a>>(&self, key: K) -> Option<&T> {
         T::read(&self.nodes[*self.index.get(&key)?].widget)

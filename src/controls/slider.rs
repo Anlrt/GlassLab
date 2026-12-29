@@ -116,6 +116,7 @@ pub struct SliderControl<const GLASS: bool> {
     drop: Droplet,
     drag: Grip,
     thumb_size: Option<Vec2>,
+    direct: bool,
     track_height: Option<f32>,
     material: Material,
     accent: u32,
@@ -128,6 +129,7 @@ impl<const GLASS: bool> SliderControl<GLASS> {
     pub(crate) fn restyle(&mut self, next: Self) {
         self.scale = next.scale;
         self.thumb_size = next.thumb_size;
+        self.direct = next.direct;
         self.track_height = next.track_height;
         self.material = next.material;
         self.accent = next.accent;
@@ -159,6 +161,7 @@ impl<const GLASS: bool> SliderControl<GLASS> {
             drop: droplet::<GLASS>(),
             drag: Grip::default(),
             thumb_size: None,
+            direct: false,
             track_height: None,
             material,
             accent: 0x99ffed,
@@ -219,7 +222,11 @@ impl<const GLASS: bool> SliderControl<GLASS> {
 
     /// Animated position on the rail, normalized to 0..=1.
     pub fn fraction(&self) -> f32 {
-        self.position.value.clamp(0., 1.)
+        if self.direct {
+            self.scale.fraction(self.preview)
+        } else {
+            self.position.value.clamp(0., 1.)
+        }
     }
 
     /// Signed speed as a fraction of rail length per second.
@@ -276,6 +283,13 @@ impl GlassSlider {
 }
 
 impl Slider {
+    /// Keep the fill and thumb aligned with the live value in a parameter
+    /// editor. Deformation still responds to velocity and focus.
+    pub fn direct(mut self, enabled: bool) -> Self {
+        self.direct = enabled;
+        self
+    }
+
     /// Use the actual handle size and horizontal travel in logical points
     /// for the motion response. Call instead of [Self::step] when adjacent
     /// sliders have different lengths or the panel can be resized.
@@ -464,7 +478,7 @@ impl<const GLASS: bool> SliderControl<GLASS> {
                 || self.position.step(0.)
                 || self.drop.sample() != Deformation::default();
         }
-        let pressure = self.pressed() as u8 as f32;
+        let pressure = (self.pressed() || (self.direct && self.focused())) as u8 as f32;
         let mut moving = false;
         for h in substeps(dt) {
             moving = self.position.step(h);
