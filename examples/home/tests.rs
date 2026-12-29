@@ -1,0 +1,174 @@
+use super::*;
+use Input::*;
+
+fn settle(home: &mut Home) {
+    for _ in 0..180 {
+        if !home.step(1. / 60.) {
+            home.draw();
+            return;
+        }
+    }
+    panic!("still redrawing after three seconds");
+}
+
+fn click(home: &mut Home, p: Vec2) {
+    home.input(PointerMove(p));
+    home.input(PointerDown(p));
+    home.input(PointerUp(p));
+    settle(home);
+}
+fn header(home: &mut Home, a: Action) {
+    let p = home.header.bounds(a).unwrap().center();
+    click(home, p);
+}
+fn popup(home: &mut Home, a: Action) {
+    let r = home.overlay_target();
+    let p = home.popup.bounds(a).unwrap().center() + Vec2::new(r.x, r.y);
+    click(home, p);
+}
+
+#[test]
+fn directional_round_trip_preserves_each_selection_and_locks_dialog() {
+    let mut h = Home::new(1000);
+    h.input(Right);
+    h.input(Library);
+    h.input(Down);
+    let before = h.selected();
+    assert_eq!(before, Some(6));
+    h.input(Confirm);
+    settle(&mut h);
+    for input in [Next, Next, Prev, Audio, Library, Filter, Scroll(600.)] {
+        assert!(!h.input(input));
+        assert_eq!(h.selected(), before);
+        assert!(h.library && !h.filtered);
+        assert!(matches!(
+            h.popup.focused(),
+            Some(Action::Accept | Action::Dismiss)
+        ));
+    }
+    assert!(h.slide.open());
+    h.input(Back);
+    settle(&mut h);
+    assert_eq!(h.selected(), before);
+    h.input(Back);
+    assert!(!h.library);
+    assert_eq!(h.selected(), Some(1));
+    assert!(!h.input(Back));
+    assert_eq!(h.overlay, Some(Overlay::Quit));
+    h.input(Right);
+    assert!(h.input(Confirm));
+}
+
+#[test]
+fn pointer_round_trip_outside_press_never_clicks_through() {
+    let mut h = Home::new(50);
+    header(&mut h, Action::Library);
+    assert!(h.library);
+    let item = h.active().list.bounds(1).unwrap().center();
+    click(&mut h, item);
+    assert_eq!(h.overlay, Some(Overlay::Details(1)));
+    let pos = h.header.bounds(Action::Home).unwrap().center();
+    h.input(PointerDown(pos));
+    settle(&mut h);
+    h.input(PointerUp(pos));
+    assert!(h.library && h.overlay.is_none());
+    click(&mut h, item);
+    popup(&mut h, Action::Accept);
+    assert!(h.favorites[1]);
+    assert_eq!(h.selected(), Some(1));
+    header(&mut h, Action::Home);
+    assert!(!h.library);
+}
+
+#[test]
+fn disappearing_opener_has_safe_fallback_and_empty_filter_recovers() {
+    let mut h = Home::new(4);
+    h.input(Filter);
+    h.input(Confirm);
+    h.input(Right);
+    h.input(Confirm);
+    settle(&mut h);
+    assert_eq!(h.selected(), Some(3));
+    h.input(Confirm);
+    h.input(Right);
+    h.input(Confirm);
+    settle(&mut h);
+    assert_eq!(h.selected(), None);
+    assert_eq!(h.drawn, 0);
+    h.input(Confirm);
+    assert!(h.overlay.is_none());
+    h.input(Filter);
+    assert!(h.selected().is_some());
+    h.input(Confirm);
+    h.favorites.clear();
+    h.refresh_filter();
+    h.input(Back);
+    settle(&mut h);
+    assert_eq!(h.selected(), None);
+}
+
+#[test]
+fn interrupt_audio_then_resize_and_cancel_slider_capture() {
+    let mut h = Home::new(100);
+    h.input(Audio);
+    h.step(0.13);
+    let t = h.slide.progress();
+    h.input(Back);
+    assert_eq!(h.slide.progress(), t);
+    h.step(0.04);
+    let t = h.slide.progress();
+    h.input(Audio);
+    assert_eq!(h.slide.progress(), t);
+    h.resize((900, 800));
+    settle(&mut h);
+    let first = h.channels[0];
+    h.input(Right);
+    assert!(h.channels[0] > first);
+    let committed = h.channels[0];
+    let rect = h.overlay_target();
+    let p = h.popup.bounds(Action::Channel(0)).unwrap().center() + Vec2::new(rect.x, rect.y);
+    h.input(PointerDown(p));
+    h.input(PointerMove(p - Vec2::new(120., 0.)));
+    assert_eq!(h.popup.captured(), Some(Action::Channel(0)));
+    h.input(Cancel);
+    h.input(PointerUp(p));
+    assert_eq!(h.channels[0], committed);
+    assert!(h.popup.captured().is_none());
+    h.input(Back);
+    h.input(Reduce);
+    assert!(!h.step(0.));
+    assert!(h.overlay.is_none());
+    h.input(Audio);
+    settle(&mut h);
+    popup(&mut h, Action::Dismiss);
+    assert!(h.overlay.is_none());
+}
+
+#[test]
+fn grid_has_constant_work_under_scroll_and_no_drag_to_click() {
+    for n in [10, 100, 1000] {
+        let mut h = Home::new(n);
+        h.input(Library);
+        settle(&mut h);
+        let p = h.active().list.bounds(0).unwrap().center();
+        h.input(PointerDown(p));
+        h.input(PointerMove(p - Vec2::new(0., 900.)));
+        h.step(1. / 60.);
+        h.input(PointerUp(p));
+        assert!(h.overlay.is_none());
+        for _ in 0..80 {
+            h.input(Down);
+            h.step(1. / 60.);
+            h.draw();
+            assert!(h.drawn <= 24);
+            assert!(h.active().cells.len() <= 36);
+            assert_eq!(h.canvas.pass_count(), 2);
+        }
+        let focus = h.selected();
+        h.resize((1280, 920));
+        settle(&mut h);
+        assert_eq!(h.selected(), focus);
+        let l = &h.active().list;
+        assert_eq!(l.hit(l.bounds(focus.unwrap()).unwrap().center()), focus);
+    }
+}

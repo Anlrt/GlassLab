@@ -1,4 +1,4 @@
-# Windows PowerShell 5.1 and PowerShell 7. Run next to the three Glass Lab executables.
+# Windows PowerShell 5.1 and PowerShell 7. Run next to the Glass Lab executables.
 [CmdletBinding()]
 param([switch]$Quick, [switch]$Full)
 if ($Quick -and $Full) { throw 'Choose either -Quick or -Full.' }
@@ -132,6 +132,19 @@ try {
                 $null = Invoke-GlassTool $api 'GlassLab' '--smoke-recovery'
                 Write-CheckStatus "$api recovery OK"
             } catch { $failed = $true; Write-CheckStatus "$api recovery FAILED" }
+            try {
+                $dest = "$api-home"
+                $null = Invoke-GlassTool $api 'GlassHome' "--report $dest"
+                $rows = @(Import-Csv -LiteralPath (Join-Path $folder "$dest/home.csv"))
+                $grid = @($rows | Where-Object { $_.scene -eq 'library' })
+                if ($rows.Count -ne 6 -or ($grid.items -join ',') -ne '10,100,1000' -or
+                    @($rows | Where-Object { $_.backend -ne $api -or [int]$_.drawn_max -le 0 }).Count) {
+                    throw 'Invalid home report'
+                }
+                $files.Add("$dest/home.csv")
+                foreach ($image in 'home','library','dialog','audio') { Add-Preview "$dest/$image.png" }
+                Write-CheckStatus "$api home OK"
+            } catch { $failed = $true; Write-CheckStatus "$api home FAILED" }
         }
         if (!$preview) { $failed = $true; Write-CheckStatus 'No usable hardware backend' }
     }

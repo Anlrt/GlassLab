@@ -17,6 +17,10 @@ $run = '.\GlassLab-UI-<run-name>'
 
 The comparison command returns 1 when a metric crosses both tolerance thresholds. A warning here compares two APIs in the same build. Use matching APIs across two build folders for a version comparison.
 
+## Glass Home
+
+The default and full checks run `GlassHome.exe --report <backend>-home` on each available hardware backend. Each subfolder contains `home.png`, `library.png`, `dialog.png`, `audio.png` and `home.csv`. Compare grid rows with 10, 100 and 1,000 items at the same 1440 × 810 viewport. The first index build scales with item count. The visible range includes overscan. The drawn count excludes offscreen cards. The retained count covers the active collection. The timings are offscreen batch averages and exclude PNG encoding.
+
 ## Full hardware run
 
 Double-click `Test-GlassLab-Full.cmd` (equivalent to `Test-GlassLab-UI.ps1 -Full`) to include benchmarks, stress tests and one 48-second fullscreen session per usable backend in the same report. Stay on the target display, leave the window focused and keep the refresh rate fixed. Esc ends the current session early and marks the report incomplete. Use the same power mode and display settings for a second run. The older `Test-GlassLab.cmd` remains available for earlier workflows.

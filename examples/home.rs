@@ -1,0 +1,655 @@
+//! Offline controller-driven home screen and library using public Glass Lab APIs.
+#![cfg_attr(
+    all(windows, feature = "desktop", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+use glass_lab::{
+    Transition,
+    collection::{Cells, Collection, Layout},
+    controls::{Event, GlassButton, Slider},
+    optics::{Animated, Color, Glass, Material, Rect, Shape, Spring, Vec2},
+    routing::{Direction, Source},
+    ui::{Node, Phase, Ui, Value},
+    view::{Canvas, Composition, Drawing, Ink, Size},
+};
+use std::io;
+
+#[path = "home/art.rs"]
+mod art;
+#[path = "home/report.rs"]
+mod report;
+#[cfg(test)]
+#[path = "home/tests.rs"]
+mod tests;
+#[cfg(feature = "desktop")]
+#[path = "home/window.rs"]
+mod window;
+
+fn main() -> io::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    let mut home = Home::new(1_000);
+    while let Some(arg) = args.next() {
+        if arg == "--reduced-motion" {
+            home.input(Input::Reduce);
+        } else if arg == "--report" {
+            let folder = args
+                .next()
+                .ok_or_else(|| io::Error::other("Expected an output folder"))?;
+            return report::run(&mut home, std::path::Path::new(&folder));
+        } else {
+            return Err(io::Error::other("Use --reduced-motion or --report FOLDER"));
+        }
+    }
+    #[cfg(feature = "desktop")]
+    return window::run(home);
+    #[cfg(not(feature = "desktop"))]
+    Err(io::Error::other("Enable desktop or use --report FOLDER"))
+}
+
+const ACCENT: u32 = 0x9affec;
+const AUDIO_ROWS: [&str; 4] = ["Общая громкость", "Музыка", "Игры", "Голосовой чат"];
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+enum Input {
+    Left,
+    Right,
+    Up,
+    Down,
+    Confirm,
+    Back,
+    Audio,
+    Library,
+    Filter,
+    Reduce,
+    Next,
+    Prev,
+    PointerMove(Vec2),
+    PointerDown(Vec2),
+    PointerUp(Vec2),
+    Scroll(f32),
+    Cancel,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Action {
+    Home,
+    Library,
+    Audio,
+    Filter,
+    Details,
+    Dismiss,
+    Accept,
+    Channel(usize),
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Overlay {
+    Details(usize),
+    Quit,
+    Audio,
+}
+#[derive(Default)]
+struct Shelf {
+    list: Collection<usize>,
+    cells: Cells<usize, Animated>,
+}
+impl Shelf {
+    fn animate(&mut self, dt: f32, reduced: bool) -> bool {
+        let mut more = self.list.step(dt);
+        let focus = self.list.focused();
+        self.cells.sync(&self.list, |k| {
+            Animated::new(if focus == Some(k) { 1. } else { 0. }, Spring::SNAPPY)
+        });
+        for (id, motion) in self.cells.iter_mut() {
+            let target = if !self.list.is_dragging() && self.list.pressed() == Some(id) {
+                0.4
+            } else if focus == Some(id) {
+                1.
+            } else {
+                0.
+            };
+            if reduced {
+                motion.snap(target)
+            } else {
+                motion.animate_to(target, Spring::SNAPPY);
+                more |= motion.step(dt)
+            }
+        }
+        more
+    }
+}
+struct Home {
+    canvas: Composition,
+    size: Size,
+    shelves: [Shelf; 2],
+    library: bool,
+    favorites: Vec<bool>,
+    filtered: bool,
+    reduced: bool,
+    header: Ui<'static, Action>,
+    popup: Ui<'static, Action>,
+    overlay: Option<Overlay>,
+    slide: Transition,
+    page: Transition,
+    channels: [f32; 4],
+    dragging_shelf: bool,
+    scroll_point: Option<Vec2>,
+    drawn: usize,
+    controller: bool,
+    exit: bool,
+    was_favorite: bool,
+}
+fn inside(r: Rect, p: Vec2) -> bool {
+    p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height
+}
+fn button(
+    action: Action,
+    rect: Rect,
+    label: &'static str,
+    selected: bool,
+) -> Node<'static, Action> {
+    let mut material = Material::clear();
+    material.dim = 0.36;
+    material.tint = Some(
+        Color::hex(if selected { 0x0d767b } else { 0x0b1630 }).with_alpha(if selected {
+            0.62
+        } else {
+            0.55
+        }),
+    );
+    material.depth = 16.;
+    material.shadow.opacity = 0.1;
+    Node::new(
+        action,
+        rect,
+        GlassButton::new(label)
+            .material(material)
+            .accent(if selected { ACCENT } else { 0xf6faff }),
+    )
+}
+
+impl Home {
+    fn new(count: usize) -> Self {
+        let size = (1440, 810);
+        let mut h = Self {
+            canvas: Composition::new(size, 1.),
+            size,
+            shelves: Default::default(),
+            library: false,
+            favorites: (0..count).map(|id| matches!(id % 13, 0 | 3 | 5)).collect(),
+            filtered: false,
+            reduced: false,
+            header: Ui::default(),
+            popup: Ui::default(),
+            overlay: None,
+            slide: Transition::default(),
+            page: Transition::default(),
+            channels: [0.70, 0.55, 0.80, 0.40],
+            dragging_shelf: false,
+            scroll_point: None,
+            drawn: 0,
+            controller: false,
+            exit: false,
+            was_favorite: false,
+        };
+        h.shelves[0].list.set_items(0..count.min(16));
+        h.refresh_filter();
+        h.resize(size);
+        h
+    }
+    fn scale(&self) -> f32 {
+        (self.size.0 as f32 / 1136.)
+            .min(self.size.1 as f32 / 810.)
+            .max(0.001)
+    }
+    fn screen(&self) -> Rect {
+        let scale = self.scale();
+        Rect::new(
+            0.,
+            0.,
+            self.size.0 as f32 / scale,
+            self.size.1 as f32 / scale,
+        )
+    }
+    fn frame(&self) -> Rect {
+        let s = self.screen();
+        Rect::centered(
+            s.center(),
+            Vec2::new((s.width - 136.).min(1610.), s.height.min(1300.)),
+        )
+    }
+    fn active(&self) -> &Shelf {
+        &self.shelves[usize::from(self.library)]
+    }
+    fn active_mut(&mut self) -> &mut Shelf {
+        &mut self.shelves[usize::from(self.library)]
+    }
+    fn selected(&self) -> Option<usize> {
+        self.active().list.focused()
+    }
+    fn refresh_filter(&mut self) {
+        let f = &self.favorites;
+        self.shelves[1]
+            .list
+            .set_items((0..f.len()).filter(|&i| !self.filtered || f[i]));
+    }
+    fn resize(&mut self, size: Size) {
+        if size.0 == 0 || size.1 == 0 {
+            return;
+        }
+        self.size = size;
+        let r = self.frame();
+        let cols = ((r.width + 14.) / 216.).floor().max(3.) as usize;
+        self.shelves[0].list.set_layout(
+            Rect::new(r.x, r.y + r.height - 303., r.width, 218.),
+            Layout::carousel(245., 10.),
+        );
+        self.shelves[1].list.set_layout(
+            Rect::new(r.x, r.y + 194., r.width, r.height - 272.),
+            Layout::grid(cols, 181., 10.),
+        );
+        self.sync_header();
+        self.sync_popup();
+        self.step(0.);
+    }
+    fn sync_header(&mut self) {
+        use Action::*;
+        let r = self.frame();
+        let x = r.center().x;
+        let y = r.y + 34.;
+        let right = r.x + r.width;
+        let side = if self.library {
+            button(
+                Filter,
+                Rect::new(right - 208., r.y + 123., 202., 48.),
+                if self.filtered {
+                    "Показать все"
+                } else {
+                    "Избранное"
+                },
+                self.filtered,
+            )
+        } else {
+            button(
+                Details,
+                Rect::new(r.x + 6., r.y + 0.5 * (r.height - 810.) + 347., 212., 56.),
+                "Подробнее",
+                true,
+            )
+            .enabled(self.selected().is_some())
+        };
+        self.header.sync(
+            [
+                button(
+                    Home,
+                    Rect::new(x - 167., y, 144., 50.),
+                    "Главная",
+                    !self.library,
+                ),
+                button(
+                    Library,
+                    Rect::new(x - 11., y, 178., 50.),
+                    "Библиотека",
+                    self.library,
+                ),
+                button(
+                    Audio,
+                    Rect::new(right - 169., y, 163., 50.),
+                    "Звук",
+                    self.overlay == Some(Overlay::Audio) && self.slide.open(),
+                ),
+                side,
+            ],
+            self.reduced,
+        );
+    }
+    fn overlay_target(&self) -> Rect {
+        let r = self.frame();
+        if self.overlay == Some(Overlay::Audio) {
+            Rect::new(r.x + r.width - 480., r.y + 105., 474., 425.)
+        } else {
+            Rect::centered(r.center(), Vec2::new(562., 292.))
+        }
+    }
+    fn overlay_bounds(&self) -> Rect {
+        let end = self.overlay_target();
+        let from = if self.overlay == Some(Overlay::Audio) {
+            self.header.bounds(Action::Audio).unwrap()
+        } else {
+            Rect::centered(end.center(), Vec2::new(68., 42.))
+        };
+        self.slide.frame(from, end)
+    }
+    fn sync_popup(&mut self) {
+        use Action::*;
+        let Some(overlay) = self.overlay else { return };
+        // Keep controls in panel coordinates. Painting and picking share the
+        // animated origin, even when the host changes scale mid-gesture.
+        match overlay {
+            Overlay::Quit => self.popup.sync(
+                [
+                    button(Dismiss, Rect::new(40., 193., 220., 55.), "Отмена", false),
+                    button(Accept, Rect::new(280., 193., 242., 55.), "Выйти", true),
+                ],
+                self.reduced,
+            ),
+            Overlay::Details(id) => {
+                let label = if self.was_favorite {
+                    "Убрать из избранного"
+                } else {
+                    "В избранное"
+                };
+                self.popup.sync(
+                    [
+                        button(Dismiss, Rect::new(40., 193., 154., 55.), "Отмена", false),
+                        button(Accept, Rect::new(212., 193., 310., 55.), label, true)
+                            .enabled(self.favorites.get(id).is_some()),
+                    ],
+                    self.reduced,
+                );
+            }
+            Overlay::Audio => {
+                self.popup.sync(
+                    self.channels
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &v)| {
+                            Node::new(
+                                Channel(i),
+                                Rect::new(49., 118. + 76. * i as f32, 376., 34.),
+                                Slider::new(v).increment(0.05).accent(ACCENT),
+                            )
+                        })
+                        .chain([button(
+                            Dismiss,
+                            Rect::new(317., 22., 121., 43.),
+                            "Готово",
+                            true,
+                        )]),
+                    self.reduced,
+                );
+            }
+        }
+    }
+    fn cancel(&mut self) {
+        self.dragging_shelf = false;
+        self.active_mut().list.cancel();
+        self.popup.input(Event::Cancel);
+        self.header.input(Event::Cancel);
+        self.header.drain().for_each(drop);
+        self.popup.drain().for_each(drop);
+    }
+    fn show(&mut self, overlay: Overlay) {
+        self.cancel();
+        if let Overlay::Details(id) = overlay {
+            self.was_favorite = self.favorites.get(id) == Some(&true);
+        }
+        self.overlay = Some(overlay);
+        self.slide.set(true);
+        self.sync_header();
+        self.sync_popup();
+        self.popup.focus(Some(match overlay {
+            Overlay::Audio => Action::Channel(0),
+            _ => Action::Dismiss,
+        }));
+        if self.reduced {
+            self.slide.settle()
+        }
+    }
+    fn dismiss(&mut self) {
+        self.cancel();
+        self.slide.set(false);
+        if self.reduced {
+            self.slide.settle();
+            self.overlay = None;
+        }
+        self.sync_header();
+    }
+    fn switch(&mut self, library: bool) {
+        self.cancel();
+        self.library = library;
+        self.page.set(library);
+        if self.reduced {
+            self.page.settle();
+        }
+        self.sync_header();
+    }
+    fn activate(&mut self, a: Action) {
+        use Action::*;
+        match a {
+            Home => self.switch(false),
+            Library => self.switch(true),
+            Audio => self.show(Overlay::Audio),
+            Details => {
+                if let Some(id) = self.selected() {
+                    self.show(Overlay::Details(id))
+                }
+            }
+            Dismiss => self.dismiss(),
+            Accept if self.overlay == Some(Overlay::Quit) => self.exit = true,
+            Accept => {
+                if let Some(Overlay::Details(id)) = self.overlay {
+                    if let Some(flag) = self.favorites.get_mut(id) {
+                        *flag = !*flag;
+                        self.refresh_filter();
+                    }
+                    self.dismiss();
+                }
+            }
+            Filter => {
+                self.cancel();
+                self.filtered = !self.filtered;
+                self.refresh_filter();
+                self.sync_header();
+            }
+            Channel(_) => {}
+        }
+    }
+    fn flush(&mut self) {
+        let ui = if self.overlay.is_some() {
+            &mut self.popup
+        } else {
+            &mut self.header
+        };
+        let mut action = None;
+        for c in ui.drain().filter(|c| c.phase == Phase::Commit) {
+            match (c.key, c.value) {
+                (Action::Channel(i), Value::Number(v)) => self.channels[i] = v,
+                (a, Value::Action) => action = Some(a),
+                _ => {}
+            }
+        }
+        if let Some(a) = action {
+            self.activate(a);
+        }
+    }
+    fn controls_visible(&self) -> bool {
+        let r = self.overlay_bounds();
+        let target = self.overlay_target();
+        r.width >= target.width - 36. && r.height >= target.height - 32.
+    }
+    fn popup_input(&mut self, input: Input) {
+        use Input::*;
+        let audio = self.overlay == Some(Overlay::Audio);
+        if !self.slide.open() {
+            // Swallow releases on the outgoing layer. Reversing via its shortcut
+            // is allowed without retargeting the previous click.
+            if audio && input == Audio {
+                self.show(Overlay::Audio)
+            }
+            return;
+        }
+        let source = if self.controller {
+            Source::Controller
+        } else {
+            Source::Keyboard
+        };
+        let ui = &mut self.popup;
+        match input {
+            Back => {
+                self.dismiss();
+                return;
+            }
+            Audio if audio => {
+                self.dismiss();
+                return;
+            }
+            Left | Right if matches!(ui.focused(), Some(Action::Channel(_))) => ui.action(
+                Event::Step(if input == Left { -1 } else { 1 }),
+                source,
+                true,
+            ),
+            Left | Up | Prev | Right | Down | Next => {
+                let prev = matches!(input, Left | Up | Prev);
+                let len = if audio { 5 } else { 2 };
+                let at = match ui.focused() {
+                    Some(Action::Channel(i)) => i,
+                    Some(Action::Dismiss) if audio => 4,
+                    Some(Action::Accept) => 1,
+                    _ => 0,
+                };
+                let next = if prev {
+                    (at + len - 1) % len
+                } else {
+                    (at + 1) % len
+                };
+                ui.focus(Some(match (audio, next) {
+                    (true, 4) | (false, 0) => Action::Dismiss,
+                    (true, i) => Action::Channel(i),
+                    _ => Action::Accept,
+                }));
+            }
+            Confirm if audio && matches!(ui.focused(), Some(Action::Channel(_))) => {
+                self.dismiss();
+                return;
+            }
+            Confirm => ui.action(Event::Activate, source, false),
+            PointerDown(p) | PointerMove(p) | PointerUp(p) => {
+                let r = self.overlay_bounds();
+                if matches!(input, PointerDown(_)) && !self.controls_visible() {
+                    return;
+                }
+                if matches!(input, PointerDown(_)) && !inside(r, p) {
+                    self.dismiss();
+                    return;
+                }
+
+                let p = p - r.center()
+                    + 0.5 * Vec2::new(self.overlay_target().width, self.overlay_target().height);
+                self.popup.input(match input {
+                    PointerDown(_) => Event::Press(p),
+                    PointerUp(_) => Event::Release(p),
+                    _ => Event::Move(p),
+                });
+            }
+            _ => {}
+        }
+        self.flush()
+    }
+    fn input(&mut self, input: Input) -> bool {
+        use Input::*;
+        if !matches!(
+            input,
+            PointerMove(_) | PointerUp(_) | PointerDown(_) | Scroll(_)
+        ) {
+            self.scroll_point = None;
+        }
+        if input == Cancel {
+            self.cancel();
+            return false;
+        }
+        if input == Reduce {
+            self.reduced = !self.reduced;
+            for shelf in &mut self.shelves {
+                shelf.list.set_reduced_motion(self.reduced)
+            }
+            self.sync_header();
+            self.sync_popup();
+            self.step(0.);
+            return false;
+        }
+        if self.overlay.is_some() {
+            self.popup_input(input);
+            return self.exit;
+        }
+        match input {
+            Back if self.library => self.switch(false),
+            Back => self.show(Overlay::Quit),
+            Audio => self.activate(Action::Audio),
+            Library => self.switch(!self.library),
+            Filter => {
+                if !self.library {
+                    self.switch(true)
+                }
+                self.activate(Action::Filter)
+            }
+            Confirm => {
+                if let Some(key) = self.selected() {
+                    self.active_mut().list.focus(key);
+                    self.activate(Action::Details);
+                }
+            }
+            Up | Down if !self.library => self.switch(true),
+            Left | Right | Up | Down | Next | Prev => {
+                self.cancel();
+                self.active_mut().list.navigate(match input {
+                    Left => Direction::Left,
+                    Right => Direction::Right,
+                    Up => Direction::Up,
+                    Down => Direction::Down,
+                    Prev => Direction::Previous,
+                    _ => Direction::Next,
+                });
+            }
+            Scroll(delta) => {
+                self.active_mut().list.scroll_by(delta);
+            }
+            PointerDown(p) => {
+                self.scroll_point = Some(p);
+                if inside(self.active().list.viewport(), p) {
+                    self.dragging_shelf = true;
+                    self.active_mut().list.press(p);
+                } else {
+                    self.header.input(Event::Press(p));
+                }
+            }
+            PointerMove(p) => {
+                self.scroll_point = Some(p);
+                if self.dragging_shelf {
+                    self.active_mut().list.drag(p)
+                } else {
+                    self.header.input(Event::Move(p))
+                }
+            }
+            PointerUp(p) => {
+                if self.dragging_shelf {
+                    self.dragging_shelf = false;
+                    if let Some(id) = self.active_mut().list.release(p) {
+                        self.show(Overlay::Details(id));
+                        return false;
+                    }
+                } else {
+                    self.header.input(Event::Release(p))
+                }
+            }
+            Cancel | Reduce => unreachable!(),
+        }
+        self.flush();
+        false
+    }
+    fn step(&mut self, dt: f32) -> bool {
+        if self.reduced {
+            self.slide.settle();
+            self.page.settle();
+        }
+        let mut moving = self.header.step(dt) | self.page.advance(dt);
+        if self.overlay.is_some() {
+            let active = self.slide.advance(dt);
+            if !active && !self.slide.open() {
+                self.overlay = None
+            } else {
+                moving |= active | self.popup.step(dt);
+            }
+        }
+        let reduce = self.reduced;
+        moving | self.active_mut().animate(dt, reduce)
+    }
+}

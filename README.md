@@ -23,6 +23,12 @@ The first build downloads dependencies. Use `.\build.ps1 -Offline` once Cargo ha
 
 The app prefers hardware DirectX 12. To try Vulkan, set `$env:WGPU_BACKEND = 'vulkan'` in a separate PowerShell session before launching. The app renders in SDR using sRGB and the Windows Segoe UI font. The interface is currently in Russian.
 
+## Glass Home
+
+Open `dist\GlassHome.exe` to try the [standalone home screen](examples/home.rs). Navigate the carousel with the arrow keys or a controller. Press **L** for the 1,000-item library, **F** for favorites, **A** for the demo mixer and **F11** for fullscreen. The example runs offline and keeps all changes in memory.
+
+[Collection API and input guide](docs/collections.md) · [Home screen](docs/home.png) · [Timing results](docs/home-performance.md)
+
 ## Try the controls
 
 Open `dist\GlassControls.exe` to try the [standalone settings panel](examples/controls.rs). Change its depth, blur, wallpaper, light angle and dispersion. The controls affect the example only. Use the pointer, arrow keys or a gamepad D-pad. Enter or the south button confirms a choice. Escape or the east button cancels a drag. **Reduce motion** removes interpolation without changing the other values.

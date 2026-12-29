@@ -2,7 +2,13 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.5.9 · Unreleased
+## 0.6.0 · Unreleased
+
+- Added [virtualized collections](docs/collections.md) with stable selection, drag capture, filtering and bounded per-cell state. Nested canvas clips work with translated shapes, text and tint masks.
+- Added Glass Home, an offline example with a carousel, library, favorites, audio controls and confirmation dialogs. It supports mouse, keyboard and controller input.
+- Added four reference captures and six offscreen measurements per backend to the standard UI check. See [measurements and limitations](docs/home-performance.md).
+
+## 0.5.9
 
 - Added `--ui-review` for fixed menu reversal frames, nested fusion checks and mixer snapshots at three scales. The layout report measures value updates separately from idle frames.
 - Bundled offline Windows checks for paired control timings, both optical models and device recovery. The optional full run also collects stress reports and fullscreen frame pacing in one local ZIP.
