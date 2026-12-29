@@ -1,6 +1,8 @@
 //! Declare a screen from host values, retain motion by key and dispatch input once.
 //! Build on layout or model changes. Input is delivered between builds, never
 //! during painting. See the standalone example in examples/declarative.rs.
+mod form;
+pub use form::{Fields, Form, Slot};
 #[cfg(test)]
 mod tests;
 mod widget;

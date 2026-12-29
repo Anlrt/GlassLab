@@ -2,7 +2,12 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.5.5 · Unreleased
+## 0.5.6 · Unreleased
+
+- Added [Rust forms](docs/forms.md) with scoped keys, short typed bindings, controls, modifiers and nested rows, columns, overlays and spacers. Bindings borrow the model only during declaration.
+- Added dynamic layout with reusable output storage and intrinsic measurement. Explicit controls, routing and fixed arrays remain available.
+
+## 0.5.5
 
 - Added a declarative Rust API for eight control types. `Ui` retains gestures and motion by key, separates previews from commits and cancellations, and works without desktop features.
 - Migrated Glass Controls, Quick Settings, Menu, Layers, the inspector and both selector strips. A cancelled parameter drag now restores the saved value. Custom optics still use the public drawing primitives.

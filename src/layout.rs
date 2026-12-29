@@ -198,7 +198,50 @@ impl Layout {
         self.align = [x, y];
         self
     }
+
+    /// Preferred extent of the children before flexible space is distributed.
+    pub fn measure(self, children: impl IntoIterator<Item = Vec2>) -> Vec2 {
+        let [left, top, right, bottom] = self.padding;
+        let mut size = Vec2::ZERO;
+        for (i, child) in children.into_iter().enumerate() {
+            let child = child.max(Vec2::ZERO);
+            let gap = if i == 0 { 0. } else { self.gap };
+            size = match self.flow {
+                Flow::Row => Vec2::new(size.x + gap + child.x, size.y.max(child.y)),
+                Flow::Column => Vec2::new(size.x.max(child.x), size.y + gap + child.y),
+                Flow::Overlay => size.max(child),
+            };
+        }
+        size + Vec2::new(left + right, top + bottom)
+    }
+
     pub fn place<const N: usize>(self, parent: Placed, items: [Item; N]) -> [Placed; N] {
+        let mut output = [parent; N];
+        self.place_slice(parent, &items, &mut output);
+        output
+    }
+
+    /// Like [Self::place], with a runtime child count and reusable output.
+    /// Writes each slot in source order without allocating, including for an
+    /// empty group. The previous contents of `output` are ignored.
+    ///
+    /// # Panics
+    /// Panics if the slice lengths differ. Debug builds also reject duplicate
+    /// sibling keys.
+    pub fn place_slice(self, parent: Placed, items: &[Item], output: &mut [Placed]) {
+        assert_eq!(items.len(), output.len(), "layout slice length mismatch");
+        #[cfg(debug_assertions)]
+        {
+            // Sort just the temporary keys before assigning any geometry.
+            for (slot, item) in output.iter_mut().zip(items) {
+                slot.key = item.id;
+            }
+            output.sort_unstable_by_key(|slot| slot.key.0);
+            debug_assert!(
+                output.windows(2).all(|pair| pair[0].key != pair[1].key),
+                "duplicate sibling layout key"
+            );
+        }
         let [x, y, right, bottom] = self.padding;
         let space = [
             (parent.rect.width - x - right).max(0.),
@@ -206,33 +249,36 @@ impl Layout {
         ];
         let stack = matches!(self.flow, Flow::Overlay);
         let axis = usize::from(matches!(self.flow, Flow::Column));
-        let mut sizes = items.map(|item| [item.size[0].fit(space[0]), item.size[1].fit(space[1])]);
         let mut cursor = 0.;
         if !stack {
-            let mut free = space[axis] - self.gap * N.saturating_sub(1) as f32;
-            let mut weights = items.map(|i| i.size[axis].weight);
-            for (s, item) in sizes.iter_mut().zip(&items) {
-                s[axis] = item.size[axis].min;
-                free -= s[axis];
+            let mut free = space[axis] - self.gap * items.len().saturating_sub(1) as f32;
+            // Use the unfinished local rect as scratch. Until packing, x is
+            // the active flex weight and width is the main-axis allocation.
+            for (slot, item) in output.iter_mut().zip(items) {
+                let length = item.size[axis];
+                slot.local.x = length.weight;
+                slot.local.width = length.min;
+                free -= length.min;
             }
             // Each extra iteration removes at least one capped child.
             while free > 0. {
-                let total = weights.iter().sum::<f32>();
+                let total = output.iter().map(|slot| slot.local.x).sum::<f32>();
                 if total <= 0. {
                     break;
                 }
                 let mut capped = false;
                 let unit = free / total;
-                for i in 0..N {
-                    if weights[i] == 0. {
+                for (slot, item) in output.iter_mut().zip(items) {
+                    let weight = &mut slot.local.x;
+                    if *weight == 0. {
                         continue;
                     }
-                    let limit = items[i].size[axis].max - sizes[i][axis];
-                    let share = unit * weights[i];
-                    sizes[i][axis] += share.min(limit);
+                    let limit = item.size[axis].max - slot.local.width;
+                    let share = unit * *weight;
+                    slot.local.width += share.min(limit);
                     free -= share.min(limit);
                     if limit <= share {
-                        weights[i] = 0.;
+                        *weight = 0.;
                         capped = true;
                     }
                 }
@@ -242,20 +288,19 @@ impl Layout {
             }
             cursor = self.align[axis].offset(free);
         }
-        std::array::from_fn(|i| {
-            let item = items[i];
-            debug_assert!(
-                !items[..i].iter().any(|s| s.id == item.id),
-                "duplicate sibling layout key"
-            );
-            let [w, h] = sizes[i];
+        for (slot, item) in output.iter_mut().zip(items) {
+            let mut size = [item.size[0].fit(space[0]), item.size[1].fit(space[1])];
+            if !stack {
+                size[axis] = slot.local.width;
+            }
+            let [w, h] = size;
             let mut pos = [
                 self.align[0].offset(space[0] - w),
                 self.align[1].offset(space[1] - h),
             ];
             if !stack {
                 pos[axis] = cursor;
-                cursor += sizes[i][axis] + self.gap;
+                cursor += size[axis] + self.gap;
             }
             let local = Rect::new(x + pos[0], y + pos[1], w, h);
             let rect = Rect::new(parent.rect.x + local.x, parent.rect.y + local.y, w, h);
@@ -266,14 +311,14 @@ impl Layout {
                     rect
                 }
             };
-            Placed {
+            *slot = Placed {
                 key: parent.key.join(item.id),
                 local,
                 rect,
                 hit: grow(item.margin),
                 visual: grow(item.overflow),
-            }
-        })
+            };
+        }
     }
 }
 
@@ -322,6 +367,63 @@ mod tests {
         assert_eq!(column(31.).map(|p| p.rect.y), [0., 22., 34., 51.]);
         assert_eq!(column(31.)[3].hit.height, 0.);
     }
+
+    #[test]
+    fn slices_redistribute_capped_space_and_replace_previous_geometry() {
+        let parent = Placed::root(Rect::new(12., 34., 160., 40.));
+        let items = [
+            Item::new(0).width(Length::fixed(20.)),
+            Item::new(1)
+                .width(Length::FILL.limits(10., 20.))
+                .height(Length::fixed(15.))
+                .hit_margin(1.)
+                .optical_overflow(2.),
+            Item::new(2).width(Length::flex(2.).limits(5., 120.)),
+        ];
+        let mut out = [parent; 3];
+        let row = Layout::row()
+            .gap(4.)
+            .padding(2.)
+            .align(Align::Start, Align::Center);
+        row.place_slice(parent, &items, &mut out);
+        assert_eq!(out.map(|p| p.rect.width), [20., 20., 108.]);
+        assert_eq!(out[1].rect, Rect::new(38., 46.5, 20., 15.));
+        assert_eq!(out[1].hit, Rect::new(37., 45.5, 22., 17.));
+        assert_eq!(out[1].visual, Rect::new(36., 44.5, 24., 19.));
+
+        let overlay = Layout::overlay().align(Align::End, Align::End);
+        overlay.place_slice(parent, &items, &mut out);
+        assert_eq!(out[1].local, Rect::new(140., 25., 20., 15.));
+        assert_eq!(out, overlay.place(parent, items));
+        row.place_slice(Placed::root(Rect::new(0., 0., 16., 40.)), &items, &mut out);
+        assert_eq!(out.map(|p| p.rect.width), [20., 10., 5.]);
+        assert_eq!(out[2].rect.x, 40.);
+    }
+
+    #[test]
+    fn slice_column_accepts_empty_and_large_runtime_counts() {
+        let parent = Placed::root(Rect::new(0., 0., 24., 16.));
+        let column = Layout::column().gap(1.);
+        column.place_slice(parent, &[], &mut []);
+        let items: Vec<_> = (0..4096)
+            .rev()
+            .map(|id| Item::new(id).height(Length::fixed(2.)))
+            .collect();
+        let mut output = vec![parent; items.len()];
+        column.place_slice(parent, &items, &mut output);
+        for (i, slot) in output.iter().enumerate() {
+            assert_eq!(slot.key, parent.key.child(4095 - i as i32));
+            assert_eq!(slot.rect, Rect::new(0., 3. * i as f32, 24., 2.));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "layout slice length mismatch")]
+    fn rejects_different_slice_lengths() {
+        let parent = Placed::root(Rect::new(0., 0., 2., 2.));
+        Layout::row().place_slice(parent, &[Item::new(3)], &mut []);
+    }
+
     #[cfg(debug_assertions)]
     #[test]
     #[should_panic(expected = "duplicate sibling")]

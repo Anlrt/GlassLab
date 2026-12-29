@@ -58,6 +58,8 @@ Quick Settings simulates system controls. Glass Lab leaves Windows settings unch
 
 ## Use the Rust library
 
+For settings screens, [Rust forms](docs/forms.md) provide typed bindings, automatic layout and chained modifiers. Run the [smallest example](examples/form.rs) with `cargo run --no-default-features --example form`.
+
 Start with the [declarative UI guide](docs/declarative.md) and [minimal host](examples/declarative.rs). The application stores committed values. Glass Lab retains capture, focus and spring motion under stable keys. Run `cargo run --no-default-features --example declarative` to try the host loop without a window or graphics device.
 
 For a project next to the `GlassLab` directory, add this dependency to `Cargo.toml`.

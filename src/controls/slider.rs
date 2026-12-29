@@ -95,7 +95,7 @@ fn droplet<const GLASS: bool>() -> Droplet {
     drop
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Grip {
     x: f32,
     travel: f32,
@@ -106,6 +106,7 @@ struct Grip {
 /// horizontal control, in local points. Their height is the default handle
 /// height. During a drag, [Self::preview] changes while [Self::value] remains
 /// committed. A release emits the changed value at most once.
+#[derive(Clone)]
 pub struct SliderControl<const GLASS: bool> {
     input: Interaction,
     scale: Scale,
