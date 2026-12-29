@@ -69,13 +69,13 @@ glass-lab = { path = "../GlassLab", default-features = false, features = ["drawi
 
 | Функции Cargo | Доступные компоненты |
 | --- | --- |
-| Без стандартных функций | Профиль материала (`Profile`), [`SegmentedMotion`](src/segment.rs), [переходы](src/transition.rs), [движение](src/fluid.rs), [оптика](src/optics.rs) и реэкспорт `wgpu` |
+| Без стандартных функций | [Декларативный API](docs/declarative.ru.md), элементы управления, компоновка, обработка ввода, профиль материала (`Profile`), [`SegmentedMotion`](src/segment.rs), [переходы](src/transition.rs), [движение](src/fluid.rs), [оптика](src/optics.rs) и реэкспорт `wgpu` |
 | `drawing` | `view::Composition`, `view::Compositor`, `view::Renderer`, `view::Studio`, холст, текст и сохранение в PNG |
 | `desktop` (по умолчанию) | `drawing`, оконное приложение на winit и ресурсы Windows. Обработка ввода SDL3 и XInput находится в приложении. |
 
 ### Интерактивные компоненты
 
-В модуле `glass_lab::controls` доступны `GlassSwitch`, `GlassSlider`, `Slider`, `SegmentedControl`, `GlassButton`, `GlassPanel`, `GlassMenu` и `GlassTile`. Для обработки ввода и анимаций достаточно отключить стандартные функции Cargo. Включите `drawing` для отрисовки через `Paint` и `paint_controls`. Последняя функция объединяет независимые элементы в общие проходы. Приложение определяет порядок фокуса и передаёт события.
+Через `Node::new` можно передать в `Ui` восемь типов элементов из `glass_lab::controls`. Это `GlassSwitch`, `GlassSlider`, `Slider`, `SegmentedControl`, `GlassButton`, `Surface`, `GlassMenu` и `GlassTile`. Контейнером служит `GlassPanel`. Приложение передаёт события и может поручить переключение фокуса библиотеке. Включите `drawing` для отрисовки через `Ui::paint` или прямые вызовы `Paint` и `paint_controls`. В обоих случаях независимые элементы используют общие проходы отрисовки.
 
 ```powershell
 cargo run --release --example controls

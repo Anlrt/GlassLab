@@ -130,6 +130,23 @@ Import `Paint` for a single control's `draw` method. Pass a slice of non-overlap
 
 ## Control benchmark
 
+### Comparing the two APIs in 0.5.5
+
+Run the [paired comparison](../tools/README.md#explicit-and-declarative-switches) with `--host-only` to measure work on the CPU. Both implementations build the same 1920 × 1080 scene. The explicit path changes each switch directly. The declarative path calls `Ui::sync` when the model changes, once every 12 steps. Both advance motion and rebuild the drawing on every step.
+
+The table gives the median of five run averages on a Ryzen 9 9900X in a release build. Each path warms up for 12 frames and measures 24. The test alternates execution order and checks values, motion, lens bounds and two planned passes outside the timer.
+
+| Switches | Explicit µs/frame | Declarative µs/frame | Difference µs/frame |
+| ---: | ---: | ---: | ---: |
+| 10 | 2.383 | 2.488 | +0.105 |
+| 50 | 11.762 | 12.371 | +0.609 |
+| 100 | 24.121 | 24.467 | +0.346 |
+| 500 | 117.000 | 122.154 | +5.154 |
+
+These short samples cover switch updates, simulation and composition. They exclude GPU work, presentation, pointer picking and initial allocation. The numbers depend on the frequency of model changes. To measure rendering too, run the GPU workload below with and without `--declarative` on the same adapter.
+
+### GPU workload and 0.5.0 baseline
+
 Use [the comparison script](../tools/README.md) with `-Controls` for host cost, total time and planned passes or with `-Display` for presentation intervals. New controls reports include the adapter, driver and workload. Keep the adjacent benchmark metadata when importing 0.5.0 reports.
 
 ```powershell

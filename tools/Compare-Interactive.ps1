@@ -33,11 +33,12 @@ function Read-ControlRun($File, $Samples, $Status, $Side) {
     $adapter = ([string]$rows[0].adapter).Trim()
     $driver = ([string]$rows[0].driver).Trim()
     $workload = $rows[0].workload
-    if ($backend -notin 'DX12','VULKAN') { throw "Invalid backend in $File" }
+    if ($backend -notin 'DX12','VULKAN','HOST') { throw "Invalid backend in $File" }
+    $hostOnly = $backend -eq 'HOST'
     if ($File.Name -match '^(\w+)-controls\.csv$' -and $Matches[1] -ne $backend) {
         throw "Backend mismatch in $File"
     }
-    if ($null -eq $workload) {
+    if ($null -eq $workload -and !$hostOnly) {
         # 0.5.0 printed only the backend. Use the same run's device metadata.
         $workload = 'switches-v1'
         foreach ($kind in 'bench','stress') {
@@ -53,27 +54,42 @@ function Read-ControlRun($File, $Samples, $Status, $Side) {
         }
         Write-Warning "$Side legacy $File uses $workload and sibling metadata where available."
     }
-    if (!$adapter -or !$driver) {
+    if (!$hostOnly -and (!$adapter -or !$driver)) {
         Add-ReportGap $Status "$Side adapter or driver unavailable in $File"
         if (!$adapter) { return }
     }
-    if ($workload -notmatch '^\S+$') { throw "Missing workload in $File" }
+    if (!$workload -or $workload -notmatch '^\S+$') { throw "Missing workload in $File" }
+    $wanted = if ($Side -eq 'baseline') { 'explicit' } else { 'declarative' }
+    $metrics = if ($hostOnly) { 'host_us','passes' } else { 'host_us','wall_ms','passes' }
     $seen = @{}
+    $counts = @{}
     foreach ($r in $rows) {
+        $mode = $r.implementation
+        # Original offscreen captures are always explicit.
+        if ($null -eq $mode -and !$hostOnly) { $mode = 'explicit' }
+        if ($mode -notin 'explicit','declarative') { throw "Invalid implementation in $File" }
+        if ($hostOnly -and ($r.wall_ms -or $adapter -or $driver)) { throw "Unexpected GPU data in $File" }
+        if ($ExplicitVsDeclarative -and $mode -ne $wanted) { continue }
         foreach ($field in 'width','height','controls','frames','passes') {
             if ($r.$field -notmatch '^[1-9]\d*$') { throw "Invalid $field in $File" }
         }
         foreach ($field in 'backend','adapter','driver','workload') {
             if ($r.$field -ne $rows[0].$field) { throw "Inconsistent $field in $File" }
         }
-        $key = "$backend $($r.width)x$($r.height) $workload controls=$($r.controls) frames=$($r.frames) | $adapter | $driver"
+        $key = "$backend $($r.width)x$($r.height) $workload controls=$($r.controls) frames=$($r.frames)"
+        if ($ExplicitVsDeclarative) { $key += ' explicit/declarative' }
+        elseif ($mode -eq 'declarative') { $key += ' declarative' }
+        if (!$hostOnly) { $key += " | $adapter | $driver" }
         if ($seen[$key]) { throw "Duplicate $key in $File" }
         $seen[$key] = $true
-        Add-InteractiveRow $Samples $key $r @('host_us','wall_ms','passes') $File
+        $counts[$mode] += @($r.controls)
+        Add-InteractiveRow $Samples $key $r $metrics $File
     }
     if ($workload -eq 'switches-v1') {
-        foreach ($count in 10,50,100,500) {
-            if ($rows.controls -notcontains "$count") { Add-ReportGap $Status "$Side missing controls=$count in $File" }
+        foreach ($mode in $counts.Keys) {
+            foreach ($count in 10,50,100,500) {
+                if ($counts[$mode] -notcontains "$count") { Add-ReportGap $Status "$Side missing controls=$count ($mode) in $File" }
+            }
         }
     }
 }
@@ -208,7 +224,7 @@ function Compare-InteractiveReports($Status) {
             }
             [string]::Format($invariant, '{0}={1}/{2}{3}', $field, $old, $new, $flag)
         }
-        $metric = if ($Controls) { 'wall_ms' } else { 'max_gap_ms' }
+        $metric = if ($Controls) { 'host_us' } else { 'max_gap_ms' }
         "$key | samples=$($a[$metric].Count)/$($b[$metric].Count) $($summary -join ' ')"
     }
     $note = if ($Controls) { "$($Status.Slow) regressions" } else { 'display summary only' }

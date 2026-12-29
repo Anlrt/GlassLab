@@ -2,7 +2,13 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.5.4 · Unreleased
+## 0.5.5 · Unreleased
+
+- Added a declarative Rust API for eight control types. `Ui` retains gestures and motion by key, separates previews from commits and cancellations, and works without desktop features.
+- Migrated Glass Controls, Quick Settings, Menu, Layers, the inspector and both selector strips. A cancelled parameter drag now restores the saved value. Custom optics still use the public drawing primitives.
+- Added a paired CPU comparison for 10 to 500 switches and an optional declarative path for the GPU benchmark. See the [usage guide](docs/declarative.md) and [measurements](docs/controls.md#control-benchmark).
+
+## 0.5.4
 
 - Added an optional input router with clipping, transformed hit areas, capture cancellation, directional focus, scopes and device-specific navigation.
 - Glass Controls now routes pointer and keyboard or controller events to individual targets. Quick Settings keeps keyboard focus separate from the moving gamepad lens.

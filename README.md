@@ -69,13 +69,13 @@ glass-lab = { path = "../GlassLab", default-features = false, features = ["drawi
 
 | Features | Available components |
 | --- | --- |
-| No default features | Material profiles (`Profile`), [`SegmentedMotion`](src/segment.rs), [transitions](src/transition.rs), [motion](src/fluid.rs), [optics](src/optics.rs) and a re-export of `wgpu` |
+| No default features | [Declarative UI](docs/declarative.md), controls, layout, input routing, material profiles (`Profile`), [`SegmentedMotion`](src/segment.rs), [transitions](src/transition.rs), [motion](src/fluid.rs), [optics](src/optics.rs) and a re-export of `wgpu` |
 | `drawing` | `view::Composition`, `view::Compositor`, `view::Renderer`, `view::Studio`, canvas, text and PNG capture |
 | `desktop` (default) | `drawing` plus the winit desktop app and Windows resources. SDL3 and XInput handling live in the app. |
 
 ### Interactive controls
 
-`glass_lab::controls` provides `GlassSwitch`, `GlassSlider`, `Slider`, `SegmentedControl`, `GlassButton`, `GlassPanel`, `GlassMenu` and `GlassTile`. Use the input and animation APIs without default features. Enable `drawing` for `Paint` and `paint_controls`. The latter batches independent controls so they share optical passes. The host owns focus traversal and event delivery.
+`Ui` accepts eight control types from `glass_lab::controls` through `Node::new`. These are `GlassSwitch`, `GlassSlider`, `Slider`, `SegmentedControl`, `GlassButton`, `Surface`, `GlassMenu` and `GlassTile`. Use `GlassPanel` as a container. The host forwards events and can delegate focus traversal to `Ui`. Enable `drawing` for `Ui::paint` or the explicit `Paint` and `paint_controls` APIs. Both paths batch independent controls into shared optical passes.
 
 ```powershell
 cargo run --release --example controls

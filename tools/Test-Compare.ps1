@@ -16,8 +16,9 @@ function Write-Fixture($Directory, $Lines, $Name = 'bench.csv') {
 }
 
 function Assert-Comparison($Label, $Expected, $Pattern, $Options = @{}) {
+    if (!$Options.ContainsKey('Baseline')) { $Options.Baseline = $before }
     if (!$Options.ContainsKey('Candidate')) { $Options.Candidate = $after }
-    $result = & $tool -Baseline $before @Options 2>&1 3>&1
+    $result = & $tool @Options 2>&1 3>&1
     $code = $LASTEXITCODE
     if ($code -ne $Expected -or ($result -join ' ') -notmatch $Pattern) {
         throw "$Label expected exit $Expected and '$Pattern', got $code. $result"
@@ -98,6 +99,33 @@ try {
     Write-Fixture $after 'dx12 controls exit=1' 'status.txt'
     Assert-Comparison 'Failed controls capture' 2 'failed or unsupported' $opts
 
+    $declarative = @("$($modern[0]),implementation") + @($modern[1..4] | ForEach-Object { "$_,declarative" })
+    Write-Fixture $after $declarative 'dx12-controls.csv'
+    Write-Fixture $after 'dx12 controls exit=0' 'status.txt'
+    Assert-Comparison 'Keep implementations separate by default' 2 'missing from' $opts
+    $opts.ExplicitVsDeclarative = $true
+    Assert-Comparison 'Legacy GPU versus declarative' 0 'explicit/declarative.*wall_ms=0.2/0.2' $opts
+    Write-Fixture $after ($declarative -replace 'Device A','Device B') 'dx12-controls.csv'
+    Assert-Comparison 'Cross-implementation adapter mismatch' 2 'missing from' $opts
+
+    $hostRows = @($declarative[0]) + @(10,50,100,500 | ForEach-Object {
+        "HOST,1920,1080,$_,2,24,10,,,,switches-v1,explicit"
+        "HOST,1920,1080,$_,2,24,35,,,,switches-v1,declarative"
+    })
+    Write-Fixture $before $hostRows 'host-controls.csv'
+    $paired = Join-Path $before 'host-controls.csv'
+    $opts = @{Controls=$true;Strict=$true;Baseline=$paired;Candidate=$paired}
+    Assert-Comparison 'Host paths stay independent across builds' 0 '8 configurations matched' $opts
+    $opts.ExplicitVsDeclarative = $true
+    Assert-Comparison 'Paired host comparison' 1 'HOST.*samples=1/1 host_us=10/35 SLOW passes=2/2 4 configurations matched' $opts
+    Write-Fixture $before $hostRows[0..7] 'host-controls.csv'
+    Assert-Comparison 'Incomplete declarative coverage' 2 'missing controls=500' $opts
+    Write-Fixture $before ($hostRows -replace '35,,,,','35,0.2,,,') 'host-controls.csv'
+    Assert-Comparison 'Host-only has no GPU wall time' 2 'Unexpected GPU data' $opts
+    Write-Fixture $before ($hostRows -replace 'declarative','invalid') 'host-controls.csv'
+    Assert-Comparison 'Invalid implementation' 2 'Invalid implementation' $opts
+    Assert-Comparison 'Flag requires Controls' 2 'requires -Controls' @{ExplicitVsDeclarative=$true}
+
     $head = '# Glass Lab 0.4.0 | DX12 | Device A | 60000 mHz'
     $columns = 'scene,auto,ui_visible,layered,focused,occluded,width,height,presents,max_gap_ms,max_encode_ms,p95_gap_ms,p99_gap_ms,interrupted,refresh_millihertz,mixer_open,optics'
     $sample = '6,true,true,true,true,false,1920,1080,60,18,3,16,17,false,60000,false,Enhanced'
@@ -116,7 +144,7 @@ try {
     # Delete only the generated fixture files. Never recursively delete a temp path.
     [array]::Reverse($dirs)
     foreach ($dir in $dirs) {
-        foreach ($name in 'bench.csv', 'gpu.csv', 'composition.csv', 'status.txt', 'results.txt', 'dx12-controls.csv', 'dx12-frames.csv') {
+        foreach ($name in 'bench.csv', 'gpu.csv', 'composition.csv', 'status.txt', 'results.txt', 'dx12-controls.csv', 'host-controls.csv', 'dx12-frames.csv') {
             $file = Join-Path $dir.FullName $name
             if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
         }

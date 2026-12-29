@@ -35,6 +35,29 @@ Both reports show baseline/candidate pairs. Failed runs, missing configurations 
 
 The report takes the maximum of interval peaks (`max_gap_ms`, `max_encode_ms`) and the median of each remaining interval statistic in milliseconds. Each p95/p99 describes one interval. The raw per-frame distribution is unavailable. Blank first-frame values and fields missing in older captures appear as `n/a` when only one side supplies them. A candidate-only re-entry remains visible even if the baseline never revisited that scene. Display summaries have no automatic slowdown threshold. For comparisons between different display sequences, omit `-Strict` and inspect the coverage warnings.
 
+## Explicit and declarative switches
+
+For a quick CPU comparison, save both paths in one CSV. Pass the file twice because `-ExplicitVsDeclarative` selects explicit rows from the baseline and declarative rows from the candidate. Without this flag, `-Controls` compares each implementation separately across builds. Older captures without an `implementation` column count as explicit.
+
+```powershell
+cargo run --release --no-default-features --features drawing --example control_stress -- --host-only |
+    Set-Content -Encoding UTF8 .\host-controls.csv
+.\tools\Compare-GlassLab.ps1 -Controls -ExplicitVsDeclarative -Strict -Baseline .\host-controls.csv -Candidate .\host-controls.csv
+```
+
+`--host-only` opens no window and creates no GPU device. Each path warms up for 12 frames and measures 24 frames at a simulated 60 Hz. Both reverse every 12 steps. The first path alternates so each goes first on one measured reversal. `host_us` includes the reversal, simulation and composition, with `Ui::sync` on reversals and initial setup outside the timer. The benchmark checks values, motion, lens rectangles and two planned passes after timing each frame. `HOST` rows leave adapter, driver and `wall_ms` blank. Keep CPU captures on the same machine and repeat short runs before drawing conclusions.
+
+For offscreen rendering, keep the same backend for both runs. The default executable keeps the original CSV format. `--declarative` adds the implementation column. Both warm up for 12 frames, then measure 80 with a GPU wait every four frames.
+
+```powershell
+$env:WGPU_BACKEND = 'dx12'
+cargo run --release --no-default-features --features drawing --example control_stress |
+    Set-Content -Encoding UTF8 .\explicit-dx12-controls.csv
+cargo run --release --no-default-features --features drawing --example control_stress -- --declarative |
+    Set-Content -Encoding UTF8 .\declarative-dx12-controls.csv
+.\tools\Compare-GlassLab.ps1 -Controls -ExplicitVsDeclarative -Strict -Baseline .\explicit-dx12-controls.csv -Candidate .\declarative-dx12-controls.csv
+```
+
 ## Exit codes
 
 Read `$LASTEXITCODE` immediately after the command. An automated check can propagate it with `exit $LASTEXITCODE`.

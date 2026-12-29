@@ -46,6 +46,12 @@ With feature `drawing`, use `ui.panel(group, bounds, GlassPanel::new(), |g| { ..
 
 `Node::new` accepts a switch, a vector or glass slider, a segmented control, menu, tile, button or custom `Surface`. Select `Surface::flat()`, `clear()`, `frosted()` or `new(material)`. With `paint_with` the foreground callback receives the key, canvas and compressed visual bounds. Hit bounds stay stable. To animate changes in layout feed `KeyedMotion::iter()` rectangles into nodes and gate exiting nodes with `input_enabled(motion.interactive(key))`. The host controls optical opacity.
 
+## What changed in the lab
+
+Glass Controls, Quick Settings, Menu, Layers, the inspector and both selector strips use the public API. The lab still paints its custom glass and controls its frame clock. During a drag, inspector parameters change the displayed material immediately. Releasing commits the value. Losing capture, resizing the window or hiding the inspector discards the preview. Replacing a menu under a stationary pointer updates the row highlight.
+
+The [paired CPU comparison](controls.md#comparing-the-two-apis-in-055) covers 10 to 500 switches. For animated scenes, keep keyed state between frames and rebuild declarations when the model or layout changes.
+
 ## Migrating an explicit control
 
 For a 0.5.0 switch keep the boolean in the model. Move `GlassSwitch::new(value).material(material)` into a node under a durable key. Replace its individual `interact` and `step` calls with the host loop above. Use `ui.get::<GlassSwitch>(key)` to read the current lens or deformation for a custom renderer. If a custom scene already picks objects and owns capture, route its events with `send(key, event)` instead of also calling `input`. The original explicit controls, composition and renderer APIs remain public.

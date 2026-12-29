@@ -9,7 +9,8 @@ param(
     [switch]$Strict,
     [switch]$Composition,
     [switch]$Controls,
-    [switch]$Display
+    [switch]$Display,
+    [switch]$ExplicitVsDeclarative
 )
 $ErrorActionPreference = 'Stop'
 $invariant = [Globalization.CultureInfo]::InvariantCulture
@@ -113,6 +114,7 @@ try {
     $percent = [decimal]::Parse($TolerancePercent, [Globalization.NumberStyles]::Float, $invariant)
     $absolute = [decimal]::Parse($ToleranceMs, [Globalization.NumberStyles]::Float, $invariant)
     if ($percent -lt 0 -or $absolute -lt 0) { throw 'Tolerances must be non-negative.' }
+    if ($ExplicitVsDeclarative -and !$Controls) { throw '-ExplicitVsDeclarative requires -Controls.' }
     if ($Controls -or $Display) {
         if ($Composition -or ($Controls -and $Display)) { throw 'Choose one report type.' }
         . (Join-Path $PSScriptRoot 'Compare-Interactive.ps1')
