@@ -8,24 +8,22 @@
 )]
 
 use Control::*;
+#[cfg(test)]
+use glass_lab::ui::Phase;
 use glass_lab::{
     Profile,
-    controls::{
-        GlassButton, GlassMenu, GlassPanel, GlassSlider, GlassSwitch, GlassTile, SegmentedControl,
-        Slider,
-    },
-    layout::{Align, Item, Layout, Length, Placed},
+    controls::{GlassPanel, GlassSlider, GlassTile, SegmentedControl, Slider},
+    layout::{Align, Key},
     optics::{Color, Rect, Vec2},
-    ui::{Node, Ui},
+    ui::Form,
     view::{self, Capture, Composition, Drawing, Gpu, Ink, Size, Studio},
 };
 use std::io;
 
 #[cfg(any(feature = "desktop", test))]
 use glass_lab::{
-    controls::Event,
+    controls::{Event, GlassMenu},
     routing::{Direction, Source},
-    ui::{Change, Phase, Value},
 };
 
 #[cfg(feature = "desktop")]
@@ -50,6 +48,12 @@ enum Control {
     Reset,
     Light,
     Dispersion,
+}
+
+impl Control {
+    fn key(self) -> Key {
+        Key::ROOT.child(self)
+    }
 }
 
 // Only committed values belong to the application.
@@ -77,7 +81,7 @@ impl Default for Preferences {
 
 struct Settings {
     prefs: Preferences,
-    ui: Ui<'static, Control>,
+    form: Form<'static>,
     scene: Composition,
 }
 
@@ -85,7 +89,7 @@ impl Default for Settings {
     fn default() -> Self {
         let mut settings = Self {
             prefs: Preferences::default(),
-            ui: Ui::default(),
+            form: Form::default(),
             scene: Composition::new((1, 1), 1.),
         };
         settings.sync();
@@ -96,53 +100,30 @@ impl Default for Settings {
 #[cfg(any(feature = "desktop", test))]
 impl Settings {
     fn apply_changes(&mut self) {
-        let prefs = &mut self.prefs;
-        let mut changed = false;
-        for Change { key, phase, value } in self.ui.drain() {
-            if phase != Phase::Commit {
-                continue;
-            }
-            match (key, value) {
-                (Background, Value::Index(i)) => prefs.background = i,
-                (Depth, Value::Number(x)) => prefs.depth = x,
-                (Frost, Value::Number(x)) => prefs.frost = x,
-                (Reduce, Value::Toggle(on)) => prefs.reduce = on,
-                (Light, Value::Index(i)) => prefs.light = i,
-                (Dispersion, Value::Toggle(on)) => prefs.dispersion = on,
-                (Reset, Value::Action) => {
-                    // Preserve the user's motion preference.
-                    *prefs = Preferences {
-                        reduce: prefs.reduce,
-                        ..Preferences::default()
-                    };
-                }
-                _ => unreachable!("unexpected value for {key:?}"),
-            }
-            changed = true;
-        }
-        if changed {
+        if self.form.has_commits() {
             self.sync();
         }
     }
 
     fn input(&mut self, event: Event) {
-        self.ui.input(event);
-        self.apply_changes();
+        if self.form.input(event) {
+            self.sync();
+        }
     }
 
     fn navigate(&mut self, direction: i32, source: Source) {
         // Walk the menu vertically. Leave at either end of the list.
-        let menu = self.ui.get::<GlassMenu>(Light).unwrap();
+        let menu = self.form.ui.get::<GlassMenu>(Light.key()).unwrap();
         if menu.focused() && (0..ANGLES.len() as i32).contains(&(menu.preview() as i32 + direction))
         {
-            self.ui.action(Event::Step(direction), source, false);
+            self.form.ui.action(Event::Step(direction), source, false);
         } else {
             let way = if direction < 0 {
                 Direction::Previous
             } else {
                 Direction::Next
             };
-            self.ui.navigate(way, source);
+            self.form.ui.navigate(way, source);
         }
         self.apply_changes();
     }
@@ -150,72 +131,78 @@ impl Settings {
 
 impl Settings {
     fn sync(&mut self) {
-        // Both columns use logical coordinates local to the panel.
-        let [background, _, depth, _, frost] = Layout::column().place(
-            Placed::root(Rect::new(40., 96., 472., 256.)),
-            [
-                Item::new(Background).height(Length::fixed(50.)),
-                Item::new("depth label").height(Length::fixed(65.)),
-                Item::new(Depth).height(Length::fixed(52.)),
-                Item::new("blur label").height(Length::fixed(67.)),
-                Item::new(Frost),
-            ],
-        );
-        let [light, dispersion] = Layout::column()
-            .gap(32.)
-            .align(Align::Center, Align::Start)
-            .place(
-                Placed::root(Rect::new(576., 86., 214., 346.)),
-                [
-                    Item::new(Light),
-                    Item::new(Dispersion).fixed(Vec2::new(210., 78.)),
-                ],
-            );
+        // A reset or motion change affects fields declared earlier. The
+        // second pass reads the final model without replaying the action.
+        if self.declare() {
+            self.declare();
+        }
+    }
 
-        let p = &self.prefs;
-        self.ui.sync(
-            [
-                Node::new(
-                    Background,
-                    background.rect,
-                    SegmentedControl::new(&["Aurora", "Sunset", "Grid"], p.background),
-                ),
-                Node::new(
-                    Depth,
-                    depth.rect,
-                    GlassSlider::new(p.depth).range(1.0..=80.).increment(1.),
-                ),
-                Node::new(
-                    Frost,
-                    frost.rect,
-                    Slider::new(p.frost)
-                        .range(0.0..=40.)
-                        .increment(1.)
-                        .accent(0x99ccff),
-                ),
-                Node::new(
-                    Reduce,
-                    Rect::new(418., 400., 90., 32.),
-                    GlassSwitch::new(p.reduce),
-                ),
-                Node::new(
-                    Reset,
-                    Rect::new(401., 27., 111., 44.),
-                    GlassButton::new("Reset").accent(0xa6fff0),
-                ),
-                Node::new(
-                    Light,
-                    light.rect,
-                    GlassMenu::new(&["−34°", "0°", "+45°", "+90°"], p.light),
-                ),
-                Node::new(
-                    Dispersion,
-                    dispersion.rect,
-                    GlassTile::new("Dispersion", p.dispersion).status("Off", "On"),
-                ),
-            ],
-            p.reduce,
-        );
+    fn declare(&mut self) -> bool {
+        let p = &mut self.prefs;
+        let reduce = p.reduce;
+        let mut reset = false;
+        self.form
+            .build(Rect::new(0., 0., PANEL.x, PANEL.y), reduce, |ui| {
+                // Preserve focus order independently of visual position.
+                ui.stack(|ui| {
+                    ui.column(|ui| {
+                        ui.key(Background.key())
+                            .segments(&["Aurora", "Sunset", "Grid"], &mut p.background);
+                        ui.spacer().height(65.);
+                        ui.key(Depth.key())
+                            .glass_slider("", &mut p.depth)
+                            .range(1.0..=80.)
+                            .increment(1.);
+                        ui.spacer().height(67.);
+                        ui.key(Frost.key())
+                            .slider("", &mut p.frost)
+                            .range(0.0..=40.)
+                            .increment(1.)
+                            .accent(0x99ccff)
+                            .height(22.);
+                        ui.spacer().height(48.);
+                        ui.row(|ui| {
+                            ui.key(Reduce.key()).toggle("", &mut p.reduce).fit();
+                        })
+                        .align(Align::End, Align::Center)
+                        .insets(0., 0., 4., 0.);
+                    })
+                    .gap(0.)
+                    .insets(40., 96., 312., 0.);
+                    ui.row(|ui| {
+                        reset = ui
+                            .key(Reset.key())
+                            .button("Reset")
+                            .accent(0xa6fff0)
+                            .size(111., 44.)
+                            .clicked();
+                    })
+                    .align(Align::End, Align::Center)
+                    .insets(40., 27., 312., 0.);
+                    ui.column(|ui| {
+                        ui.key(Light.key())
+                            .menu(&["−34°", "0°", "+45°", "+90°"], &mut p.light)
+                            .fill_height(1.);
+                        ui.key(Dispersion.key())
+                            .tile("Dispersion", &mut p.dispersion)
+                            .status("Off", "On")
+                            .size(210., 78.);
+                    })
+                    .gap(32.)
+                    .align(Align::Center, Align::Start)
+                    .insets(576., 86., 34., 48.)
+                    .fill();
+                })
+                .fill();
+            });
+        if reset {
+            *p = Preferences {
+                reduce: p.reduce,
+                ..Preferences::default()
+            };
+        }
+        reset || p.reduce != reduce
     }
 
     fn draw(&mut self, size: Size) -> &Drawing {
@@ -225,10 +212,14 @@ impl Settings {
         scene.set_light_angle(ANGLES[self.prefs.light]);
 
         // Read previews and animated positions directly from the live controls.
-        let depth = self.ui.get::<GlassSlider>(Depth).unwrap();
-        let frost = self.ui.get::<Slider>(Frost).unwrap();
-        let dispersion = self.ui.get::<GlassTile>(Dispersion).unwrap();
-        let background = self.ui.get::<SegmentedControl>(Background).unwrap();
+        let depth = self.form.ui.get::<GlassSlider>(Depth.key()).unwrap();
+        let frost = self.form.ui.get::<Slider>(Frost.key()).unwrap();
+        let dispersion = self.form.ui.get::<GlassTile>(Dispersion.key()).unwrap();
+        let background = self
+            .form
+            .ui
+            .get::<SegmentedControl>(Background.key())
+            .unwrap();
         scene.set_backdrop(background.preview() as u32);
         let mut material = Profile::matte().material();
         material.depth = 1. + 79. * depth.fraction();
@@ -237,7 +228,7 @@ impl Settings {
         material.dim = 0.31;
         material.tint = Some(Color::hex(0x091830).with_alpha(0.52));
         let panel = GlassPanel::new().radius(46.).material(material);
-        self.ui.panel(&mut scene.root(), rect, panel, |group| {
+        self.form.panel(&mut scene.root(), rect, panel, |group| {
             group.content(|c| {
                 let white = Ink(0xf4faff, 1.);
                 let soft = Ink(0xc0d4ef, 1.);
@@ -297,7 +288,7 @@ fn main() -> io::Result<()> {
         }
     }
     if let Some(path) = path {
-        settings.ui.step(0.);
+        settings.form.ui.step(0.);
         let gpu = Gpu::new(&view::instance(), None)?;
         let mut studio = Studio::new(&gpu.device, view::RGBA);
         let size = (1280, 800);
@@ -320,12 +311,17 @@ mod tests {
     #[test]
     fn menu_and_tile_reuse_a_frame_and_preserve_the_last_choice_on_blur() {
         let mut settings = Settings::default();
-        settings.ui.focus(Some(Light));
+        settings.form.ui.focus(Some(Light.key()));
         settings.navigate(1, Source::Keyboard);
         assert_eq!(
             (
                 settings.prefs.light,
-                settings.ui.get::<GlassMenu>(Light).unwrap().preview()
+                settings
+                    .form
+                    .ui
+                    .get::<GlassMenu>(Light.key())
+                    .unwrap()
+                    .preview()
             ),
             (0, 1)
         );
@@ -335,16 +331,21 @@ mod tests {
         assert_eq!(
             (
                 settings.prefs.light,
-                settings.ui.get::<GlassMenu>(Light).unwrap().preview()
+                settings
+                    .form
+                    .ui
+                    .get::<GlassMenu>(Light.key())
+                    .unwrap()
+                    .preview()
             ),
             (1, 1)
         );
         assert_eq!(settings.draw((960, 640)).scene.light_degrees, 0.);
-        let p = settings.ui.bounds(Dispersion).unwrap().center();
+        let p = settings.form.ui.bounds(Dispersion.key()).unwrap().center();
         settings.input(Event::Press(p));
         settings.input(Event::Release(p));
         assert!(!settings.prefs.dispersion);
-        settings.ui.focus(Some(Reset));
+        settings.form.ui.focus(Some(Reset.key()));
         settings.input(Event::Activate);
         assert_eq!(settings.draw((1280, 800)).scene.light_degrees, -34.);
         assert!(settings.prefs.dispersion);
@@ -356,70 +357,105 @@ mod tests {
         settings.navigate(1, Source::Keyboard);
         settings.input(Event::Step(1));
         assert_eq!(settings.prefs.background, 1);
-        let p = settings.ui.bounds(Depth).unwrap().center();
+        let p = settings.form.ui.bounds(Depth.key()).unwrap().center();
         settings.input(Event::Press(p));
         settings.input(Event::Move(p + Vec2::X * 300.));
         assert_eq!(
-            settings.ui.get::<GlassSlider>(Depth).unwrap().preview(),
+            settings
+                .form
+                .ui
+                .get::<GlassSlider>(Depth.key())
+                .unwrap()
+                .preview(),
             80.
         );
         settings.input(Event::Cancel);
         assert_eq!(
-            settings.ui.get::<GlassSlider>(Depth).unwrap().preview(),
+            settings
+                .form
+                .ui
+                .get::<GlassSlider>(Depth.key())
+                .unwrap()
+                .preview(),
             47.
         );
-        settings.ui.focus(Some(Reduce));
+        settings.form.ui.focus(Some(Reduce.key()));
         settings.input(Event::Activate);
         assert!(
             settings
+                .form
                 .ui
-                .get::<GlassSlider>(Depth)
+                .get::<GlassSlider>(Depth.key())
                 .unwrap()
                 .reduced_motion()
         );
-        settings.ui.focus(Some(Reset));
+        settings.form.ui.focus(Some(Reset.key()));
         settings.input(Event::Activate);
         assert_eq!(settings.prefs.background, 0);
         assert!(settings.prefs.reduce);
-        assert!(!settings.ui.step(0.016));
+        assert!(!settings.form.ui.step(0.016));
         assert!(settings.draw((960, 640)).is_layered());
     }
 
     #[test]
     fn captured_slider_crosses_the_menu_without_selecting_a_row() {
         let mut settings = Settings::default();
-        let p = settings.ui.bounds(Depth).unwrap().center();
-        let menu = settings.ui.bounds(Light).unwrap().center();
+        let p = settings.form.ui.bounds(Depth.key()).unwrap().center();
+        let menu = settings.form.ui.bounds(Light.key()).unwrap().center();
         settings.input(Event::Press(p));
         settings.input(Event::Move(menu));
-        assert_eq!(settings.ui.captured(), Some(Depth));
+        assert_eq!(settings.form.ui.captured(), Some(Depth.key()));
         assert_eq!(
-            settings.ui.get::<GlassSlider>(Depth).unwrap().preview(),
+            settings
+                .form
+                .ui
+                .get::<GlassSlider>(Depth.key())
+                .unwrap()
+                .preview(),
             80.
         );
-        assert_eq!(settings.ui.get::<GlassMenu>(Light).unwrap().preview(), 0);
+        assert_eq!(
+            settings
+                .form
+                .ui
+                .get::<GlassMenu>(Light.key())
+                .unwrap()
+                .preview(),
+            0
+        );
         settings.input(Event::Release(menu));
         assert_eq!(settings.prefs.depth, 80.);
         assert_eq!(settings.prefs.light, 0);
-        assert_eq!(settings.ui.hovered(), Some(Light));
-        assert_eq!(settings.ui.focused(), None);
+        assert_eq!(settings.form.ui.hovered(), Some(Light.key()));
+        assert_eq!(settings.form.ui.focused(), None);
         settings.navigate(1, Source::Controller);
-        assert_eq!(settings.ui.focused(), Some(Background));
+        assert_eq!(settings.form.ui.focused(), Some(Background.key()));
     }
 
     #[test]
     fn rebuild_preserves_focus_and_uncommitted_selection() {
         let mut settings = Settings::default();
-        settings.ui.focus(Some(Light));
+        settings.form.ui.focus(Some(Light.key()));
         settings.navigate(1, Source::Controller);
         settings.prefs.frost = 20.;
         settings.sync();
 
-        assert_eq!(settings.ui.focused(), Some(Light));
-        assert_eq!(settings.ui.source(), Some(Source::Controller));
-        assert_eq!(settings.ui.get::<GlassMenu>(Light).unwrap().preview(), 1);
+        assert_eq!(settings.form.ui.focused(), Some(Light.key()));
+        assert_eq!(settings.form.ui.source(), Some(Source::Controller));
+        assert_eq!(
+            settings
+                .form
+                .ui
+                .get::<GlassMenu>(Light.key())
+                .unwrap()
+                .preview(),
+            1
+        );
         assert_eq!(settings.prefs.light, 0);
-        assert_eq!(settings.ui.get::<Slider>(Frost).unwrap().value(), 20.);
+        assert_eq!(
+            settings.form.ui.get::<Slider>(Frost.key()).unwrap().value(),
+            20.
+        );
         settings.input(Event::Activate);
         assert_eq!(settings.prefs.light, 1);
     }
@@ -427,33 +463,39 @@ mod tests {
     #[test]
     fn host_reset_interrupts_drag_without_replaying_a_commit() {
         let mut settings = Settings::default();
-        settings.ui.focus(Some(Depth));
+        settings.form.ui.focus(Some(Depth.key()));
         settings.input(Event::Step(1));
         assert_eq!(settings.prefs.depth, 48.);
-        let p = settings.ui.bounds(Depth).unwrap().center();
+        let p = settings.form.ui.bounds(Depth.key()).unwrap().center();
         let end = p + Vec2::X * 300.;
         settings.input(Event::Press(p));
         settings.input(Event::Move(end));
         assert_eq!(
-            settings.ui.get::<GlassSlider>(Depth).unwrap().preview(),
+            settings
+                .form
+                .ui
+                .get::<GlassSlider>(Depth.key())
+                .unwrap()
+                .preview(),
             80.
         );
         assert_eq!(settings.prefs.depth, 48.);
 
         settings.prefs = Preferences::default();
         settings.sync();
-        assert_eq!(settings.ui.captured(), None);
-        let slider = settings.ui.get::<GlassSlider>(Depth).unwrap();
+        assert_eq!(settings.form.ui.captured(), None);
+        let slider = settings.form.ui.get::<GlassSlider>(Depth.key()).unwrap();
         assert!(!slider.pressed());
         assert_eq!(slider.preview(), 47.);
         assert!(
             settings
+                .form
                 .ui
                 .drain()
                 .all(|change| change.phase != Phase::Commit)
         );
         settings.input(Event::Release(end));
         assert_eq!(settings.prefs.depth, 47.);
-        assert!(settings.ui.drain().next().is_none());
+        assert!(settings.form.ui.drain().next().is_none());
     }
 }

@@ -633,7 +633,8 @@ impl<'a> Fields<'_, 'a> {
 #[cfg(feature = "drawing")]
 impl Form<'_> {
     pub fn paint(&self, layer: &mut crate::view::Group<'_>) {
-        self.paint_with(layer, |_, _, _| {});
+        self.paint_labels(layer);
+        self.ui.paint(layer);
     }
     /// Render custom surface content (such as icons) above the shared glass.
     pub fn paint_with(
@@ -641,6 +642,10 @@ impl Form<'_> {
         layer: &mut crate::view::Group<'_>,
         front: impl FnMut(Key, &mut crate::view::Canvas, Rect),
     ) {
+        self.paint_labels(layer);
+        self.ui.paint_with(layer, front);
+    }
+    fn paint_labels(&self, layer: &mut crate::view::Group<'_>) {
         use crate::view::Ink;
         layer.content(|c| {
             for cell in &self.cells {
@@ -674,7 +679,6 @@ impl Form<'_> {
                 );
             }
         });
-        self.ui.paint_with(layer, front);
     }
     /// Describe the form in panel-local coordinates, then paint within this panel.
     pub fn panel(

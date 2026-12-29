@@ -2,7 +2,12 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.5.6 · Unreleased
+## 0.5.7 · Unreleased
+
+- Migrated the seven Glass Controls fields to bound Rust forms. The example uses stable keys, shared layout and one-shot actions while keeping its custom painting and native input adapter.
+- Preserved the v0.5.5 settings preview pixel for pixel on DX12. Pointer previews and animation frames reuse the last declaration.
+
+## 0.5.6
 
 - Added [Rust forms](docs/forms.md) with scoped keys, short typed bindings, controls, modifiers and nested rows, columns, overlays and spacers. Bindings borrow the model only during declaration.
 - Added dynamic layout with reusable output storage and intrinsic measurement. Explicit controls, routing and fixed arrays remain available.

@@ -21,6 +21,8 @@ let save = form.build(Rect::new(0., 0., 560., 300.), false, |ui| {
 
 ## Host loop
 
+The [Glass Controls example](../examples/controls.rs) uses a form for the seven interactive fields and a custom panel for the material, labels and live numeric values. Reset and the motion switch affect earlier declarations, so the example builds one more time after these actions.
+
 1. Build on first use and after model, layout or language changes. The second argument enables reduced motion for the entire form. A subtree can opt out of animation with `.animated(false)`.
 2. Call `form.input(event)` once per input event. When it returns true, call the same build function to consume the commits. After `form.ui.action` or `navigate`, check `form.has_commits()`. These calls discard transient messages. Use `form.ui.get` for current previews or the [lower-level API](declarative.md) for an ordered event stream.
 3. Rebuild once more if an action changed fields already declared in the closure. A second build cannot repeat the click. Multiple activations queued together are counted by `commits()`. For a value binding the last commit wins. If the host changed the value before the build, the host wins.

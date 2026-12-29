@@ -44,9 +44,9 @@ fn dispatch(settings: &mut Settings, source: Source, action: Action) -> bool {
         Action::East => Event::Cancel,
         _ => return false,
     };
-    settings.ui.action(event, source, false);
+    settings.form.ui.action(event, source, false);
     if event == Event::Cancel {
-        settings.ui.focus(None);
+        settings.form.ui.focus(None);
     }
     settings.apply_changes();
     true
@@ -153,7 +153,7 @@ impl View {
         };
         let now = Instant::now();
         let dt = self.clock.map_or(0., |last| (now - last).as_secs_f32());
-        let moving = settings.ui.step(dt);
+        let moving = settings.form.ui.step(dt);
         self.clock = moving.then_some(now);
         let drawing = settings.draw((size.width, size.height));
         self.studio.draw(
@@ -271,8 +271,8 @@ impl ApplicationHandler for App {
                 changed |= dispatch(&mut self.settings, Source::Controller, action);
             }
             if connected && !view.pad.connected() {
-                changed |= self.settings.ui.source() == Some(Source::Controller);
-                self.settings.ui.disconnect(Source::Controller);
+                changed |= self.settings.form.ui.source() == Some(Source::Controller);
+                self.settings.form.ui.disconnect(Source::Controller);
                 self.settings.apply_changes();
             }
             if changed {
@@ -351,7 +351,7 @@ mod tests {
         dispatch(&mut settings, Source::Keyboard, Action::Down);
         dispatch(&mut settings, Source::Controller, Action::Right);
         assert_eq!(settings.prefs.background, 1);
-        assert_eq!(settings.ui.source(), Some(Source::Controller));
+        assert_eq!(settings.form.ui.source(), Some(Source::Controller));
         dispatch(&mut settings, Source::Keyboard, Action::Left);
         assert_eq!(settings.prefs.background, 0);
         for _ in 0..3 {
@@ -365,25 +365,42 @@ mod tests {
             Action::Move(0.1, 0.1)
         ));
         dispatch(&mut settings, Source::Controller, Action::East);
-        assert!(settings.ui.focused().is_none());
+        assert!(settings.form.ui.focused().is_none());
     }
 
     #[test]
     fn back_cancels_an_active_pointer_drag() {
         let mut settings = Settings::default();
-        let p = settings.ui.bounds(Depth).unwrap().center();
+        let p = settings.form.ui.bounds(Depth.key()).unwrap().center();
         settings.input(Event::Press(p));
         settings.input(Event::Move(p + Vec2::X * 300.));
         assert_eq!(
-            settings.ui.get::<GlassSlider>(Depth).unwrap().preview(),
+            settings
+                .form
+                .ui
+                .get::<GlassSlider>(Depth.key())
+                .unwrap()
+                .preview(),
             80.
         );
         dispatch(&mut settings, Source::Controller, Action::East);
         assert_eq!(
-            settings.ui.get::<GlassSlider>(Depth).unwrap().preview(),
+            settings
+                .form
+                .ui
+                .get::<GlassSlider>(Depth.key())
+                .unwrap()
+                .preview(),
             47.
         );
-        assert!(!settings.ui.get::<GlassSlider>(Depth).unwrap().pressed());
-        assert!(settings.ui.focused().is_none());
+        assert!(
+            !settings
+                .form
+                .ui
+                .get::<GlassSlider>(Depth.key())
+                .unwrap()
+                .pressed()
+        );
+        assert!(settings.form.ui.focused().is_none());
     }
 }
