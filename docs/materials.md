@@ -2,6 +2,19 @@
 
 [Русский](materials.ru.md) · [Control API](controls.md)
 
+## Nested corners
+
+```rust
+use glass_lab::optics::{Corner, Glass, Rect, Shape};
+let guide = Glass::new(Rect::new(20., 20., 610., 850.)).shape(Shape::Rounded(140.));
+let shell = guide.outset(20., Corner::Continuous);
+let content = shell.inset(20., Corner::Rounded);
+```
+
+Spacing is in logical points before deformation. The renderer uses the same derived shape for drawing and hit testing. The fit matches the straight edges and the diagonal tangent where the corner fits. A continuous corner has a different curvature from a circular guide, so the gap varies slightly between those tangents. The short side limits the extent. The [study](../examples/study/scene.rs) uses one guide radius and one spacing for both mirrored panels.
+
+## Choosing a material
+
 Use ordinary ink for covers and typography. Place a functional surface where the artwork continues behind it. The material needs local contrast to reveal the bend. Adding another dark fill can obscure it.
 
 ```rust

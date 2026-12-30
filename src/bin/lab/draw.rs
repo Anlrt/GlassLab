@@ -622,6 +622,8 @@ impl Lab {
             let label = match self.optical_model {
                 OpticalModel::Enhanced => "Улучшенная",
                 OpticalModel::Classic => "Классика 0.3.0",
+                #[cfg(feature = "study-optics")]
+                OpticalModel::Study => "Студия",
             };
             let baseline = button.center().y - 1.;
             c.fill(button, 21., Ink(0x000b1d, 0.32));

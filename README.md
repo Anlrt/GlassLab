@@ -25,6 +25,12 @@ The app prefers hardware DirectX 12. To try Vulkan, set `$env:WGPU_BACKEND = 'vu
 
 [Glass materials, continuous corners and interactive lenses](docs/materials.md)
 
+## Optical Study
+
+Open `dist\GlassStudy.exe` after building or run `cargo run --release --features study-optics --example study`. Drag a slider or pull the upper bead away from the bridge. **Space** plays the loop, **G** hides guides, **V** switches optical models and **R** resets the scene. The [nested corner API](docs/materials.md#nested-corners) defines both panels.
+
+For GPU timings use `Start-Process .\dist\GlassStudy.exe -ArgumentList '--benchmark study.csv' -Wait`. Each model redraws the same still, animation and 40 moving pairs 48 times after warm-up at 1080p and 4K. The CSV measures GPU work offscreen. CPU input, setup and display timing are excluded.
+
 ## Glass Home
 
 In both Glass Lab and Glass Home use **C** for stronger contrast and **T** for opaque surfaces. In Glass Home, click the left stick to cycle through all four combinations. These settings are independent of motion. See [appearance preferences](docs/materials.md#appearance-preferences) for host integration.

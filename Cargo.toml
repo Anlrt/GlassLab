@@ -1,6 +1,6 @@
 [package]
 name = "glass-lab"
-version = "0.6.3"
+version = "0.6.4"
 edition = "2024"
 rust-version = "1.99"
 description = "GPU glass surfaces and transition playground for Windows"
@@ -9,6 +9,8 @@ publish = false
 
 [features]
 default = ["desktop"]
+# Optional comparison pipeline for the light-background study only.
+study-optics = ["desktop"]
 desktop = ["dep:winit","drawing","dep:winresource"]
 drawing = [ "dep:pollster", "dep:ab_glyph", "dep:image"]
 
@@ -43,6 +45,10 @@ required-features = ["drawing"]
 [[example]]
 name = "home"
 required-features = ["drawing"]
+
+[[example]]
+name = "study"
+required-features = ["desktop"]
 
 [[example]]
 name = "surfaces"

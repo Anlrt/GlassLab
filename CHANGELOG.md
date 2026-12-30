@@ -2,7 +2,12 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.6.3 · Unreleased
+## 0.6.4 · Unreleased
+
+- Added `Glass::inset` and `Glass::outset` for nested round and continuous corners, with a shared guide in Optical Study.
+- Added the interactive study, reproducible PNG and frame export, and a paired offscreen GPU benchmark for Enhanced and the experimental shader.
+
+## 0.6.3
 
 - Added independent contrast and transparency [preferences](docs/materials.md#appearance-preferences) for scenes, composition, controls and forms. Nested layers inherit them. Switching during a gesture preserves focus, capture and layout.
 - Opaque panels and handles bypass optical sampling and blur generation. Moving selection outlines keep labels visible. Both optical models support light and dark foregrounds.

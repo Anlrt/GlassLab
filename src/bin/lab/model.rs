@@ -358,6 +358,8 @@ impl Lab {
             self.optical_model = match self.optical_model {
                 OpticalModel::Enhanced => OpticalModel::Classic,
                 OpticalModel::Classic => OpticalModel::Enhanced,
+                #[cfg(feature = "study-optics")]
+                OpticalModel::Study => OpticalModel::Enhanced,
             };
             return;
         }

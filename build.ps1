@@ -10,11 +10,17 @@ try {
     if ($Offline) { $options += '--offline' }
     & $cargo @options
     if ($LASTEXITCODE) { throw 'Build failed' }
+    # Keep the reference shader out of the application binaries.
+    $study = @('build','--release','--locked','--target-dir','target','--features','study-optics','--example','study')
+    if ($Offline) { $study += '--offline' }
+    & $cargo @study
+    if ($LASTEXITCODE) { throw 'Optical Study build failed' }
     $out = New-Item -ItemType Directory -Force -Path 'dist'
     $executable = Join-Path $out.FullName 'GlassLab.exe'
     Copy-Item -LiteralPath 'target/release/glass-lab.exe' -Destination $executable -Force
     Copy-Item -LiteralPath 'target/release/examples/controls.exe' -Destination (Join-Path $out.FullName 'GlassControls.exe') -Force
     Copy-Item -LiteralPath 'target/release/examples/home.exe' -Destination (Join-Path $out.FullName 'GlassHome.exe') -Force
+    Copy-Item -LiteralPath 'target/release/examples/study.exe' -Destination (Join-Path $out.FullName 'GlassStudy.exe') -Force
     Copy-Item -LiteralPath 'target/release/examples/control_stress.exe' -Destination (Join-Path $out.FullName 'GlassControlStress.exe') -Force
     Copy-Item -LiteralPath 'vendor/sdl3/SDL3.dll','vendor/sdl3/SDL3-LICENSE.txt','THIRD_PARTY.md','GUIDE.md' -Destination $out.FullName -Force
     $reportTools = New-Item -ItemType Directory -Force -Path (Join-Path $out.FullName 'tools')

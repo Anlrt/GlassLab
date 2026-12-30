@@ -3,7 +3,9 @@
 pub use crate::motion::{Animated, Spring};
 pub use glam::Vec2;
 
+mod corner;
 mod finish;
+pub use corner::Corner;
 pub use finish::{Finish, Refraction};
 
 /// Host-selected visual preferences. These are independent of motion, layout

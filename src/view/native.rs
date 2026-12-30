@@ -253,6 +253,9 @@ pub enum OpticalModel {
     Enhanced,
     /// Reference response from Glass Lab 0.3.0.
     Classic,
+    /// Experimental illumination of clear glass over light artwork.
+    #[cfg(feature = "study-optics")]
+    Study,
 }
 
 // Separate pipelines keep the comparison out of the hot pixel path.
@@ -262,6 +265,8 @@ struct Programs {
     model: OpticalModel,
     enhanced: RenderPipeline,
     classic: RenderPipeline,
+    #[cfg(feature = "study-optics")]
+    study: RenderPipeline,
     backdrop: RenderPipeline,
 }
 impl Programs {
@@ -269,6 +274,8 @@ impl Programs {
         match self.model {
             OpticalModel::Enhanced => &self.enhanced,
             OpticalModel::Classic => &self.classic,
+            #[cfg(feature = "study-optics")]
+            OpticalModel::Study => &self.study,
         }
     }
 }
@@ -312,9 +319,13 @@ impl Renderer {
             "\n",
             include_str!("enhanced.wgsl"),
         );
+        #[cfg(feature = "study-optics")]
+        let experiment = include_str!("study.wgsl");
+        #[cfg(not(feature = "study-optics"))]
+        let experiment = "";
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Glass Lab optics"),
-            source: ShaderSource::Wgsl([precision, optics].concat().into()),
+            source: ShaderSource::Wgsl([precision, optics, "\n", experiment].concat().into()),
         });
         let compile = |label, vertex, fragment, blend| {
             device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -358,6 +369,8 @@ impl Renderer {
         let programs = Programs {
             model: OpticalModel::default(),
             classic: glass("Glass Lab classic", "optics"),
+            #[cfg(feature = "study-optics")]
+            study: glass("Glass Lab light study", "study"),
             enhanced: glass("Glass Lab enhanced", "enhanced"),
             backdrop,
         };
