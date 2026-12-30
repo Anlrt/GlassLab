@@ -86,6 +86,7 @@ struct Batch {
     parts: Vec<Part>,
     opaque: bool,
     model: OpticalModel,
+    reflection_shift: Vec2,
 }
 impl Batch {
     fn ray_bounds(&self) -> [f32; 4] {
@@ -115,6 +116,11 @@ impl Batch {
         self.parts.clear();
         let appearance = scene.appearance();
         self.opaque = appearance.reduce_transparency;
+        self.reflection_shift = if self.model == OpticalModel::Projected && !self.opaque {
+            scene.reflection_shift()
+        } else {
+            Vec2::ZERO
+        };
         let limit = Vec2::new(size.0 as f32, size.1 as f32);
         let source = scene.light_degrees.to_radians();
         let (sin, cos) = source.sin_cos();
@@ -226,6 +232,7 @@ impl Batch {
             let a = self.surfaces.get(i);
             let b = old.surfaces.get(i);
             if let (Some(a), Some(b)) = (a, b)
+                && self.reflection_shift == old.reflection_shift
                 && bytemuck::bytes_of(a) == bytemuck::bytes_of(b)
             {
                 let [start, count, ..] = a.parts;
@@ -316,7 +323,7 @@ pub struct Renderer {
     sampler: Sampler,
     frost: Frost,
     viewport: Buffer,
-    last_viewport: Option<[f32; 8]>,
+    last_viewport: Option<[f32; 12]>,
     surfaces: Buffer,
     parts: Buffer,
     bindings: Option<Bindings>,
@@ -465,7 +472,7 @@ impl Renderer {
     ) -> Self {
         let viewport = device.create_buffer(&BufferDescriptor {
             label: Some("Glass Lab viewport"),
-            size: 32,
+            size: size_of::<[f32; 12]>() as u64,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -542,8 +549,9 @@ impl Renderer {
     }
 
     pub(super) fn unchanged(&self) -> bool {
-        bytemuck::cast_slice::<_, u8>(&self.batch.surfaces)
-            == bytemuck::cast_slice::<_, u8>(&self.previous.surfaces)
+        self.batch.reflection_shift == self.previous.reflection_shift
+            && bytemuck::cast_slice::<_, u8>(&self.batch.surfaces)
+                == bytemuck::cast_slice::<_, u8>(&self.previous.surfaces)
             && bytemuck::cast_slice::<_, u8>(&self.batch.parts)
                 == bytemuck::cast_slice::<_, u8>(&self.previous.parts)
     }
@@ -634,6 +642,10 @@ impl Renderer {
             y as f32,
             w as f32,
             h as f32,
+            self.batch.reflection_shift.x,
+            self.batch.reflection_shift.y,
+            0.,
+            0.,
         ];
         if self.last_viewport != Some(viewport) {
             queue.write_buffer(&self.viewport, 0, bytemuck::cast_slice(&viewport));
@@ -762,6 +774,39 @@ impl Renderer {
 mod tests {
     use super::*;
     use crate::optics::{Glass, Rect};
+
+    #[test]
+    fn changing_reflection_shift_invalidates_projected_glass_only() {
+        let size = (640, 480);
+        let mut scene = Scene::new();
+        scene.add(
+            Glass::new(Rect::new(32., 24., 120., 96.)).material(crate::optics::Material::panel()),
+        );
+        for model in [
+            OpticalModel::Projected,
+            OpticalModel::Enhanced,
+            OpticalModel::Classic,
+        ] {
+            let mut original = Batch {
+                model,
+                ..Batch::default()
+            };
+            let mut next = Batch {
+                model,
+                ..Batch::default()
+            };
+            scene.set_reflection_shift(Vec2::ZERO);
+            original.prepare(&scene, 1., size);
+            scene.set_reflection_shift(Vec2::new(0.5, -0.75));
+            next.prepare(&scene, 1., size);
+            assert_eq!(
+                next.damage(&original, size).is_some(),
+                model == OpticalModel::Projected
+            );
+            assert_eq!(next.damage(&next, size), None);
+            assert_eq!(next.damage(&original, size), original.damage(&next, size));
+        }
+    }
 
     #[test]
     fn appearance_invalidates_static_glass_and_skips_diffuse_work_when_solid() {

@@ -2,7 +2,12 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.6.9 · Unreleased
+## 0.6.10 · Unreleased
+
+- Added `Scene::set_reflection_shift` and `Composition::set_reflection_shift` to steer the reflected colour along the rim without moving the underlying artwork. Projected updates retained layers when the shift changes.
+- Removed a shadow seam at the centre of a merging pair, refined the narrow specular edge and tuned the six Optical Study materials. Added GPU checks for opposing rim directions and shadow continuity.
+
+## 0.6.9
 
 - Filter highly compressed clear reflections along their projected path. Added a subpixel motion check and a sharpness check for shallow reflections.
 - Recorded the [quality and GPU comparison with 0.6.6](docs/rim-quality.md).

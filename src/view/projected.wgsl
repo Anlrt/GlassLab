@@ -18,7 +18,10 @@ fn projected_distance(p: vec2f, sheet: Sheet, d: f32) -> f32 {
         let corner = abs(q-part.rect.xy) - part.rect.zw + part.corner.x;
         return length(max(corner,vec2f(0.))) + min(0.,max(corner.x,corner.y)) - part.corner.x;
     }
-    return field(q,sheet).distance;
+    // At a saddle the gradient of a smooth union vanishes. The contour
+    // needs a sharp zero crossing, but magnifying a blurred shadow by
+    // the same factor would cut a bright slit through the contact patch.
+    return normalized_field(q,sheet,0.50).distance;
 }
 
 // All four vertices of a cropped quad share the direction of its short
@@ -65,35 +68,40 @@ fn projected_light(rgb: vec3f, n: vec2f, d: f32, radius: f32, layer: Sheet, stee
     let gain = layer.light.z * (0.05 + 0.95*smoothstep(6.,61.,radius/pt));
     let lamp = select(lamps.y,lamps.x,facing >= 0.);
     let polar = fourth(facing);
-    let wide = bell(d/(8.*pt));
+    let wide = bell(d/((8.+7.*steep)*pt))*(1.-smoothstep(20.*pt,28.*pt,d));
     let narrow = bell((d-1.16*pt)/max(0.72,1.23*pt));
     let edge = bell((d-0.48*pt)/max(0.58,0.65*pt));
     let chroma = max(rgb.r,max(rgb.g,rgb.b)) - min(rgb.r,min(rgb.g,rgb.b));
-    let pigment = smoothstep(0.07,0.42,chroma);
+    // Keep dark blue and violet visible between brighter spectral bands
+    // when a very thin return is averaged with its neutral substrate.
+    let pigment = smoothstep(0.07-0.045*steep,0.42-0.27*steep,chroma);
     let side = 1.-facing*facing;
     let lateral = side*side*gain*min(1.,lamps.x+lamps.y);
     // A dark terminator followed by diffuse return from the substrate.
     // Keep the hue of saturated substrates, even under the fill light.
-    var c = rgb * (1.-(0.56-0.18*pigment)*edge*lateral);
-    let inner = bell((d-3.3*pt)/max(1.,2.8*pt));
-    c += lateral*inner*(1.-c)*(0.065+0.25*c*pigment);
+    let cut = bell((d-0.26*pt)/max(0.50,0.47*pt));
+    var c = rgb * (1.-(0.44*edge+0.52*cut)*lateral);
+    let inner = bell((d-3.3*pt)/max(1.,2.5*pt));
+    c += lateral*inner*(1.-c)*(0.065+0.38*c*pigment);
 
     // Split the glint relative to the light direction. Adjacent spectral
     // lobes share one envelope. Their offset vanishes at zero dispersion.
     let split = min(1.,layer.material.w*9.) * layer.material.x * pigment;
     let rim = bell((d-1.46*pt)/max(0.85,1.04*pt));
-    let shift = clamp((d/pt-1.46)*0.35+facing*3.5+0.28,-1.,1.);
-    let spectrum = vec3f(0.52+0.48*shift,1.,0.52-0.48*shift);
+    let shift = clamp((d/pt-1.46)*0.25+facing*6.5+0.18,-1.,1.);
+    let spectrum = vec3f(0.5+0.5*shift,1.,0.5-0.5*shift);
 
     // A concentrated source overtakes even a saturated reflection on
     // steep return profiles. It falls off quickly around the shoulders.
     let blaze = polar*polar;
-    let lobe = mix(blaze*blaze,1.-smoothstep(0.,0.0012,side),steep);
+    let lobe = mix(blaze*blaze,1.-smoothstep(0.00055,0.0026,side),steep);
     let core = mix(polar,lobe,pigment);
-    let peak = narrow+steep*pigment*1.68*rim;
-    let specular = gain*lamp*0.52*(core*peak+0.28*wide*polar*(1.-pigment));
-    let glint = lateral*(1.-steep)*rim*split*(0.46*spectrum+0.89*c);
-    return mix(c,vec3f(1.),min(vec3f(1.),specular+glint));
+    let peak = narrow+steep*pigment*1.60*bell((d-2.07*pt)/max(1.,1.34*pt));
+    let specular = gain*lamp*0.52*(core*peak+(0.28+0.07*steep)*wide*polar*(1.-pigment));
+    let glint = lateral*(1.-steep)*rim*split*(0.54*spectrum+1.65*c)*(1.-cut);
+    // Keep a thin neutral lip outside the coloured reflection.
+    let glaze = steep*gain*lamp*0.34*polar*edge;
+    return mix(c,vec3f(1.),min(vec3f(1.),specular+glaze+glint));
 }
 
 // A narrow return band can compress tens of backdrop pixels into one
@@ -186,9 +194,13 @@ fn projected(v: Vertex) -> @location(0) vec4f {
         // A deep, compressed reflection looks back towards the substrate
         // rather than sliding sideways off the rounded end of a panel.
         let lift = (1.-broad)*fourth(n.x)*(1.32+1.66*max(n.y,0.));
-        let vertical = vec2f(0.,n.y*(2.-n.y*n.y));
+        let shift = frame.reflection.xy;
+        let vertical = vec2f(0.52*n.x,n.y*(2.-n.y*n.y));
         let ray = mix(n+vec2f(0.,lift),vertical,v.rim.z*smoothstep(0.52,0.82,abs(n.y)));
-        return_ray = ray/frame.viewport.xy;
+        // The shift reverses naturally on opposing edges. Keep the
+        // displacement inside the two-depth allowance in Batch::ray_bounds.
+        let tangent = vec2f(-n.y,n.x);
+        return_ray = clamp(ray+tangent*shift,vec2f(-2.),vec2f(2.))/frame.viewport.xy;
         base += return_ray*outward;
         outer_rate = profile.y*(6.*u*(1.-u)/profile.z);
     }
@@ -225,6 +237,15 @@ fn projected(v: Vertex) -> @location(0) vec4f {
     if integrate > 0. {
         let filtered = filter_return(origin,axis,return_ray,profile,d,coverage,bend,ray_axis);
         rgb = mix(rgb,filtered,integrate);
+    }
+    // At an oblique angle the receding shoulder transmits more of the
+    // local background as the reflected image leaves the field of view.
+    if v.rim.z > 0. && d < profile.z {
+        let tilt = dot(n,vec2f(-n.y,n.x)*frame.reflection.xy);
+        let exposure = smoothstep(0.,0.06,tilt)*v.rim.z*(1.-smoothstep(0.65,1.,d/profile.z));
+        if exposure > 0. {
+            rgb = mix(rgb,through(center,frost),exposure);
+        }
     }
     // Keep the grazing reflection of a plain lens. Custom profiles
     // supply their own return ray with an explicit displacement.

@@ -1,7 +1,7 @@
 //! Clear switch edges and optical model changes over retained artwork.
 #![cfg(feature = "drawing")]
 
-use glass_lab::optics::{Glass, Material, Rect, Refraction, Shadow};
+use glass_lab::optics::{Glass, Material, Rect, Refraction, Shadow, Vec2};
 use glass_lab::view::{self, Capture, Drawing, Gpu, Ink, OpticalModel, Studio};
 use std::io;
 
@@ -273,6 +273,75 @@ fn capsule_tapers_a_rail_but_preserves_a_concentric_cap() -> io::Result<()> {
             assert!(sample(270, y(41)) > 200);
             assert!(sample(270, y(51)) < 50);
         }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and Windows fonts"]
+fn opposite_rims_shift_in_opposite_directions_on_a_retained_surface() -> io::Result<()> {
+    let gpu = Gpu::new(&view::instance(), None)?;
+    let mut studio = Studio::new(&gpu.device, view::RGBA);
+    let mut frame = Drawing::new((256, 200), 1., 0);
+    let target = Capture::new(&gpu, frame.size);
+    frame
+        .underlay
+        .fill(Rect::new(0., 0., 128., 200.), 0., Ink(0xff0000, 1.));
+    frame
+        .underlay
+        .fill(Rect::new(128., 0., 128., 200.), 0., Ink(0x0000ff, 1.));
+    let m = clear().refractions(Refraction::default(), Refraction::new(32., 12.));
+    frame
+        .accents
+        .add(Glass::new(Rect::new(20., 56., 216., 88.)).material(m));
+    let mut draw = |shift| {
+        frame.accents.set_reflection_shift(Vec2::new(shift, 0.));
+        studio.draw(&gpu, target.target(), &frame);
+        target.read(&gpu)
+    };
+    let original = draw(0.)?;
+    for (shift, top, bottom) in [(0.8, 2, 0), (-0.8, 0, 2)] {
+        let moved = draw(shift)?;
+        assert!(moved[(128, 58)][top] > 245);
+        assert!(moved[(128, 141)][bottom] > 245);
+        assert_eq!(original[(128, 100)], moved[(128, 100)]);
+    }
+    assert!(draw(0.)? == original, "retained image did not reset");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and Windows fonts"]
+fn projected_shadow_stays_continuous_at_the_saddle_of_a_union() -> io::Result<()> {
+    let gpu = Gpu::new(&view::instance(), None)?;
+    let mut studio = Studio::new(&gpu.device, view::RGBA);
+    let mut frame = Drawing::new((401, 300), 1., 0);
+    let target = Capture::new(&gpu, frame.size);
+    frame
+        .underlay
+        .fill(Rect::new(0., 0., 401., 300.), 0., Ink(0xffffff, 1.));
+    let mut mat = clear();
+    mat.shadow = Shadow {
+        offset_y: 64.,
+        blur: 28.,
+        opacity: 0.36,
+    };
+    let group = frame.accents.add_container(72., 0);
+    // Both normals cancel at x=200.5. The projected saddle lies below
+    // the actual neck, so every pixel here sees only the soft shadow.
+    for x in [20.5, 212.5] {
+        frame.accents.add(
+            Glass::new(Rect::new(x, 26.5, 168., 168.))
+                .material(mat)
+                .container(group),
+        );
+    }
+    studio.draw(&gpu, target.target(), &frame);
+    let image = target.read(&gpu)?;
+    let centre = image[(200, 174)][1];
+    assert!(centre < 220, "missing shadow at the saddle: {centre}");
+    for x in 195..=205 {
+        assert!(image[(x, 174)][1].abs_diff(centre) < 6);
     }
     Ok(())
 }

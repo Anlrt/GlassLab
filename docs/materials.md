@@ -35,6 +35,19 @@ let action = GlassButton::new("Details")
 - Projected and Enhanced use `material.finish` to shape the transition from the edge to full frost, transfer local colour and control opposing highlights. Set `edge_frost` to a fraction and `transition` to a distance in points. `bleed` mixes in brighter colour from outside over this distance. `key` and `fill` scale the two lights. Positive `adaptation` attenuates bright areas under light ink. Negative values lift dark areas under dark ink. This is a local luminance response. The host still chooses the foreground and verifies contrast. Classic ignores the finish.
 - When migrating exhaustive match arms, include both new shapes. For existing full material literals, add `finish: Default::default()` or inherit `..Material::clear()`. The saved Lab profile format is unchanged.
 
+## Steering the reflection
+
+```rust
+use glass_lab::{optics::Vec2, view::Composition};
+
+let mut frame = Composition::new((1920, 1080), 1.);
+frame.set_reflection_shift(Vec2::new(0.72, 0.));
+```
+
+Projected samples the outside of a surface through its outer refraction band. The two coefficients scale the horizontal and vertical components of the rim tangent in units of the local reflected ray length. Positive X samples farther right at the top and farther left at the bottom. Positive Y samples farther down on the right and farther up on the left. The artwork, hit region and transmitted image stay in place.
+
+Each component is limited to ±1. The default is zero. Set the shift after each composition reset. All current and future optical passes inherit it. Low-level callers can use `Scene::set_reflection_shift` for one pass. A material needs a nonzero outer depth and width. Classic, Enhanced, opaque surfaces and the original Study shader ignore this setting.
+
 ## Controls on a glass panel
 
 Use `SegmentedControl::on_glass()` when the host already draws the glass track. This skips the extra dark fill so the moving lens can sample the artwork and labels. Keep the ordinary track on a bare background.

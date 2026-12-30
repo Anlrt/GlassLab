@@ -21,6 +21,7 @@ struct Vertex {
 struct FrameData {
     viewport: vec4f,
     tile: vec4f, // output origin in screen pixels and attachment dimensions
+    reflection: vec4f, // per-axis tangent shift of the Projected return ray
 }
 @group(0) @binding(0) var<uniform> frame: FrameData;
 @group(0) @binding(1) var<storage, read> sheets: array<Sheet>;
@@ -71,6 +72,10 @@ struct Surface {
 }
 
 fn field(p: vec2f, layer: Sheet) -> Surface {
+    return normalized_field(p,layer,0.015);
+}
+
+fn normalized_field(p: vec2f, layer: Sheet, gradient_floor: f32) -> Surface {
     let head = parts[layer.spans.x];
     var a = contour(p, head);
     if layer.spans.y == 1u { return Surface(a.x,a.yz,a.w,0.); }
@@ -85,7 +90,7 @@ fn field(p: vec2f, layer: Sheet) -> Surface {
     // almost vanishes just before separation. Restore a one-pixel silhouette
     // and a unit normal on both facing sides without changing the zero set.
     let g = length(a.yz);
-    let metric = max(g, 0.015);
+    let metric = max(g,gradient_floor);
     return Surface(a.x / metric, a.yz / metric, a.w, 1.-smoothstep(0.12,0.82,g));
 }
 

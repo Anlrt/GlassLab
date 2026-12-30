@@ -81,7 +81,7 @@ impl State {
             .find(|&i| self.glass(i).contains(p))
             .or_else(|| {
                 [
-                    (TOGGLE, Rect::new(509., 122., 277., 128.)),
+                    (TOGGLE, TOGGLE_RAIL),
                     (HUE, Rect::new(1077., 203., 718., 92.)),
                     (BLUE, Rect::new(0., 461., 753., 50.)),
                 ]
@@ -102,7 +102,7 @@ impl State {
         } else {
             680.
         };
-        self.parts[TOGGLE].animate(Vec2::new(on, 185.), SETTLE);
+        self.parts[TOGGLE].animate(Vec2::new(on, ORIGIN[TOGGLE].y), SETTLE);
         self.parts[HUE].animate(
             Vec2::new(1592. - 428. * sweep + 96. * far, 249.),
             Spring::INTERACTIVE,
@@ -172,7 +172,7 @@ impl Study {
             let at = match g.i {
                 BLUE => Vec2::new(q.x.clamp(64., 685.), 486.),
                 HUE => Vec2::new(q.x.clamp(1123., 1749.), 249.),
-                TOGGLE => Vec2::new(q.x.clamp(615., 680.), 185.),
+                TOGGLE => Vec2::new(q.x.clamp(615., 680.), ORIGIN[TOGGLE].y),
                 BEAD => q.clamp(Vec2::new(990., 87.), Vec2::new(1785., 245.)),
                 _ => ORIGIN[PLUS],
             };
@@ -223,7 +223,10 @@ impl Study {
                 } else {
                     g.before.x <= 647.5
                 };
-                s.parts[TOGGLE].animate(Vec2::new(if on { 680. } else { 615. }, 185.), SETTLE);
+                s.parts[TOGGLE].animate(
+                    Vec2::new(if on { 680. } else { 615. }, ORIGIN[TOGGLE].y),
+                    SETTLE,
+                );
             }
             _ => {}
         }

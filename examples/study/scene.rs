@@ -9,8 +9,8 @@ const GAP: f32 = 20.;
 
 const COLOURS: &[(f32, u32)] = &[
     (1077., 0x24b8e4),
-    (1107., 0x25a3e2),
-    (1165., 0x326fc9),
+    (1107., 0x27a2df),
+    (1165., 0x336bc4),
     (1217., 0x41469f),
     (1251., 0x5c3c9c),
     (1308., 0xb936a6),
@@ -18,11 +18,11 @@ const COLOURS: &[(f32, u32)] = &[
     (1390., 0xe93492),
     (1447., 0xe93672),
     (1504., 0xec364a),
-    (1533., 0xf14238),
-    (1584., 0xf0874b),
-    (1624., 0xf4bc42),
-    (1664., 0xf4d437),
-    (1706., 0xe5e649),
+    (1533., 0xf14345),
+    (1584., 0xf7844b),
+    (1624., 0xf7ba43),
+    (1664., 0xf5db42),
+    (1706., 0xebea4d),
     (1736., 0xc3e84f),
     (1766., 0x88db57),
     (1795., 0x51c75f),
@@ -60,8 +60,8 @@ fn spectrum(c: &mut Canvas, scale: f32, offset: f32) {
 }
 
 fn guides(c: &mut Canvas, p: [Vec2; 5]) {
-    let faint = Ink(0x243554, 0.12);
-    let mid = Ink(0x263855, 0.20);
+    let faint = Ink(0x243554, 0.16);
+    let mid = Ink(0x263855, 0.26);
     let line = |c: &mut Canvas, a: [f32; 2], b: [f32; 2]| c.line(a, b, 0.46, faint);
     let circle = |c: &mut Canvas, xy: Vec2, r: f32| {
         c.outline(Rect::centered(xy, Vec2::splat(2. * r)), r, 0.42, mid)
@@ -159,13 +159,13 @@ pub(super) fn draw(
             );
             let amount = ((p[TOGGLE].x - 615.) / 65.).clamp(0., 1.);
             c.fill(
-                Rect::new(509., 122.5, 277., 127.),
-                63.5,
+                TOGGLE_RAIL,
+                TOGGLE_RAIL.height * 0.5,
                 Ink(mix(0xb9c0cb, 0x59bb5e, amount), 1.),
             );
             spectrum(c, scale, origin.x);
         });
-        let large = crystal((4., 8.), (172., 6.), (109., 60., 0.059));
+        let large = crystal((4., 8.), (196., 6.), (104., 36., 0.066));
         let end = GUIDES[0] + RADIUS;
         let start = GUIDES[1] - RADIUS;
         let corners = [
@@ -185,19 +185,26 @@ pub(super) fn draw(
                     .material(large),
             );
         }
-        let pair = crystal((3., 7.6), (35., 16.), (64., 42., 0.090));
+        let mut pair = crystal((3., 7.6), (35., 16.), (61., 27., 0.117));
+        pair.finish.key = 1.65;
+        pair.finish.fill = 0.92;
         let body = Glass::new(Rect::new(933., 54., 305., 168.)).material(pair);
         ui.fuse(72., 0, [body, state.glass(BEAD).material(pair)]);
+        let mut toggle = crystal((69., 10.), (7., 72.), (35., 33., 0.230));
+        toggle.dim = 0.007;
+        let mut rail = crystal((92., 17.5), (2., 4.), (69., 30., 0.117));
+        rail.dim = 0.017;
+        rail.dispersion = 0.038;
         for (id, m) in [
-            (TOGGLE, crystal((69., 8.5), (5.5, 72.), (30., 31., 0.262))),
-            (BLUE, crystal((92., 13.), (0., 0.), (66., 27., 0.161))),
-            (PLUS, crystal((76., 8.), (0., 0.), (75., 42., 0.153))),
+            (TOGGLE, toggle),
+            (BLUE, rail),
+            (PLUS, crystal((76., 8.), (0., 0.), (62., 28., 0.118))),
         ] {
             ui.glass(state.glass(id).material(m));
         }
         // The mobile lens must refract the bridge when they overlap.
         ui.overlay(|top| {
-            let hue = crystal((83., 14.), (0., 0.), (39., 32., 0.184));
+            let hue = crystal((83., 14.5), (0., 0.), (46., 26., 0.139));
             top.glass(state.glass(HUE).material(hue));
         });
         ui.content(|c| {

@@ -25,8 +25,9 @@ const BLUE: usize = 1;
 const HUE: usize = 2;
 const BEAD: usize = 3;
 const PLUS: usize = 4;
+const TOGGLE_RAIL: Rect = Rect::new(509., 123.25, 281.5, 125.5);
 const ORIGIN: [Vec2; 5] = [
-    Vec2::new(680., 185.),
+    Vec2::new(680., 184.5),
     Vec2::new(468., 486.),
     Vec2::new(1592., 249.),
     Vec2::new(1347., 138.),
@@ -84,7 +85,8 @@ impl Study {
         self.size = size;
         let (scale, origin) = self.transform();
         self.canvas.reset(size, scale);
-        self.canvas.set_light_angle(-90.);
+        self.canvas.set_light_angle(-88.6);
+        self.canvas.set_reflection_shift(Vec2::new(0.72, 0.));
         scene::draw(&mut self.canvas, &self.state, scale, origin, self.guides);
         self.canvas.drawing()
     }

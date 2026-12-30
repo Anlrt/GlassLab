@@ -356,6 +356,7 @@ pub struct Layer {
 #[derive(Debug)]
 pub struct Scene {
     pub light_degrees: f32,
+    reflection_shift: Vec2,
     appearance: Appearance,
     layers: Vec<Layer>,
     // Keep the part vectors of last frame's peers for the next build.
@@ -366,6 +367,7 @@ impl Default for Scene {
     fn default() -> Self {
         Self {
             light_degrees: -34.,
+            reflection_shift: Vec2::ZERO,
             appearance: Appearance::default(),
             layers: Vec::new(),
             active: 0,
@@ -392,6 +394,23 @@ impl Scene {
             self.light_degrees = degrees % 360.;
         }
     }
+
+    /// Scale the two components of the rim tangent `(-normal.y, normal.x)`
+    /// to shift Projected reflections in units of the local outer ray reach.
+    /// Positive X shifts the top edge right and the bottom edge left.
+    /// Positive Y shifts the right edge down and the left edge up.
+    /// Components are clamped to `[-1, 1]`. Non-finite vectors are ignored.
+    pub fn set_reflection_shift(&mut self, shift: Vec2) {
+        if shift.is_finite() {
+            self.reflection_shift = shift.clamp(-Vec2::ONE, Vec2::ONE);
+        }
+    }
+
+    /// The current reflection offset coefficient. Defaults to zero.
+    pub fn reflection_shift(&self) -> Vec2 {
+        self.reflection_shift
+    }
+
     /// The first visible part supplies the material. The container owns the Z order.
     /// Only use this ID with the scene that issued it.
     pub fn add_container(&mut self, spacing: f32, z: i32) -> ContainerId {
@@ -418,6 +437,7 @@ impl Scene {
         self.layers.truncate(self.active);
         self.active = 0;
         self.light_degrees = Self::default().light_degrees;
+        self.reflection_shift = Vec2::ZERO;
     }
     /// Collapsed geometry during transitions contributes neither glass nor a shadow.
     pub fn add(&mut self, glass: Glass) {

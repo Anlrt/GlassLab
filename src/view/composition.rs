@@ -98,6 +98,16 @@ impl Composition {
         }
     }
 
+    /// Apply [Scene::set_reflection_shift] to all existing and subsequent
+    /// passes, including nested overlays. [Self::reset] clears the shift.
+    pub fn set_reflection_shift(&mut self, shift: Vec2) {
+        self.frame.scene.set_reflection_shift(shift);
+        self.frame.accents.set_reflection_shift(shift);
+        for layer in &mut self.frame.layers {
+            layer.scene.set_reflection_shift(shift);
+        }
+    }
+
     /// Continue painting at the top level, preserving earlier calls.
     pub fn root(&mut self) -> Group<'_> {
         Group {
@@ -130,7 +140,10 @@ impl Composition {
         if self.boundary {
             self.current += 1;
             if self.current > 1 {
-                self.frame.push_layer().scene.set_light_angle(self.light);
+                let shift = self.frame.scene.reflection_shift();
+                let scene = &mut self.frame.push_layer().scene;
+                scene.set_light_angle(self.light);
+                scene.set_reflection_shift(shift);
             }
             self.boundary = false;
         }
@@ -250,6 +263,33 @@ mod tests {
 
     fn lens(x: f32) -> Glass {
         Glass::new(Rect::new(x, 6., 24., 20.))
+    }
+
+    #[test]
+    fn reflection_shift_reaches_existing_and_future_overlays_and_resets() {
+        let mut f = Composition::new((320, 240), 1.);
+        assert_eq!(f.drawing().scene.reflection_shift(), Vec2::ZERO);
+        f.set_reflection_shift(Vec2::new(0.5, 0.25));
+        f.root().surface(lens(0.), |panel| {
+            panel.surface(lens(1.), |child| child.glass(lens(2.)));
+        });
+        assert_eq!(f.pass_count(), 3);
+        assert_eq!(
+            f.drawing().layers[0].scene.reflection_shift(),
+            Vec2::new(0.5, 0.25)
+        );
+        f.set_reflection_shift(Vec2::new(2., -3.));
+        f.set_reflection_shift(Vec2::new(f32::NAN, 0.));
+        f.set_reflection_shift(Vec2::new(0., f32::INFINITY));
+        f.root().overlay(|top| top.glass(lens(3.)));
+        assert_eq!(f.pass_count(), 4);
+        for (scene, _) in f.drawing().planes() {
+            assert_eq!(scene.reflection_shift(), Vec2::new(1., -1.));
+        }
+        f.reset((640, 480), 2.);
+        for (scene, _) in f.drawing().planes() {
+            assert_eq!(scene.reflection_shift(), Vec2::ZERO);
+        }
     }
 
     #[test]
