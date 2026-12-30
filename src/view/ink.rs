@@ -1,5 +1,5 @@
 use super::{ImageTarget, TextMetrics, native::Part, texture};
-use crate::optics::{Glass, Rect, Shape, Vec2};
+use crate::optics::{Appearance, Glass, Rect, Shape, Vec2};
 use ab_glyph::{Font, ScaleFont, point};
 use std::collections::HashMap;
 use std::io;
@@ -93,11 +93,21 @@ enum Item {
 /// Front layer. Coordinates are logical points. Alignment runs from 0 (left) to 1 (right).
 #[derive(Default)]
 pub struct Canvas {
+    appearance: Appearance,
     items: Vec<Item>,
     masks: Vec<Mask>,
     current_mask: u32,
 }
 impl Canvas {
+    /// Preferences for controls and custom foreground ink painted from now on.
+    pub fn set_appearance(&mut self, appearance: Appearance) {
+        self.appearance = appearance;
+    }
+
+    pub fn appearance(&self) -> Appearance {
+        self.appearance
+    }
+
     pub(super) fn reset(&mut self) {
         self.items.clear();
         self.masks.clear();
@@ -145,7 +155,10 @@ impl Canvas {
         let r = right.min(rect.x + rect.width);
         let b = bottom.min(rect.y + rect.height);
         if !rect.center().is_finite() || x >= r || y >= b {
-            draw(&mut Self::default());
+            draw(&mut Self {
+                appearance: self.appearance,
+                ..Self::default()
+            });
             return;
         }
         mask.clip = [x, y, r, b];

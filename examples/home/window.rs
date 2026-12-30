@@ -41,6 +41,8 @@ fn keyboard(key: KeyCode, repeat: bool, modifiers: ModifiersState) -> Option<Inp
         KeyCode::KeyL => Input::Library,
         KeyCode::KeyF => Input::Filter,
         KeyCode::KeyR => Input::Reduce,
+        KeyCode::KeyC => Input::Contrast,
+        KeyCode::KeyT => Input::Transparency,
         _ => return None,
     })
 }
@@ -57,6 +59,7 @@ fn button(action: Action) -> Option<Input> {
         Action::North => Input::Library,
         Action::View => Input::Filter,
         Action::Menu => Input::Reduce,
+        Action::LeftStick => Input::CycleAppearance,
         Action::LeftShoulder => Input::Prev,
         Action::RightShoulder => Input::Next,
         _ => return None,
@@ -409,7 +412,7 @@ impl ApplicationHandler for App {
             _ => return,
         };
         if let Some(input) = input {
-            if input != Input::Cancel {
+            if !matches!(input, Input::Cancel | Input::Contrast | Input::Transparency) {
                 home.controller = false;
             }
             if home.input(input) {
@@ -452,6 +455,21 @@ pub(super) fn run(home: Home) -> io::Result<()> {
 mod tests {
     use super::*;
     use winit::dpi::PhysicalPosition;
+
+    #[test]
+    fn stick_click_cycles_all_appearances_without_losing_selection() {
+        let mut home = Home::new(16);
+        home.input(Input::Right);
+        let selection = home.selected();
+        for expected in [(true, false), (true, true), (false, true), (false, false)] {
+            let input = button(Action::LeftStick).unwrap();
+            assert!(!home.input(input));
+            let a = home.draw().appearance();
+            assert_eq!((a.increase_contrast, a.reduce_transparency), expected);
+            assert_eq!(home.selected(), selection);
+            assert!(!home.reduced);
+        }
+    }
 
     #[test]
     fn controller_and_keyboard_take_the_same_round_trip() {
@@ -547,6 +565,14 @@ mod tests {
         ));
         assert!(keyboard(KeyCode::Tab, true, no).is_none());
         assert!(keyboard(KeyCode::Space, true, no).is_none());
+        for (key, input) in [
+            (KeyCode::KeyC, Input::Contrast),
+            (KeyCode::KeyT, Input::Transparency),
+        ] {
+            assert_eq!(keyboard(key, false, no), Some(input));
+            assert_eq!(keyboard(key, true, no), None);
+            assert_eq!(keyboard(key, false, ModifiersState::CONTROL), None);
+        }
         assert!(matches!(
             keyboard(KeyCode::ArrowDown, true, no),
             Some(Input::Down)

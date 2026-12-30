@@ -1,6 +1,6 @@
 use super::model::{Hit, Lab};
 use glass_lab::{
-    optics::{Glass, Material, Rect, Scene, Shape, Vec2},
+    optics::{Appearance, Glass, GlassRole, Material, Rect, Scene, Shape, Vec2},
     view::{Canvas, Drawing, Ink, OpticalModel},
 };
 pub(super) const WHITE: Ink = Ink(0xf8fcff, 1.);
@@ -249,7 +249,9 @@ impl Lab {
         let mut f = if show {
             self.composition().into_drawing()
         } else {
-            Drawing::new(l.size, l.scale, self.backdrop)
+            let mut frame = Drawing::new(l.size, l.scale, self.backdrop);
+            frame.set_appearance(self.appearance);
+            frame
         };
         f.scene.set_light_angle(self.light.value);
         f.accents.set_light_angle(self.light.value);
@@ -260,6 +262,13 @@ impl Lab {
         let full_nav = !self.reference_layout || self.active == 4;
         let (s, c) = (&mut f.scene, &mut f.ink);
         if !self.hidden {
+            // These captions sit on the wallpaper itself, which can even be
+            // a user's all-white photograph. Protect only their local area.
+            if self.appearance.increase_contrast {
+                let backing = Ink(0x071426, 1.);
+                c.fill(b(28., 31., 216., 56.), 28., backing);
+                c.fill(b(220., h - 87., w - 252., 50.), 25., backing);
+            }
             icon(c, "brand", 62., 59., 44., MINT);
             c.text("Glass Lab", [96., 57.], 29., WHITE, true, 0.);
             let cx = w * 0.5;
@@ -394,8 +403,15 @@ impl Lab {
         if self.help {
             c.fill(b(0., 0., w, h), 0., Ink(0x000618, 0.69));
             let x = w / 2. - 277.;
-            let y = h / 2. - 253.;
-            c.fill(b(x, y, 554., 506.), 38., Ink(0x101f38, 0.98));
+            let historical = self.reference_layout && self.appearance == Appearance::default();
+            let height = if historical { 506. } else { 572. };
+            let y = (h - height) * 0.5;
+            let opacity = if self.appearance.reduce_transparency {
+                1.
+            } else {
+                0.98
+            };
+            c.fill(b(x, y, 554., height), 38., Ink(0x101f38, opacity));
             c.text("Управление", [x + 38., y + 44.], 29., WHITE, true, 0.);
             icon(c, "close", x + 503., y + 45., 25., SOFT);
             let shortcuts = [
@@ -436,9 +452,26 @@ impl Lab {
                 ("A  /  B", "Действие  /  назад"),
                 ("X  /  Y", "Сброс  /  анимация"),
                 ("V  /  Start, Menu", "Сравнить оптику с версией 0.3.0"),
+                (
+                    "C",
+                    if self.appearance.increase_contrast {
+                        "Контрастность повышенная"
+                    } else {
+                        "Контрастность обычная"
+                    },
+                ),
+                (
+                    "T",
+                    if self.appearance.reduce_transparency {
+                        "Прозрачность уменьшенная"
+                    } else {
+                        "Прозрачность обычная"
+                    },
+                ),
             ];
-            let count = shortcuts.len() - usize::from(self.reference_layout);
-            let step = 390. / count as f32;
+            // The archived help view ends before the three newest shortcuts.
+            let count = shortcuts.len() - if historical { 3 } else { 0 };
+            let step = (height - 116.) / count as f32;
             for (j, (a, d)) in shortcuts.into_iter().take(count).enumerate() {
                 let row = y + 106. + j as f32 * step;
                 c.text(a, [x + 38., row], 16., MINT, true, 0.);
@@ -449,7 +482,14 @@ impl Lab {
             c.fill(
                 box_at(w / 2., h - 117., 522., 48.),
                 24.,
-                Ink(0x08182b, 0.93),
+                Ink(
+                    0x08182b,
+                    if self.appearance.reduce_transparency {
+                        1.
+                    } else {
+                        0.93
+                    },
+                ),
             );
             c.text(&self.toast, [w / 2., h - 118.], 16., MINT, true, 0.5);
         }
@@ -495,7 +535,10 @@ impl Lab {
                 s.add(part.material(base).container(cluster));
             }
         }
-        let surface = self.surface(r).material(base).container(cluster);
+        let mut surface = self.surface(r).material(base).container(cluster);
+        if slide > 0.5 {
+            surface = surface.role(GlassRole::Handle);
+        }
         s.add(surface);
         if self.active == 3 {
             self.targets.push((r, Hit::Switch));
@@ -549,7 +592,13 @@ impl Lab {
         self.targets.push((reset, Hit::Reset));
         let track = self.mode_track();
         let row = track.rect;
-        rails.fill(row, 23., Ink(0x000b1d, 0.38));
+        let contrast = self.appearance.increase_contrast;
+        let rail_alpha = if self.appearance.reduce_transparency || contrast {
+            1.
+        } else {
+            0.38
+        };
+        rails.fill(row, 23., Ink(0x000b1d, rail_alpha));
         let selected = track.paint(self.mode(), rails, Ink(0xb4e3ff, 0.18), self.layered);
         if self.layered {
             accents.add(selected);
@@ -576,7 +625,12 @@ impl Lab {
             };
             let baseline = button.center().y - 1.;
             c.fill(button, 21., Ink(0x000b1d, 0.32));
-            c.outline(button, 21., 1., Ink(MINT.0, 0.24));
+            c.outline(
+                button,
+                21.,
+                1.,
+                Ink(MINT.0, if contrast { 0.75 } else { 0.24 }),
+            );
             c.text("Оптика", [x + 16., baseline], 17., WHITE, true, 0.);
             c.text(label, [cap.x - 12., baseline], 16., MINT, true, 1.);
             c.fill(cap, 9., Ink(SOFT.0, 0.14));
@@ -608,7 +662,7 @@ impl Lab {
                 0.,
             );
             c.text(&value, [x + width, y], 16., MINT, true, 1.);
-            rails.fill(rail, 2.5, Ink(0xcce1fd, 0.24));
+            rails.fill(rail, 2.5, Ink(0xcce1fd, if contrast { 0.40 } else { 0.24 }));
             if v > 0. {
                 rails.fill(
                     Rect {
@@ -621,6 +675,22 @@ impl Lab {
             }
             let thumb_rect = self.material_thumb(i, rail, v);
             c.fill(thumb_rect, thumb_rect.height * 0.5, WHITE);
+            if contrast {
+                c.outline(thumb_rect, thumb_rect.height * 0.5, 2., DARK);
+                if focus {
+                    c.outline(
+                        b(
+                            thumb_rect.x - 3.,
+                            thumb_rect.y - 3.,
+                            thumb_rect.width + 6.,
+                            thumb_rect.height + 6.,
+                        ),
+                        thumb_rect.height * 0.5 + 3.,
+                        2.,
+                        MINT,
+                    );
+                }
+            }
             self.targets
                 .push((b(x - 13., yy - 17., width + 26., 36.), Hit::Slider(i)));
         }

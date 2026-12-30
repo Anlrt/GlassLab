@@ -120,7 +120,23 @@ impl Paint for GlassButton<'_> {
     fn paint_front(&self, c: &mut Canvas, bounds: Rect) {
         let r = self.body.visual_rect(bounds);
         let opacity = if self.enabled() { 1. } else { 0.42 };
-        if self.hovered() || self.focused() {
+        let appearance = c.appearance();
+        if appearance.reduce_transparency || appearance.increase_contrast {
+            // A solid surface no longer changes refraction on press.
+            // Keep a visible response even with the motion spring disabled.
+            let down = self.pressed() && self.hovered();
+            if self.hovered() || self.focused() {
+                c.fill_shape(r, self.hit_shape(), Ink(self.accent, 0.05));
+            }
+            let pressure = if down {
+                1.
+            } else {
+                self.body.pressure().clamp(0., 1.)
+            };
+            if self.enabled() && pressure > 0. {
+                c.outline_shape(r, self.hit_shape(), 2.5, Ink(self.accent, pressure));
+            }
+        } else if self.hovered() || self.focused() {
             let alpha = if self.body.interactive_lens() && !self.reduced_motion() {
                 // Let the lens itself provide the pressed appearance.
                 0.08 * (1. - self.body.pressure().clamp(0., 1.))

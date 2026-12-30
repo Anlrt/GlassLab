@@ -210,7 +210,7 @@ impl Renderer {
         let info = self.gpu.adapter.get_info();
         writeln!(
             csv,
-            "{},{},{},{},{items},{},{frames},{visible},{drawn},{retained},{passes},{indexing:.3},{:.3},{:.3},{:.3},{:.5},{},{},{},{:?},{},{}",
+            "{},{},{},{},{items},{},{frames},{visible},{drawn},{retained},{passes},{indexing:.3},{:.3},{:.3},{:.3},{:.5},{},{},{},{:?},{},{},{},{}",
             self.gpu.name,
             SIZE.0,
             SIZE.1,
@@ -228,7 +228,9 @@ impl Renderer {
             self.gpu
                 .device
                 .features()
-                .contains(glass_lab::wgpu::Features::SHADER_F16)
+                .contains(glass_lab::wgpu::Features::SHADER_F16),
+            home.graphics.appearance.increase_contrast,
+            home.graphics.appearance.reduce_transparency
         )
     }
 }
@@ -245,7 +247,7 @@ pub(super) fn run(home: &mut Home, out: &Path) -> io::Result<()> {
     let mut csv = File::create(out.join("home.csv"))?;
     writeln!(
         csv,
-        "backend,width,height,scene,items,reduced_motion,frames,visible_max,drawn_max,retained_max,passes_max,index_us,update_us,paint_us,host_us,wall_ms,adapter,driver,version,backdrop_scale,half_requested,half_active"
+        "backend,width,height,scene,items,reduced_motion,frames,visible_max,drawn_max,retained_max,passes_max,index_us,update_us,paint_us,host_us,wall_ms,adapter,driver,version,backdrop_scale,half_requested,half_active,increase_contrast,reduce_transparency"
     )?;
     let reduced = home.reduced;
     for (scene, count) in [
@@ -270,6 +272,7 @@ pub(super) fn run(home: &mut Home, out: &Path) -> io::Result<()> {
         renderer.measure(home, scene, &mut csv)?;
     }
     let mut held = Home::new(1_000);
+    held.graphics = graphics;
     if reduced {
         held.input(Input::Reduce);
     }

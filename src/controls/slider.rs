@@ -1,7 +1,7 @@
 use super::{Event, Gesture, Interaction};
 use crate::{
     fluid::{Deformation, Droplet, MotionProfile, substeps},
-    optics::{Animated, Color, Glass, Material, Rect, Spring, Vec2},
+    optics::{Animated, Color, Glass, GlassRole, Material, Rect, Spring, Vec2},
 };
 use std::ops::RangeInclusive;
 #[cfg(feature = "drawing")]
@@ -412,7 +412,8 @@ impl<const GLASS: bool> SliderControl<GLASS> {
         if !GLASS {
             let stretch = (1. + 2. * pose.strain.x).clamp(0.9, 1.2);
             let size = size * Vec2::new(stretch, stretch.recip()) * pose.scale;
-            return Glass::new(Self::thumb_rect(bounds, size, self.fraction()));
+            return Glass::new(Self::thumb_rect(bounds, size, self.fraction()))
+                .role(GlassRole::Handle);
         }
         let origin = Vec2::new(0., bounds.center().y);
         let mut material = self.material;
@@ -438,7 +439,7 @@ impl<const GLASS: bool> SliderControl<GLASS> {
                 Rect::centered(origin, Vec2::new(lens.rect.width, lens.rect.height) * ratio);
         }
         lens.rect.x += bounds.x + (bounds.width - width * ratio) * self.fraction() - left * ratio;
-        lens
+        lens.role(GlassRole::Handle)
     }
 
     /// Hit area includes the expanded thumb, even outside the original bounds.
@@ -601,7 +602,12 @@ impl<const GLASS: bool> SliderControl<GLASS> {
             bounds.width,
             height,
         );
-        let background = if GLASS {
+        let appearance = c.appearance();
+        let background = if appearance.increase_contrast {
+            Ink(0x637791, reveal)
+        } else if appearance.reduce_transparency {
+            Ink(0x485e7c, reveal)
+        } else if GLASS {
             Ink(0x030917, 0.52)
         } else {
             Ink(0xbfd9f8, 0.22 * reveal)
@@ -626,11 +632,16 @@ impl<const GLASS: bool> SliderControl<GLASS> {
                     self.fraction(),
                 );
             }
-            c.fill(
-                r,
-                r.height * 0.5,
-                Ink(0xf8fcff, reveal * if self.enabled() { 1. } else { 0.45 }),
-            );
+            let opacity = reveal * if self.enabled() { 1. } else { 0.45 };
+            c.fill(r, r.height * 0.5, Ink(0xf8fcff, opacity));
+            if appearance.increase_contrast {
+                c.outline(
+                    r,
+                    r.height * 0.5,
+                    2.0_f32.min(r.height * 0.15),
+                    Ink(0x061b2b, opacity),
+                );
+            }
         }
     }
 }
@@ -673,6 +684,7 @@ mod tests {
         assert!(s.glass_visible() && alpha > 0. && alpha < 1.);
         s.step(0.4);
         let held = s.thumb(R);
+        assert_eq!(held.role, GlassRole::Handle);
         assert!(held.rect.height > R.height && held.material.tint.is_none());
         assert!(s.contains(R, Vec2::new(R.center().x, R.y - 0.25)));
         s.interact(R, Event::Move(R.center()));

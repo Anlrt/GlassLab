@@ -6,7 +6,7 @@ use super::{Event, Gesture, Interaction};
 use crate::view::{Canvas, Ink};
 use crate::{
     fluid::{Deformation, Droplet, substeps},
-    optics::{Animated, Glass, Material, Rect, Spring, Vec2},
+    optics::{Animated, Glass, GlassRole, Material, Rect, Spring, Vec2},
 };
 
 const SNAP: Spring = Spring::new(0.43, 0.33);
@@ -133,6 +133,7 @@ impl GlassSwitch {
     pub fn thumb(&self, track: Rect) -> Glass {
         self.deformation()
             .apply(Glass::new(self.thumb_rect(track)).material(self.material))
+            .role(GlassRole::Handle)
     }
 
     /// Feed an event in local coordinates. Returns only committed changes.
@@ -245,19 +246,35 @@ impl GlassSwitch {
         let radius = track.height.min(track.width) * 0.5;
         let center = track.center();
         let half = travel(track) * 0.5;
-        c.fill(track, radius, Ink(0x071832, 0.93 * opacity));
+        let appearance = c.appearance();
+        let contrast = appearance.increase_contrast;
+        let backing = if contrast {
+            Ink(0x58708a, opacity)
+        } else if appearance.reduce_transparency {
+            Ink(0x071832, opacity)
+        } else {
+            Ink(0x071832, 0.93 * opacity)
+        };
+        c.fill(track, radius, backing);
         c.fill(track, radius, Ink(0x12d6ae, opacity * on));
         c.line(
             [center.x - half, center.y - 18. * scale],
             [center.x - half, center.y + 18. * scale],
-            7. * scale,
-            Ink(0xf3ffff, opacity * 0.88 * on),
+            if contrast { 9. } else { 7. } * scale,
+            if contrast {
+                Ink(0x061b2b, opacity * on)
+            } else {
+                Ink(0xf3ffff, opacity * 0.88 * on)
+            },
         );
         c.outline(
             Rect::centered(center + Vec2::X * half, Vec2::splat(40. * scale)),
             20. * scale,
-            6. * scale,
-            Ink(0xf3ffff, opacity * 0.86 * (1. - on)),
+            if contrast { 8. } else { 6. } * scale,
+            Ink(
+                0xf3ffff,
+                opacity * if contrast { 1. } else { 0.86 } * (1. - on),
+            ),
         );
     }
 }
@@ -288,6 +305,7 @@ mod tests {
         for s in [0.125, 1., 3.] {
             let r = Rect::new(13., -80., TRACK.width * s, TRACK.height * s);
             let mut toggle = GlassSwitch::new(false);
+            assert_eq!(toggle.thumb(r).role, GlassRole::Handle);
             let p = toggle.thumb_rect(r).center() + Vec2::Y * 90. * s;
             assert!(!Glass::new(r).contains(p));
             assert_eq!(toggle.interact(r, Event::Press(p)), None);

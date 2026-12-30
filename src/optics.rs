@@ -6,6 +6,32 @@ pub use glam::Vec2;
 mod finish;
 pub use finish::{Finish, Refraction};
 
+/// Host-selected visual preferences. These are independent of motion, layout
+/// and the platform. Set them before painting the frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Appearance {
+    /// Use opaque supporting surfaces and solid handles. A marker over
+    /// existing text becomes a contour so the label remains readable.
+    pub reduce_transparency: bool,
+    /// Keep a stronger boundary and protect foreground contrast over art.
+    pub increase_contrast: bool,
+}
+
+/// What a glass part supports when accessibility preferences are active.
+/// For a fused sheet the first visible part also chooses the role.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GlassRole {
+    /// Light ink over dark glass. Negative [Finish::adaptation] reverses this.
+    #[default]
+    Surface,
+    /// Always support dark ink, even when animating to a neutral clear lens.
+    LightSurface,
+    /// A moving handle that must remain distinct from the rail beneath it.
+    Handle,
+    /// A selection or focus lens over already painted text or icons.
+    Overlay,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
     pub x: f32,
@@ -171,6 +197,8 @@ pub struct Glass {
     pub rect: Rect,
     pub shape: Shape,
     pub material: Material,
+    pub role: GlassRole,
+    overlay_strength: f32,
     strain: Vec2,
     flow: Vec2,
     group: Option<ContainerId>,
@@ -192,6 +220,8 @@ impl Glass {
             rect,
             shape: Shape::Capsule,
             material: Material::clear(),
+            role: GlassRole::Surface,
+            overlay_strength: 1.,
             strain: Vec2::ZERO,
             flow: Vec2::ZERO,
             group: None,
@@ -205,6 +235,30 @@ impl Glass {
     pub fn material(mut self, material: Material) -> Self {
         self.material = material;
         self
+    }
+    /// Set how the sheet responds to [Appearance]. Geometry is unaffected.
+    pub fn role(mut self, role: GlassRole) -> Self {
+        self.role = role;
+        self.overlay_strength = 1.;
+        self
+    }
+
+    /// Mark a transient overlay and fade its accessibility outline in step
+    /// with the host's own material animation. A plain [GlassRole::Overlay]
+    /// uses full strength.
+    pub fn overlay(mut self, strength: f32) -> Self {
+        self.role = GlassRole::Overlay;
+        self.overlay_strength = if strength.is_finite() {
+            strength.clamp(0., 1.)
+        } else {
+            0.
+        };
+        self
+    }
+
+    /// None for supporting surfaces and handles.
+    pub fn overlay_strength(&self) -> Option<f32> {
+        (self.role == GlassRole::Overlay).then_some(self.overlay_strength)
     }
     /// Area-preserving stretch along an arbitrary axis. Encode angle θ as
     /// (cos(2θ), sin(2θ)) times log(stretch), continuous when motion reverses.
@@ -300,6 +354,7 @@ pub struct Layer {
 #[derive(Debug)]
 pub struct Scene {
     pub light_degrees: f32,
+    appearance: Appearance,
     layers: Vec<Layer>,
     // Keep the part vectors of last frame's peers for the next build.
     // Only the active prefix is valid for this frame.
@@ -309,6 +364,7 @@ impl Default for Scene {
     fn default() -> Self {
         Self {
             light_degrees: -34.,
+            appearance: Appearance::default(),
             layers: Vec::new(),
             active: 0,
         }
@@ -317,6 +373,16 @@ impl Default for Scene {
 impl Scene {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Preferences for low-level glass drawing. Higher-level hosts should
+    /// set them on the entire drawing so ink receives them as well.
+    pub fn set_appearance(&mut self, appearance: Appearance) {
+        self.appearance = appearance;
+    }
+
+    pub fn appearance(&self) -> Appearance {
+        self.appearance
     }
 
     pub fn set_light_angle(&mut self, degrees: f32) {
@@ -399,6 +465,21 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn accessibility_marker_follows_the_fade_of_a_transient_lens() {
+        let part = Glass::new(Rect::new(1., 2., 100., 24.));
+        assert_eq!(part.overlay_strength(), None);
+        assert_eq!(part.overlay(0.35).overlay_strength(), Some(0.35));
+        assert_eq!(part.overlay(f32::NAN).overlay_strength(), Some(0.));
+        assert_eq!(part.overlay(1.2).overlay_strength(), Some(1.));
+        assert_eq!(
+            part.overlay(0.1)
+                .role(GlassRole::Overlay)
+                .overlay_strength(),
+            Some(1.)
+        );
+    }
+
     #[test]
     fn diagonal_strain_is_reversible_and_preserves_area() {
         let unit = Glass::new(Rect::new(0., 0., 10., 10.));

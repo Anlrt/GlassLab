@@ -7,7 +7,7 @@ use glass_lab::{
     Transition,
     collection::{Cells, Collection, Layout},
     controls::{Event, GlassButton, GlassSlider, SegmentedControl},
-    optics::{Animated, Color, Glass, Material, Rect, Shape, Spring, Vec2},
+    optics::{Animated, Appearance, Color, Glass, Material, Rect, Shape, Spring, Vec2},
     routing::{Direction, Source},
     ui::{Node, Phase, Ui, Value},
     view::{BackdropScale, Canvas, Composition, Drawing, Gpu, Ink, Size, Studio},
@@ -32,6 +32,10 @@ fn main() -> io::Result<()> {
     while let Some(arg) = args.next() {
         if arg == "--reduced-motion" {
             home.input(Input::Reduce);
+        } else if arg == "--increase-contrast" {
+            home.graphics.appearance.increase_contrast = true;
+        } else if arg == "--reduce-transparency" {
+            home.graphics.appearance.reduce_transparency = true;
         } else if arg == "--quarter-backdrop" {
             home.graphics.scale = BackdropScale::Quarter;
         } else if arg == "--half-color" {
@@ -44,7 +48,7 @@ fn main() -> io::Result<()> {
             );
         } else {
             return Err(io::Error::other(
-                "Use --reduced-motion, --quarter-backdrop, --half-color or --report FOLDER",
+                "Use --reduced-motion, --increase-contrast, --reduce-transparency, --quarter-backdrop, --half-color or --report FOLDER",
             ));
         }
     }
@@ -61,6 +65,7 @@ fn main() -> io::Result<()> {
 struct Graphics {
     scale: BackdropScale,
     half_color: bool,
+    appearance: Appearance,
 }
 
 impl Graphics {
@@ -97,6 +102,10 @@ enum Input {
     Library,
     Filter,
     Reduce,
+    Contrast,
+    Transparency,
+    #[cfg(feature = "desktop")]
+    CycleAppearance,
     Next,
     Prev,
     PointerMove(Vec2),
@@ -581,6 +590,31 @@ impl Home {
     }
     fn input(&mut self, input: Input) -> bool {
         use Input::*;
+        // Presentation shortcuts work even during modal capture. They do
+        // not steal hover, reset a preview or rebuild the focused controls.
+        let appearance = &mut self.graphics.appearance;
+        match input {
+            // A stick click advances one setting at a time and reaches
+            // every combination, even after keyboard or command-line input.
+            #[cfg(feature = "desktop")]
+            CycleAppearance => {
+                if appearance.increase_contrast == appearance.reduce_transparency {
+                    appearance.increase_contrast ^= true;
+                } else {
+                    appearance.reduce_transparency ^= true;
+                }
+                return false;
+            }
+            Contrast => {
+                appearance.increase_contrast = !appearance.increase_contrast;
+                return false;
+            }
+            Transparency => {
+                appearance.reduce_transparency = !appearance.reduce_transparency;
+                return false;
+            }
+            _ => {}
+        }
         if !matches!(
             input,
             PointerMove(_) | PointerUp(_) | PointerDown(_) | Scroll(_)
@@ -665,7 +699,9 @@ impl Home {
                     self.header.input(Event::Release(p))
                 }
             }
-            Cancel | Reduce => unreachable!(),
+            Cancel | Reduce | Contrast | Transparency => unreachable!(),
+            #[cfg(feature = "desktop")]
+            CycleAppearance => unreachable!(),
         }
         self.flush();
         false

@@ -28,6 +28,36 @@ Use `SegmentedControl::on_glass()` when the host already draws the glass track. 
 
 Use `GlassSlider::interactive()` for a solid handle that changes to a lens while dragging or adjusting with keys or a controller. Call `.material(...)` to customise the engaged lens. Reduced motion keeps the solid handle. Both options are also available on form builders. See [Glass Home](../examples/home.rs) for input routing and [its drawing code](../examples/home/art.rs) for layer order.
 
+## Appearance preferences
+
+Set the preferences once on the frame, before drawing any controls. They apply to built-in controls, declarative forms, nested groups and every optical plane created through the drawing API. Both flags default to false. Motion is independent.
+
+```rust
+use glass_lab::{optics::Appearance, view::Composition};
+
+let mut frame = Composition::new((1280, 720), 1.);
+frame.set_appearance(Appearance {
+    increase_contrast: true,
+    reduce_transparency: false,
+});
+assert!(frame.root().appearance().increase_contrast);
+```
+
+`Composition::reset` preserves these preferences. Repaint on a change and retain existing controls, keys and input routing. Recorded ink keeps the colours it was given. For manual drawing, use `Drawing::set_appearance` and add planes with `push_layer()`. Direct users of `Scene` and `Canvas` can set preferences separately. Custom painters can read `Group::appearance()` or `Canvas::appearance()`.
+
+| Role | Intended use |
+|---|---|
+| `GlassRole::Surface` | Default for light text. Negative `finish.adaptation` chooses a light background for dark text. |
+| `GlassRole::LightSurface` | Keep a light background when the material animates to a neutral clear lens. |
+| `GlassRole::Handle` | A pale moving handle with a dark edge against the rail. |
+| `GlassRole::Overlay` | A marker above existing ink. With reduced transparency, only the outline and shadow are drawn. Use `glass.overlay(strength)` for a fading marker. |
+
+Use `glass.role(...)` on custom parts. The first visible part of a fused sheet supplies its role and material. Stronger contrast protects text by limiting the brightness range of the supporting surface. Reduced transparency uses solid fills, skips optical sampling and avoids building the blur pyramid for those sheets. Content beneath the glass still renders. Neither option changes geometry or motion.
+
+The host reads platform settings, chooses the foreground, paints custom content and requests a redraw after a preference change. Verify real text and focus indicators on representative backgrounds. The [GPU test](../tests/appearance.rs) checks black and white ink on panels over black, white and checkerboard backgrounds. It samples the panel interior away from glyphs and edges. It cannot certify arbitrary text colours or artwork.
+
+In Glass Home and Glass Lab use **C** and **T** or pass `--increase-contrast` and `--reduce-transparency`. Click the left stick in Glass Home to cycle through all four states. The examples keep these choices in memory for the session.
+
 ## Cost controls
 
 Try `GlassHome.exe --quarter-backdrop --half-color --report home-options` or pass either flag separately. The CSV records the first diffuse level in `backdrop_scale` and distinguishes `half_requested` from `half_active`. Omit `--report home-options` for the interactive window.

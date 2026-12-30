@@ -293,16 +293,21 @@ impl Stack {
         for spare in &mut self.stages[count..] {
             spare.renderer.release_targets();
         }
+        // An all-solid stack can let go of its shared pyramid. A single
+        // plane retains the short Tab grace period until release_overlay().
+        if count >= 2
+            && self.stages[1..count]
+                .iter()
+                .all(|s| s.renderer.max_frost() == 0.)
+        {
+            self.upper_frost.release();
+        }
         // A two-plane scene can stay visible indefinitely after leaving the
-        // mixer. Release its scratch image immediately. For a single
-        // plane the app's short Tab grace period ends in release_overlay().
+        // mixer. Release its scratch image immediately.
         if count == 2 {
             self.scratch = None;
             self.resident[1] = None;
             self.small_frames = 0;
-            if self.stages[1].renderer.max_frost() == 0. {
-                self.upper_frost.release();
-            }
         }
         count
     }

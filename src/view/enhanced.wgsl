@@ -68,6 +68,9 @@ fn enhanced(v: Vertex) -> @location(0) vec4f {
         if coverage <= 0. { return vec4f(0., 0., 0., shadow); }
     }
 
+    if layer.treatment.x != 0. {
+        return solid_pixel(layer, f.distance, coverage, shadow);
+    }
     // At a partially covered pixel, trace from inside the covered portion.
     // Otherwise an entire half pixel would sample the same grazing tangent.
     let inset = max(0.5*coverage, -f.distance);
@@ -184,5 +187,6 @@ fn enhanced(v: Vertex) -> @location(0) vec4f {
     // the full adaptive response and the edge carries the reflected colour.
     light = finish_color(light, layer.tint, layer.light.w,
                          layer.response.z*(1.-0.84*edge*edge), highlight);
+    if layer.treatment.y != 0. { light = contrast_color(layer, f.distance, light); }
     return vec4f(light*coverage, coverage + shadow*(1.-coverage));
 }

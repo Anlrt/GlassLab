@@ -151,6 +151,22 @@ impl<'a> GlassTile<'a> {
         let on = self.position().clamp(0., 1.);
         let opacity = if self.enabled() { 1. } else { 0.44 };
         let white = Ink(0xf8fcff, opacity);
+        let appearance = c.appearance();
+        if appearance.increase_contrast || appearance.reduce_transparency {
+            if self.pressed() && self.hovered() {
+                c.outline(r, r.height * 0.5, 2.5, white);
+            }
+            // The off-state badge behind the tile disappears when the
+            // capsule becomes solid. Restore its silhouette in foreground ink.
+            if on < 1. {
+                c.outline(
+                    Rect::centered(p, Vec2::splat(56. * s)),
+                    28. * s,
+                    2. * s,
+                    Ink(0xd3e0f6, opacity * (1. - on)),
+                );
+            }
+        }
         if on > 0. {
             c.dot(p.x, p.y, 28. * s, Ink(self.accent, on * opacity));
         }
@@ -184,7 +200,14 @@ impl<'a> GlassTile<'a> {
                 &fit(status, 15. * s, false),
                 [left, p.y + 10. * s],
                 15. * s,
-                Ink(0xd3e0f6, (2. * on - 1.).abs() * opacity),
+                Ink(
+                    if appearance.increase_contrast {
+                        0xffffff
+                    } else {
+                        0xd3e0f6
+                    },
+                    (2. * on - 1.).abs() * opacity,
+                ),
                 false,
                 0.,
             );

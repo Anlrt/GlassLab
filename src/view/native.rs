@@ -1,7 +1,7 @@
 //! Glass Lab rasterizer. One background triangle and one cropped quad per optical
 //! layer. The optical field of a fused cluster is evaluated only within its bounds.
 use super::{Ink, Size, attachment, frost::Frost};
-use crate::optics::{Scene, Vec2};
+use crate::optics::{Appearance, Glass, GlassRole, Scene, Vec2};
 use bytemuck::{Pod, Zeroable};
 use wgpu::*;
 
@@ -26,6 +26,26 @@ struct SurfaceData {
     parts: [u32; 4],
     profiles: [f32; 4],
     response: [f32; 4],
+    treatment: [f32; 4],
+}
+
+// Keep presentation in the retained sheet data. A preference change must
+// invalidate the exact same pixels as a material change, including in tiles.
+fn treatment(glass: &Glass, appearance: Appearance) -> [f32; 4] {
+    if appearance == Appearance::default() {
+        return [0.; 4];
+    }
+    let light = match glass.role {
+        GlassRole::Surface => glass.material.finish.adaptation < 0.,
+        GlassRole::LightSurface | GlassRole::Handle => true,
+        GlassRole::Overlay => false,
+    };
+    [
+        appearance.reduce_transparency.into(),
+        appearance.increase_contrast.into(),
+        light.into(),
+        glass.overlay_strength().unwrap_or(-1.),
+    ]
 }
 
 #[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
@@ -64,6 +84,7 @@ impl Part {
 struct Batch {
     surfaces: Vec<SurfaceData>,
     parts: Vec<Part>,
+    opaque: bool,
 }
 impl Batch {
     fn ray_bounds(&self) -> [f32; 4] {
@@ -86,6 +107,8 @@ impl Batch {
     fn prepare(&mut self, scene: &Scene, scale: f32, size: Size) {
         self.surfaces.clear();
         self.parts.clear();
+        let appearance = scene.appearance();
+        self.opaque = appearance.reduce_transparency;
         let limit = Vec2::new(size.0 as f32, size.1 as f32);
         let source = scene.light_degrees.to_radians();
         let (sin, cos) = source.sin_cos();
@@ -134,7 +157,7 @@ impl Batch {
                 optics: [
                     m.refraction.clamp(0., 1.),
                     (m.depth * scale).max(0.),
-                    m.frost * scale,
+                    if self.opaque { 0. } else { m.frost * scale },
                     m.dispersion.clamp(0., 1.),
                 ],
                 tint: m.tint.map_or([0.; 4], |c| Ink(c.rgb, c.alpha).linear()),
@@ -162,6 +185,7 @@ impl Batch {
                         0.
                     },
                 ],
+                treatment: treatment(&layer.parts[0], appearance),
             });
         }
     }
@@ -496,7 +520,10 @@ impl Renderer {
         } else {
             None
         };
-        let sharp = self.batch.surfaces.is_empty() || (overlay && max_frost == 0.);
+        // Even a clear lens normally needs the downsampled backdrop at its
+        // rim. Solid sheets and outline-only overlays never sample it.
+        let sharp =
+            self.batch.opaque || self.batch.surfaces.is_empty() || (overlay && max_frost == 0.);
         // viewport.w: +1 sharp only, 0 half-resolution, -1 quarter-resolution.
         let backdrop = match (sharp, frost.scale()) {
             (true, _) => 1.,
@@ -664,6 +691,33 @@ impl Renderer {
 mod tests {
     use super::*;
     use crate::optics::{Glass, Rect};
+
+    #[test]
+    fn appearance_invalidates_static_glass_and_skips_diffuse_work_when_solid() {
+        let size = (640, 480);
+        let mut scene = Scene::new();
+        let pane =
+            Glass::new(Rect::new(32., 24., 120., 96.)).material(crate::optics::Material::panel());
+        scene.add(pane);
+        let mut original = Batch::default();
+        original.prepare(&scene, 1., size);
+        let mut next = Batch::default();
+        for reduce_transparency in [true, false] {
+            scene.set_appearance(Appearance {
+                increase_contrast: true,
+                reduce_transparency,
+            });
+            next.prepare(&scene, 1., size);
+            assert!(next.damage(&original, size).is_some());
+            assert!(next.parts == original.parts);
+            assert_eq!(next.opaque, reduce_transparency);
+            assert_eq!(next.surfaces[0].optics[2] == 0., reduce_transparency);
+        }
+        scene.set_appearance(Appearance::default());
+        next.prepare(&scene, 1., size);
+        assert_eq!(next.damage(&original, size), None);
+    }
+
     #[test]
     fn culling_preserves_indices_and_respects_scale() {
         let mut s = Scene::new();

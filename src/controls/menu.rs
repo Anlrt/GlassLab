@@ -87,6 +87,7 @@ impl MenuMarker {
         m.dispersion = 0.24 * opacity;
         m.tint = Some(Color::hex(0x99efff).with_alpha(0.074 * opacity));
         Glass::new(rect)
+            .overlay(opacity)
             .shape(Shape::Rounded(corner))
             .flow(Vec2::Y * (0.048 * speed))
             .material(m)

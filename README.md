@@ -27,6 +27,8 @@ The app prefers hardware DirectX 12. To try Vulkan, set `$env:WGPU_BACKEND = 'vu
 
 ## Glass Home
 
+In both Glass Lab and Glass Home use **C** for stronger contrast and **T** for opaque surfaces. In Glass Home, click the left stick to cycle through all four combinations. These settings are independent of motion. See [appearance preferences](docs/materials.md#appearance-preferences) for host integration.
+
 Open `dist\GlassHome.exe` to try the [standalone home screen](examples/home.rs). Navigate the carousel with the arrow keys or a controller. Press **L** for the 1,000-item library, **F** for favorites, **A** for the demo mixer and **F11** for fullscreen. The example runs offline and keeps all changes in memory.
 
 Drag the top selector between pages to see it refract the labels. In the mixer, adjust a slider to turn its solid handle into a lens. The [material guide](docs/materials.md) covers both controls and the optional `--quarter-backdrop` and `--half-color` settings.

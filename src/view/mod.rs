@@ -9,7 +9,7 @@ mod measure;
 mod native;
 mod profiling;
 mod stack;
-use crate::optics::Scene;
+use crate::optics::{Appearance, Scene};
 pub use composition::{Composition, Group};
 pub use frost::BackdropScale;
 pub use grouping::GlassGrouping;
@@ -522,9 +522,29 @@ impl Drawing {
             layers: Vec::new(),
         }
     }
+    /// Set preferences before painting. Repaint on a change, as previously
+    /// recorded text and vector commands keep their original colours.
+    pub fn set_appearance(&mut self, appearance: Appearance) {
+        self.scene.set_appearance(appearance);
+        self.underlay.set_appearance(appearance);
+        self.accents.set_appearance(appearance);
+        self.ink.set_appearance(appearance);
+        for layer in &mut self.layers {
+            layer.scene.set_appearance(appearance);
+            layer.ink.set_appearance(appearance);
+        }
+    }
+
+    pub fn appearance(&self) -> Appearance {
+        self.scene.appearance()
+    }
+
     /// Start a new optical plane. Adjacent ink-only planes are batched together.
     pub fn push_layer(&mut self) -> &mut OpticalLayer {
-        self.layers.push(OpticalLayer::default());
+        let mut layer = OpticalLayer::default();
+        layer.scene.set_appearance(self.appearance());
+        layer.ink.set_appearance(self.appearance());
+        self.layers.push(layer);
         self.layers.last_mut().unwrap()
     }
 

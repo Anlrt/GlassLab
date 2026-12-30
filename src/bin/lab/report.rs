@@ -5,7 +5,7 @@ mod review;
 mod stress;
 
 use super::model::{Hit, Lab};
-use glass_lab::optics::Vec2;
+use glass_lab::optics::{Appearance, Vec2};
 use glass_lab::view::{self, Capture, Gpu, OpticalModel, Studio};
 use std::io::{self, Write};
 use std::path::Path;
@@ -35,7 +35,7 @@ fn prepare_scene(app: &mut Lab, scene: usize, ticks: u32) {
     }
 }
 
-pub fn run(mode: &str, out: &Path, model: OpticalModel) -> io::Result<()> {
+pub fn run(mode: &str, out: &Path, model: OpticalModel, appearance: Appearance) -> io::Result<()> {
     std::fs::create_dir_all(out)?;
     let mut report = std::fs::File::create(out.join("results.txt"))?;
     let gpu = if mode == "--stress" {
@@ -64,6 +64,9 @@ pub fn run(mode: &str, out: &Path, model: OpticalModel) -> io::Result<()> {
         }
     }
     writeln!(report, "Optical model {model:?}")?;
+    if mode == "--preview" {
+        writeln!(report, "{appearance:?}")?;
+    }
     let mut stage = Studio::new(&gpu.device, view::RGBA);
     stage.set_optical_model(model);
     if mode == "--ui-review" {
@@ -142,6 +145,7 @@ pub fn run(mode: &str, out: &Path, model: OpticalModel) -> io::Result<()> {
     let image = Capture::new(&gpu, size);
     let mut app = Lab::new(size);
     app.optical_model = model;
+    app.appearance = appearance;
     // Export historical compositions for regression checks. Benchmark and
     // display modes above use the complete five-tab interface.
     app.reference_layout = true;
@@ -237,6 +241,7 @@ pub fn run(mode: &str, out: &Path, model: OpticalModel) -> io::Result<()> {
         let mut demo = Lab::new(size);
         demo.extended_nav = true;
         demo.optical_model = model;
+        demo.appearance = appearance;
         demo.activate(Hit::Tab(crate::showcase::INDEX));
         let mut wallpaper = crate::live::LiveBackdrop::new(&gpu.device);
         for (i, name) in ["Composition", "Sunset", "Tide"].iter().enumerate() {

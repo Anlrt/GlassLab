@@ -9,7 +9,7 @@ use glass_lab::{
     Profile,
     controls::{Event, GlassPanel, GlassSlider, Paint, Surface},
     fluid::Droplet,
-    optics::{Animated, Color, Glass, Material, Rect, Shape, Spring, Vec2},
+    optics::{Animated, Appearance, Color, Glass, GlassRole, Material, Rect, Shape, Spring, Vec2},
     ui::{Node, Phase, Ui, Value},
     view::{Composition, Ink, Size},
 };
@@ -237,6 +237,7 @@ impl Lab {
             self.profile,
             self.layered,
             self.show.seconds as f32,
+            self.appearance,
         );
         scene.set_light_angle(self.light.value);
         scene
@@ -252,14 +253,29 @@ pub fn sample(size: Size, seconds: f32, moving_glass: bool) -> Composition {
     } else {
         State::default()
     };
-    design(Layout::new(size), &state, Profile::default(), true, seconds)
+    design(
+        Layout::new(size),
+        &state,
+        Profile::default(),
+        true,
+        seconds,
+        Appearance::default(),
+    )
 }
 
-fn design(l: Layout, state: &State, profile: Profile, layered: bool, time: f32) -> Composition {
+fn design(
+    l: Layout,
+    state: &State,
+    profile: Profile,
+    layered: bool,
+    time: f32,
+    appearance: Appearance,
+) -> Composition {
     let t = state.seconds as f32 * (TAU / 48.);
     let amount = state.slider().fraction();
     let palette = state.palette as usize;
     let mut frame = Composition::new(l.size, l.scale);
+    frame.set_appearance(appearance);
     let mut root = frame.root();
     let center = Vec2::new(l.w * 0.5, l.h * 0.5 - 117.);
     let mut crystal = profile.material();
@@ -331,7 +347,7 @@ fn design(l: Layout, state: &State, profile: Profile, layered: bool, time: f32) 
             clear.shadow.blur = 6.;
             clear.shadow.offset_y = 3.;
             let swatch = Glass::new(box_at(focus, 119., 64., 64.)).material(clear);
-            deck.glass(state.swatch.apply(swatch));
+            deck.glass(state.swatch.apply(swatch).role(GlassRole::Overlay));
             deck.glass(state.slider().thumb(TRACK));
             let mut chip = clear;
             chip.tint = Some(Color::hex(0x132445).with_alpha(0.30));

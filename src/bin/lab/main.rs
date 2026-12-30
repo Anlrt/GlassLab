@@ -15,7 +15,7 @@ mod showcase;
 mod timing;
 use glass_lab::{
     Profile,
-    optics::Vec2,
+    optics::{Appearance, Vec2},
     view::{Gpu, Studio},
     wgpu::CurrentSurfaceTexture,
 };
@@ -307,6 +307,29 @@ impl View {
         if repeat && !matches!(code, ArrowLeft | ArrowRight | ArrowUp | ArrowDown) {
             return false;
         }
+        // Presentation shortcuts must keep pointer capture, the current
+        // input modality and even an open help sheet intact.
+        if matches!(code, KeyC | KeyT) {
+            let status = if code == KeyC {
+                l.appearance.increase_contrast ^= true;
+                if l.appearance.increase_contrast {
+                    "Повышенная контрастность включена"
+                } else {
+                    "Обычная контрастность"
+                }
+            } else {
+                l.appearance.reduce_transparency ^= true;
+                if l.appearance.reduce_transparency {
+                    "Прозрачность уменьшена"
+                } else {
+                    "Обычная прозрачность"
+                }
+            };
+            if !l.help {
+                l.message(status);
+            }
+            return true;
+        }
         l.pad_focus = false;
         l.key_focus = matches!(
             code,
@@ -408,6 +431,8 @@ fn wake_for(deadlines: [Option<Instant>; 5]) -> ControlFlow {
 #[derive(Default)]
 struct App {
     view: Option<View>,
+    appearance: Appearance,
+    composition: bool,
     smoke: bool,
     smoke_recovery: bool,
     display_test: Option<timing::DisplayTest>,
@@ -422,6 +447,7 @@ impl ApplicationHandler for App {
         }
         let result = View::new(el, self.smoke, !self.smoke && self.display_test.is_none())
             .and_then(|mut v| {
+                v.lab.appearance = self.appearance;
                 if self.smoke {
                     v.lab.activate(Hit::Tab(1));
                     v.lab.update(1. / 60.);
@@ -466,10 +492,7 @@ impl ApplicationHandler for App {
                     }
                     el.exit();
                 } else {
-                    if std::env::args_os()
-                        .nth(1)
-                        .is_some_and(|s| s == "--composition")
-                    {
+                    if self.composition {
                         v.lab.activate(Hit::Tab(showcase::INDEX));
                     }
                     if self.display_test.is_some() {
@@ -714,10 +737,30 @@ impl ApplicationHandler for App {
         ]));
     }
 }
+fn appearance_flag(appearance: &mut Appearance, flag: &std::ffi::OsStr) -> bool {
+    if flag == "--increase-contrast" {
+        appearance.increase_contrast = true;
+    } else if flag == "--reduce-transparency" {
+        appearance.reduce_transparency = true;
+    } else {
+        return false;
+    }
+    true
+}
+
 fn run() -> io::Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let flag = args.next().unwrap_or_default();
+    let mut appearance = Appearance::default();
+    let mut flag = args.next().unwrap_or_default();
+    while appearance_flag(&mut appearance, &flag) {
+        flag = args.next().unwrap_or_default();
+    }
     let mode = flag.to_str().unwrap_or("");
+    if appearance != Appearance::default() && !matches!(mode, "" | "--composition" | "--preview") {
+        return Err(io::Error::other(
+            "Appearance options require interactive mode or --preview",
+        ));
+    }
     if matches!(
         mode,
         "--preview" | "--sequence" | "--bench" | "--stress" | "--ui-review"
@@ -725,18 +768,27 @@ fn run() -> io::Result<()> {
         let path = args
             .next()
             .ok_or_else(|| io::Error::other("Expected output folder"))?;
-        let model = match args.next() {
-            None => glass_lab::view::OpticalModel::Enhanced,
-            Some(flag) if flag == "--classic" && args.next().is_none() => {
-                glass_lab::view::OpticalModel::Classic
+        use glass_lab::view::OpticalModel;
+        let mut model = OpticalModel::Enhanced;
+        for flag in args {
+            if flag == "--classic" && model == OpticalModel::Enhanced {
+                model = OpticalModel::Classic;
+            } else if mode != "--preview" || !appearance_flag(&mut appearance, &flag) {
+                return Err(io::Error::other(format!(
+                    "Unexpected {mode} option {flag:?}"
+                )));
             }
-            _ => {
-                return Err(io::Error::other(
-                    "Expected an output folder and optional --classic",
-                ));
+        }
+        return report::run(mode, Path::new(&path), model, appearance);
+    }
+    if mode == "--composition" {
+        for flag in args.by_ref() {
+            if !appearance_flag(&mut appearance, &flag) {
+                return Err(io::Error::other(format!(
+                    "Unexpected {mode} option {flag:?}"
+                )));
             }
-        };
-        return report::run(mode, Path::new(&path), model);
+        }
     }
     let display = mode == "--display-test";
     let log = if mode == "--frame-log" || display {
@@ -759,6 +811,8 @@ fn run() -> io::Result<()> {
         ));
     }
     let mut app = App {
+        appearance,
+        composition: mode == "--composition",
         smoke: matches!(mode, "--smoke" | "--smoke-recovery"),
         smoke_recovery: mode == "--smoke-recovery",
         display_test: display.then(timing::DisplayTest::default),
@@ -784,6 +838,37 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presentation_changes_keep_pointer_capture_and_input_modality() {
+        let mut lab = Lab::new((1600, 900));
+        lab.draw("DX12");
+        let rect = lab
+            .targets
+            .iter()
+            .find(|(_, hit)| *hit == Hit::Lens)
+            .unwrap()
+            .0;
+        lab.pointer_moved(rect.center());
+        lab.press();
+        let grab = lab.drag.expect("lens captured");
+        let before = lab.profile;
+        for key in [KeyCode::KeyC, KeyCode::KeyT] {
+            assert!(View::keyboard(&mut lab, key, false));
+            assert!(!View::keyboard(&mut lab, key, true));
+            let frame = lab.draw("DX12");
+            assert!(frame.appearance().increase_contrast);
+            assert_eq!(frame.appearance().reduce_transparency, key == KeyCode::KeyT);
+            assert_eq!(lab.drag, Some(grab));
+            assert_eq!(lab.profile, before);
+        }
+        lab.release();
+        lab.pad_focus = true;
+        lab.help = true;
+        assert!(View::keyboard(&mut lab, KeyCode::KeyT, false));
+        assert!(lab.pad_focus && lab.help);
+        assert!(!lab.appearance.reduce_transparency);
+    }
 
     #[test]
     fn background_sleeps_but_other_deadlines_still_fire() {

@@ -674,10 +674,15 @@ impl Lab {
                 m.shadow.blur = 7.;
                 m.shadow.opacity = 0.16 * opacity;
                 m.tint = Some(Color::hex(0x99efff).with_alpha(0.10 * opacity));
-                focus.scene.add(Glass::new(marker).flow(flow).material(m));
+                focus
+                    .scene
+                    .add(Glass::new(marker).overlay(opacity).flow(flow).material(m));
                 &mut focus.ink
             } else {
                 f.ink.fill(marker, radius, Ink(MINT.0, 0.16 * opacity));
+                if self.appearance.increase_contrast {
+                    f.ink.outline(marker, radius, 2., Ink(MINT.0, opacity));
+                }
                 &mut f.ink
             }
         } else {
@@ -696,7 +701,12 @@ impl Lab {
             let [cx, cy, _, h] = Quick::marker_target(self.quick.selected);
             let baseline = cy + h * 0.5 - 9.;
             if baseline < p.height - GUTTER {
-                ink.fill(box_at(p.x + cx, p.y + baseline, 24., 3.), 1.5, MINT);
+                let (w, h) = if self.appearance.increase_contrast {
+                    (36., 5.)
+                } else {
+                    (24., 3.)
+                };
+                ink.fill(box_at(p.x + cx, p.y + baseline, w, h), h * 0.5, MINT);
             }
         }
         ink

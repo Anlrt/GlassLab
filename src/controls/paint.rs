@@ -73,7 +73,14 @@ pub(crate) fn paint_batch<'a>(
                     Shape::Continuous(radius) => Shape::Continuous(radius.max(0.) + 5.),
                     Shape::Capsule | Shape::Superellipse(_) => shape,
                 };
-                c.outline_shape(halo, outer, 2., Ink(0x9efff1, 0.94));
+                if c.appearance().increase_contrast {
+                    // Opposing bands keep the indicator distinct over
+                    // both bright artwork and deep shadows.
+                    c.outline_shape(halo, outer, 5., Ink(0x030917, 1.));
+                    c.outline_shape(halo, outer, 3., Ink(0x9efff1, 1.));
+                } else {
+                    c.outline_shape(halo, outer, 2., Ink(0x9efff1, 0.94));
+                }
             }
         }
     });

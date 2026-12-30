@@ -64,6 +64,50 @@ fn drag_between_pages_cancels_or_commits_and_preserves_selection() {
 }
 
 #[test]
+fn appearance_shortcuts_preserve_modal_capture_focus_and_preview() {
+    let mut h = Home::new(100);
+    h.input(Audio);
+    settle(&mut h);
+    let key = Action::Channel(0);
+    let rect = h.popup.bounds(key).unwrap();
+    let panel = h.overlay_target();
+    let start = h
+        .popup
+        .get::<GlassSlider>(key)
+        .unwrap()
+        .thumb(rect)
+        .rect
+        .center()
+        + Vec2::new(panel.x, panel.y);
+    let end = start - Vec2::X * 78.;
+    h.input(PointerDown(start));
+    h.input(PointerMove(end));
+    let focus = h.popup.focused();
+    let preview = h.popup.get::<GlassSlider>(key).unwrap().preview();
+    assert!(preview < h.channels[0]);
+    for (input, contrast, opaque) in [
+        (Contrast, true, false),
+        (Transparency, true, true),
+        (Contrast, false, true),
+        (Transparency, false, false),
+    ] {
+        h.input(input);
+        h.step(1. / 60.);
+        h.draw();
+        assert_eq!(h.graphics.appearance.increase_contrast, contrast);
+        assert_eq!(h.graphics.appearance.reduce_transparency, opaque);
+        assert!(!h.reduced);
+        assert_eq!(h.popup.captured(), Some(key));
+        assert_eq!(h.popup.focused(), focus);
+        assert_eq!(h.popup.bounds(key), Some(rect));
+        assert_eq!(h.popup.get::<GlassSlider>(key).unwrap().preview(), preview);
+    }
+    h.input(PointerUp(end));
+    assert_eq!(h.channels[0], preview);
+    assert!(h.popup.captured().is_none());
+}
+
+#[test]
 fn directional_round_trip_preserves_each_selection_and_locks_dialog() {
     let mut h = Home::new(1000);
     h.input(Right);

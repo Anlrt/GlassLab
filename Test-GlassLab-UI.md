@@ -19,6 +19,10 @@ The comparison command returns 1 when a metric crosses both tolerance thresholds
 
 ## Glass Home
 
+For a separate appearance check, use `GlassHome.exe --increase-contrast --reduce-transparency --report home-solid` or `GlassLab.exe --preview lab-solid --increase-contrast --reduce-transparency`. Use a different directory for each run. The two flags also work separately. The Home CSV records `increase_contrast` and `reduce_transparency`. The lab writes the preferences to `results.txt`.
+
+While dragging the page selector or mixer slider, press **C** and **T** independently. Check that the selected item, capture and preview value remain stable. Release to commit. In Home, click the left stick four times to return to the same appearance. Keep the **R** motion preference unchanged during this check.
+
 The default and full checks run `GlassHome.exe --report <backend>-home` on each available hardware backend. Each subfolder contains `home.png`, `library.png`, `dialog.png`, `audio.png` and `home.csv`. After timing, the runner also saves `navigation-drag.png` and `audio-drag.png` to show the lenses under pointer capture. Compare grid rows with 10, 100 and 1,000 items at the same 1440 × 810 viewport. The first index build scales with item count. The visible range includes overscan. The drawn count excludes offscreen cards. The retained count covers the active collection. The timings are offscreen batch averages and exclude PNG encoding.
 
 For a separate run, try `GlassHome.exe --quarter-backdrop --half-color --report home-options`. Check `backdrop_scale`, `half_requested` and `half_active` in the CSV. Devices without shader f16 support keep full precision.

@@ -1,6 +1,6 @@
 //! An ordered, device-independent description of a frame.
-use super::{Canvas, Drawing, OpticalLayer, Size};
-use crate::optics::{Glass, Scene, Vec2};
+use super::{Canvas, Drawing, Size};
+use crate::optics::{Appearance, Glass, Scene, Vec2};
 
 /// Builds glass and ordinary content in painter's order, in logical points.
 ///
@@ -45,8 +45,8 @@ impl Composition {
     }
 
     /// Begin an empty frame, reusing the two main planes' CPU buffers and
-    /// per-lens geometry. Extra overlays, labels and all previous paint state
-    /// are discarded. Keep the compositor itself between frames as well.
+    /// per-lens geometry. Appearance is retained across frames. Extra overlays,
+    /// labels and previous paint commands are discarded.
     pub fn reset(&mut self, size: Size, scale: f32) {
         self.current = 0;
         self.occupied = false;
@@ -60,6 +60,26 @@ impl Composition {
         self.frame.underlay.reset();
         self.frame.ink.reset();
         self.frame.layers.clear();
+    }
+
+    /// Apply presentation preferences before painting controls, including
+    /// those in nested groups and declarative forms. No input event is sent.
+    ///
+    /// ```
+    /// use glass_lab::{optics::Appearance, view::Composition};
+    /// let mut frame = Composition::new((1280, 720), 1.);
+    /// frame.set_appearance(Appearance {
+    ///     increase_contrast: true,
+    ///     ..Default::default()
+    /// });
+    /// assert!(frame.root().appearance().increase_contrast);
+    /// ```
+    pub fn set_appearance(&mut self, appearance: Appearance) {
+        self.frame.set_appearance(appearance);
+    }
+
+    pub fn appearance(&self) -> Appearance {
+        self.frame.appearance()
     }
 
     /// Choose a built-in [super::Studio] background for this frame.
@@ -110,9 +130,7 @@ impl Composition {
         if self.boundary {
             self.current += 1;
             if self.current > 1 {
-                let mut layer = OpticalLayer::default();
-                layer.scene.set_light_angle(self.light);
-                self.frame.layers.push(layer);
+                self.frame.push_layer().scene.set_light_angle(self.light);
             }
             self.boundary = false;
         }
@@ -142,6 +160,11 @@ pub struct Group<'a> {
 }
 
 impl Group<'_> {
+    /// Use the same preferences as the built-in controls for custom content.
+    pub fn appearance(&self) -> Appearance {
+        self.composition.appearance()
+    }
+
     /// Absolute top-left in logical points, useful for host hit targets.
     pub fn origin(&self) -> Vec2 {
         self.origin

@@ -6,7 +6,7 @@ use super::{Event, Gesture, Interaction};
 use crate::view::{Canvas, Ink};
 use crate::{
     SegmentedMotion,
-    optics::{Glass, Material, Rect, Vec2},
+    optics::{Glass, GlassRole, Material, Rect, Vec2},
 };
 
 /// Geometry shared by selector hit testing and rendering.
@@ -83,6 +83,7 @@ impl SegmentTrack {
         m.shadow.blur = 6. + 2. * pressure;
         m.shadow.opacity = 0.24;
         Glass::new(Rect::centered(Vec2::new(x, self.rect.center().y), size))
+            .role(GlassRole::Overlay)
             .flow(Vec2::X * shear)
             .material(m)
     }
@@ -100,6 +101,16 @@ impl SegmentTrack {
     ) -> Glass {
         let glass = self.lens(motion);
         let r = glass.rect;
+        let appearance = rails.appearance();
+        if appearance.reduce_transparency || appearance.increase_contrast {
+            // Put the opaque selection *below* the glyphs. The overlay can
+            // then trace the moving lens without obscuring a partial label.
+            rails.fill(r, r.height * 0.5, Ink(0x154f62, 1.));
+            if !layered && appearance.increase_contrast {
+                rails.outline(r, r.height * 0.5, 1.5, Ink(0x99ffed, 1.));
+            }
+            return glass;
+        }
         let opacity = tint.1 * (1. - motion.pressure()) * (1. - motion.travel()).powi(2);
         // Keep the simplified path visible when there is no optical surface.
         let opacity = if layered { opacity } else { opacity.max(0.10) };
@@ -297,13 +308,15 @@ impl Paint for SegmentedControl<'_> {
         }
         let track = self.track(bounds);
         let alpha = if self.enabled() { 1. } else { 0.42 };
+        let appearance = c.appearance();
         if !self.on_glass {
-            let row_alpha = if self.hovered() { 0.48 } else { 0.38 };
-            c.fill(
-                bounds,
-                bounds.height * 0.5,
-                Ink(0x000b1d, row_alpha * alpha),
-            );
+            let backing = if appearance.reduce_transparency || appearance.increase_contrast {
+                Ink(0x071832, 1.)
+            } else {
+                let row_alpha = if self.hovered() { 0.48 } else { 0.38 };
+                Ink(0x000b1d, row_alpha * alpha)
+            };
+            c.fill(bounds, bounds.height * 0.5, backing);
         }
         let (tint, label, max_size) = if self.on_glass {
             (Ink(0x4fcced, 0.085 * alpha), 0xe7f4ff, 20.0_f32)
@@ -311,6 +324,11 @@ impl Paint for SegmentedControl<'_> {
             (Ink(0xb4e3ff, 0.18 * alpha), 0xb7c9e6, 16.0_f32)
         };
         let lens = track.paint(&self.motion, c, tint, self.enabled());
+        let label = if appearance.increase_contrast {
+            0xffffff
+        } else {
+            label
+        };
         let size = max_size.min(bounds.height * 0.38).min(track.span() * 0.36);
         c.tint_through(&lens, Ink(self.accent, 1.), |text| {
             for (index, caption) in self.labels.iter().enumerate() {
@@ -438,6 +456,35 @@ mod tests {
             let lens = row.track(tiny).lens(row.motion());
             assert!(lens.rect.center().is_finite());
         }
+    }
+
+    #[test]
+    #[cfg(feature = "drawing")]
+    fn changing_appearance_mid_drag_keeps_the_overlay_above_the_same_labels() {
+        use crate::{optics::Appearance, view::Composition};
+        let mut row = choices().on_glass();
+        row.interact(ROW, Event::Focus(true));
+        row.interact(ROW, Event::Press(LEFT));
+        row.interact(ROW, Event::Move(RIGHT));
+        row.step(0.03);
+        let original = row.lens(ROW).unwrap().rect;
+        for reduce_transparency in [false, true] {
+            for increase_contrast in [false, true] {
+                let mut frame = Composition::new((480, 120), 1.);
+                frame.set_appearance(Appearance {
+                    reduce_transparency,
+                    increase_contrast,
+                });
+                row.draw(&mut frame.root(), ROW);
+                let held = row.lens(ROW).unwrap();
+                assert_eq!(held.role, GlassRole::Overlay);
+                assert_eq!(held.rect, original);
+                assert_eq!(frame.pass_count(), 2);
+                assert!(row.focused() && row.pressed());
+                assert_eq!(row.preview(), 2);
+            }
+        }
+        assert_eq!(row.interact(ROW, Event::Release(RIGHT)), Some(2));
     }
 
     #[test]

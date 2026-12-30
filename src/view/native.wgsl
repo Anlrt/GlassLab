@@ -8,6 +8,7 @@ struct Sheet {
     spans: vec4u,
     profiles: vec4f, // inner width, outward depth and width, frost transition
     response: vec4f, // edge frost, bleed, adaptation, explicit width weight
+    treatment: vec4f, // solid, stronger contrast, light surface, overlay strength (-1 for a fill)
 }
 struct Vertex {
     @builtin(position) position: vec4f,
@@ -137,6 +138,50 @@ fn through(uv: vec2f, sigma: f32) -> vec3f {
 
 fn bell(v: f32) -> f32 { return exp2(-1.4427 * v * v); }
 
+// Use the original distance field, including fusion and shear, for the
+// inside keyline. Coordinates stay in physical pixels at fractional DPI.
+fn keyline(distance: f32, width: f32) -> f32 {
+    return clamp(0.5 + distance + max(1., width * frame.viewport.z), 0., 1.);
+}
+
+fn solid_pixel(layer: Sheet, d: f32, coverage: f32, shadow: f32) -> vec4f {
+    let strong = layer.treatment.y != 0.;
+    let pale = layer.treatment.z != 0.;
+    let over_ink = layer.treatment.w >= 0.;
+    let rim = keyline(d, select(1., 1.75, strong));
+    let alpha = coverage + shadow * (1.-coverage);
+    if over_ink {
+        // The labels and selected fill already exist below the marker.
+        // Leave the interior untouched, even during a drag across a glyph.
+        let line = rim * coverage * layer.treatment.w;
+        return vec4f(vec3f(0.36, 0.94, 0.86)*line, line + shadow*(1.-coverage));
+    }
+    let base = select(vec3f(0.009, 0.027, 0.062), vec3f(0.86, 0.93, 1.), pale);
+    // Keep a hint of the accent without exposing the underlying artwork.
+    let fill = mix(base, layer.tint.rgb, layer.tint.a * select(0.05, 0.14, pale));
+    let border = select(vec3f(0.47, 0.75, 0.88), vec3f(0.002, 0.009, 0.023), pale);
+    let weight = select(0.16, 1., pale || strong);
+    return vec4f(mix(fill, border, weight*rim)*coverage, alpha);
+}
+
+// Compress only the bright end under light ink. A constant dark overlay
+// would lose detail on already dark backgrounds. For dark ink lift the
+// black point instead. Do not apply either curve to pre-painted labels.
+fn contrast_color(layer: Sheet, d: f32, rgb: vec3f) -> vec3f {
+    let rim = keyline(d, 1.5);
+    if layer.treatment.w >= 0. {
+        return mix(rgb, vec3f(0.36, 0.94, 0.86), rim * layer.treatment.w);
+    }
+    let c = clamp(rgb, vec3f(0.), vec3f(1.));
+    if layer.treatment.z != 0. {
+        return mix(mix(vec3f(0.56), vec3f(1.), c), vec3f(0.002, 0.009, 0.023), rim);
+    }
+    let y = dot(c, vec3f(0.2126, 0.7152, 0.0722));
+    let excess = max(y-0.04, 0.);
+    let scale = min(1., (0.04 + 0.04*excess/(0.04+excess)) / max(y, 0.0001));
+    return mix(c * scale, vec3f(0.47, 0.75, 0.88), rim);
+}
+
 @fragment
 fn optics(v: Vertex) -> @location(0) vec4f {
     let p = v.position.xy + frame.tile.xy;
@@ -152,6 +197,9 @@ fn optics(v: Vertex) -> @location(0) vec4f {
         if coverage == 0. { return vec4f(0.,0.,0.,shadow); }
     }
 
+    if layer.treatment.x != 0. {
+        return solid_pixel(layer, f.distance, coverage, shadow);
+    }
     let inset = max(0., -f.distance);
     let depth = min(layer.material.y, f.radius * 0.96);
     let power = layer.material.x;
@@ -220,5 +268,6 @@ fn optics(v: Vertex) -> @location(0) vec4f {
     let caustic = (0.18 + 0.82*key*key + 1.6*f.neck*sparkle) * roll;
     light += (vec3f(1.)-light) * vec3f(0.88,0.96,1.) *
              (energy*spot*(sparkle + 0.23*roll) + power*0.016*caustic);
+    if layer.treatment.y != 0. { light = contrast_color(layer, f.distance, light); }
     return vec4f(light * coverage, coverage + shadow * (1.-coverage));
 }

@@ -2,7 +2,7 @@
 use super::{Event, Gesture, Interaction};
 use crate::{
     Profile,
-    optics::{Animated, Glass, Material, Rect, Shape, Spring, Vec2},
+    optics::{Animated, Glass, GlassRole, Material, Rect, Shape, Spring, Vec2},
 };
 #[cfg(feature = "drawing")]
 use {
@@ -183,6 +183,9 @@ impl Surface {
 
     pub fn lens(&self, allocation: Rect) -> Option<Glass> {
         let mut material = self.material?;
+        // The text colour stays the same while a pressed surface lifts
+        // into a neutral lens. Keep its original contrast polarity.
+        let dark_ink = material.finish.adaptation < 0.;
         let pressure = self.pressure.value;
         if let Some(engaged) = self.engaged {
             if self.reduced_motion() && self.responsive && self.pressed() && self.hovered() {
@@ -200,11 +203,14 @@ impl Surface {
         } else if self.responsive && self.hovered() && self.engaged.is_none() {
             material.specular = (material.specular + 0.10).min(1.);
         }
-        Some(
-            Glass::new(self.visual_rect(allocation))
-                .shape(self.shape)
-                .material(material),
-        )
+        let glass = Glass::new(self.visual_rect(allocation))
+            .shape(self.shape)
+            .material(material);
+        Some(if dark_ink {
+            glass.role(GlassRole::LightSurface)
+        } else {
+            glass
+        })
     }
 
     /// Forward moves and releases during capture, even outside the allocation.
@@ -358,6 +364,23 @@ mod tests {
     use super::*;
 
     const R: Rect = Rect::new(0., 0., 120., 40.);
+
+    #[test]
+    fn dark_text_keeps_its_light_support_when_a_press_clears_the_glass() {
+        let mut resting = Material::regular();
+        resting.finish.adaptation = -0.8;
+        for reduced in [false, true] {
+            let mut s = Surface::new(resting).interactive();
+            s.set_reduced_motion(reduced);
+            assert_eq!(s.lens(R).unwrap().role, GlassRole::LightSurface);
+            s.interact(R, Event::Press(R.center()));
+            s.step(1.);
+            let held = s.lens(R).unwrap();
+            assert_eq!(held.material.finish, Material::lens().finish);
+            assert_eq!(held.role, GlassRole::LightSurface);
+            assert_eq!(s.interact(R, Event::Release(R.center())), Some(()));
+        }
+    }
 
     #[test]
     fn lift_tracks_drag_and_reentry_without_moving_the_hit_region() {

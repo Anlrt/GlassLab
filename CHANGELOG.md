@@ -2,7 +2,13 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.6.2 · Unreleased
+## 0.6.3 · Unreleased
+
+- Added independent contrast and transparency [preferences](docs/materials.md#appearance-preferences) for scenes, composition, controls and forms. Nested layers inherit them. Switching during a gesture preserves focus, capture and layout.
+- Opaque panels and handles bypass optical sampling and blur generation. Moving selection outlines keep labels visible. Both optical models support light and dark foregrounds.
+- Added **C** and **T** in the lab and Glass Home, a left stick shortcut in Home, two startup flags and report fields. Added contrast and frame restoration checks for both Windows backends.
+
+## 0.6.2
 
 - Applied adaptive glass to Home navigation, actions, dialogs and audio, plus the inspector, Quick Settings and Layers in the lab. Covers and type stay on the content layer.
 - Added `SegmentedControl::on_glass()` and `GlassSlider::interactive()` with form builders. The slider changes from solid ink to a lens during adjustment.

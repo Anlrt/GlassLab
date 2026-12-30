@@ -116,7 +116,15 @@ fn planet(c: &mut Canvas, pos: Vec2, r: f32, palette: [u32; 3], large: bool) {
         c.dot(p.x, p.y, r * 0.045, Ink(high, 1.));
     }
 }
-fn cover(c: &mut Canvas, rect: Rect, id: usize, focus: f32, favorite: bool, hover: bool) {
+fn cover(
+    c: &mut Canvas,
+    rect: Rect,
+    id: usize,
+    focus: f32,
+    favorite: bool,
+    hover: bool,
+    contrast: bool,
+) {
     let (_, _, base, mid, high) = COVERS[id % COVERS.len()];
     let inset = 14. - focus * 7.;
     let r = Rect::centered(
@@ -140,7 +148,7 @@ fn cover(c: &mut Canvas, rect: Rect, id: usize, focus: f32, favorite: bool, hove
                 r.height - pad * (2. + k * 3.),
             ),
             Shape::Continuous(radius - pad),
-            Ink(mid, 0.052),
+            Ink(mid, if contrast { 0.022 } else { 0.052 }),
         );
     }
     for i in 0..11 {
@@ -230,14 +238,25 @@ fn cover(c: &mut Canvas, rect: Rect, id: usize, focus: f32, favorite: bool, hove
         for j in 0..5 {
             let a = p + Vec2::from_angle(j as f32 * TAU / 5. - PI * 0.5) * 7.1;
             let b = p + Vec2::from_angle((j + 2) as f32 * TAU / 5. - PI * 0.5) * 7.1;
-            c.line(a.to_array(), b.to_array(), 1.7, Ink(high, 1.));
+            c.line(
+                a.to_array(),
+                b.to_array(),
+                if contrast { 2.2 } else { 1.7 },
+                Ink(high, 1.),
+            );
         }
     }
     if focus > 0.01 {
+        let ring = Rect::new(r.x - 4., r.y - 4., r.width + 8., r.height + 8.);
+        let shape = Shape::Continuous(radius + 4.);
+        if contrast {
+            // A dark outer keyline keeps focus visible over bright wallpaper.
+            c.outline_shape(ring, shape, 7., Ink(0x02091b, focus.min(1.)));
+        }
         c.outline_shape(
-            Rect::new(r.x - 4., r.y - 4., r.width + 8., r.height + 8.),
-            Shape::Continuous(radius + 4.),
-            2.5,
+            ring,
+            shape,
+            if contrast { 4. } else { 2.5 },
             Ink(ACCENT, focus.min(1.)),
         );
     }
@@ -266,6 +285,7 @@ fn brand(c: &mut Canvas, r: Rect) {
     );
 }
 struct Info {
+    appearance: Appearance,
     id: usize,
     count: usize,
     library: bool,
@@ -274,11 +294,11 @@ struct Info {
     phase: f32,
     controller: bool,
 }
-fn pad_hints(c: &mut Canvas, x: f32, y: f32, library: bool) {
+fn pad_hints(c: &mut Canvas, x: f32, y: f32, library: bool, secondary: Ink) {
     for (offset, slot, label) in [
         (0., 1, "Выбрать"),
         (
-            152.,
+            130.,
             3,
             if library {
                 "Главная"
@@ -286,8 +306,8 @@ fn pad_hints(c: &mut Canvas, x: f32, y: f32, library: bool) {
                 "Библиотека"
             },
         ),
-        (338., 2, "Звук"),
-        (456., 0, if library { "Назад" } else { "Выход" }),
+        (294., 2, "Звук"),
+        (390., 0, if library { "Назад" } else { "Выход" }),
     ] {
         let px = x + offset + 11.;
         for j in 0..4 {
@@ -295,14 +315,14 @@ fn pad_hints(c: &mut Canvas, x: f32, y: f32, library: bool) {
             let (r, ink) = if j == slot {
                 (4.5, Ink(ACCENT, 1.))
             } else {
-                (3.1, Ink(MUTE, 0.65))
+                (3.1, Ink(secondary.0, 0.65))
             };
             c.dot(px + v.x, y + v.y, r, ink);
         }
-        c.text(label, [px + 24., y], 17., Ink(MUTE, 1.), true, 0.);
+        c.text(label, [px + 24., y], 17., secondary, true, 0.);
     }
     if library {
-        c.text("View   Фильтр", [x + 600., y], 17., Ink(MUTE, 1.), true, 0.);
+        c.text("View   Фильтр", [x + 504., y], 17., secondary, true, 0.);
     }
 }
 fn scene(c: &mut Canvas, home: &Info, frame: Rect, screen: Rect) {
@@ -310,7 +330,14 @@ fn scene(c: &mut Canvas, home: &Info, frame: Rect, screen: Rect) {
     let (_, genre, base, mid, high) = COVERS[id % COVERS.len()];
     let y = frame.y + 0.5 * (frame.height - 810.);
     let x = frame.x + 6.;
-    c.fill(screen, 0., Ink(0x02091b, 0.18 + 0.34 * home.phase));
+    let contrast = home.appearance.increase_contrast;
+    let secondary = Ink(if contrast { WHITE } else { MUTE }, 1.);
+    let dim = if contrast {
+        0.45 + 0.22 * home.phase
+    } else {
+        0.18 + 0.34 * home.phase
+    };
+    c.fill(screen, 0., Ink(0x02091b, dim));
     brand(c, frame);
     if !home.library {
         for i in 0..95 {
@@ -347,7 +374,14 @@ fn scene(c: &mut Canvas, home: &Info, frame: Rect, screen: Rect) {
             true,
             0.,
         );
-        c.text(genre, [x, y + 304.], 24., Ink(WHITE, 0.86), false, 0.);
+        c.text(
+            genre,
+            [x, y + 304.],
+            24.,
+            Ink(WHITE, if contrast { 1. } else { 0.86 }),
+            false,
+            0.,
+        );
         c.text(
             "Недавние",
             [x, frame.y + frame.height - 334.],
@@ -360,7 +394,7 @@ fn scene(c: &mut Canvas, home: &Info, frame: Rect, screen: Rect) {
             &format!("{:02}   /   {:02}", id + 1, home.count),
             [frame.x + frame.width - 6., frame.y + frame.height - 334.],
             17.,
-            Ink(MUTE, 1.),
+            secondary,
             true,
             1.,
         );
@@ -392,22 +426,35 @@ fn scene(c: &mut Canvas, home: &Info, frame: Rect, screen: Rect) {
                 "Откройте все карточки и добавьте одну в избранное.",
                 [frame.center().x, frame.center().y + 47.],
                 18.,
-                Ink(MUTE, 1.),
+                secondary,
                 false,
                 0.5,
             );
         }
     }
-    let hint = if home.reduced {
-        "Движение ограничено"
-    } else if home.controller {
-        "Меню   Анимации"
-    } else {
-        "R   Анимации"
-    };
     let bottom = frame.y + frame.height - 41.;
+    let right = frame.x + frame.width - 6.;
     if home.controller {
-        pad_hints(c, x, bottom, home.library)
+        pad_hints(c, x, bottom, home.library, secondary);
+        let style = match (contrast, home.appearance.reduce_transparency) {
+            (false, false) => "L3   Стекло",
+            (true, false) => "L3   Контраст",
+            (true, true) => "L3   Фон + контраст",
+            (false, true) => "L3   Плотный фон",
+        };
+        c.text(style, [right - 6., bottom], 16., secondary, true, 1.);
+        c.text(
+            if home.reduced {
+                "Меню   Без анимаций"
+            } else {
+                "Меню   Анимации"
+            },
+            [right - 174., bottom],
+            16.,
+            secondary,
+            false,
+            1.,
+        );
     } else {
         c.text(
             if home.library {
@@ -417,19 +464,32 @@ fn scene(c: &mut Canvas, home: &Info, frame: Rect, screen: Rect) {
             },
             [x, bottom],
             17.,
-            Ink(MUTE, 1.),
+            secondary,
             true,
             0.,
         );
+        // Fixed anchors leave room for every state at the minimum logical width.
+        // The labels themselves indicate state even without colour cues.
+        for (offset, active, off, on) in [
+            (305., contrast, "C   Контраст", "C   Высокий контраст"),
+            (
+                154.,
+                home.appearance.reduce_transparency,
+                "T   Стекло",
+                "T   Плотный фон",
+            ),
+            (0., home.reduced, "R   Анимации", "R   Без анимаций"),
+        ] {
+            c.text(
+                if active { on } else { off },
+                [right - offset, bottom],
+                16.,
+                if active { Ink(ACCENT, 1.) } else { secondary },
+                active,
+                1.,
+            );
+        }
     }
-    c.text(
-        hint,
-        [frame.x + frame.width - 6., bottom],
-        16.,
-        Ink(MUTE, 1.),
-        false,
-        1.,
-    );
 }
 
 impl Home {
@@ -437,6 +497,7 @@ impl Home {
         let frame = self.frame();
         let screen = self.screen();
         let info = Info {
+            appearance: self.graphics.appearance,
             id: self.selected().unwrap_or(0),
             count: self.active().list.len(),
             library: self.library,
@@ -452,6 +513,7 @@ impl Home {
         let shelf = &self.shelves[usize::from(self.library)];
         let favorites = &self.favorites;
         self.canvas.reset(self.size, self.scale());
+        self.canvas.set_appearance(info.appearance);
         self.canvas.set_backdrop(4);
         let controls_visible = self.controls_visible();
         let was_favorite = self.was_favorite;
@@ -471,6 +533,7 @@ impl Home {
                     motion.value,
                     favorites[id],
                     hovered == Some(id) && panel.is_none(),
+                    info.appearance.increase_contrast,
                 )
             });
             if info.library && shelf.list.max_offset() > 0. {
@@ -480,18 +543,40 @@ impl Home {
                 c.fill(
                     Rect::new(v.x + v.width + 12., v.y, 4., v.height),
                     2.,
-                    Ink(MUTE, 0.18),
+                    Ink(
+                        MUTE,
+                        if info.appearance.increase_contrast {
+                            0.44
+                        } else {
+                            0.18
+                        },
+                    ),
                 );
                 c.fill(
                     Rect::new(v.x + v.width + 12., y, 4., height),
                     2.,
-                    Ink(ACCENT, 0.83),
+                    Ink(
+                        ACCENT,
+                        if info.appearance.increase_contrast {
+                            1.
+                        } else {
+                            0.83
+                        },
+                    ),
                 );
             }
         });
         self.header.paint(&mut root);
         if let Some((overlay, bounds, target)) = panel {
             let opacity = self.slide.opacity();
+            let secondary = Ink(
+                if info.appearance.increase_contrast {
+                    WHITE
+                } else {
+                    MUTE
+                },
+                opacity,
+            );
             root.content(|c| c.fill(screen, 0., Ink(0x020617, opacity * 0.47)));
             let mat = Material::panel();
             // Content and its controls move together. The near-rest geometry is
@@ -537,7 +622,7 @@ impl Home {
                                 },
                                 [281., 149.],
                                 20.,
-                                Ink(MUTE, opacity),
+                                secondary,
                                 false,
                                 0.5,
                             );
@@ -563,7 +648,7 @@ impl Home {
                                 "Изменения в демо не сохранятся.",
                                 [281., 149.],
                                 20.,
-                                Ink(MUTE, opacity),
+                                secondary,
                                 false,
                                 0.5,
                             );
