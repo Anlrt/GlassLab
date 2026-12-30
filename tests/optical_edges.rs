@@ -1,7 +1,7 @@
 //! Clear switch edges and optical model changes over retained artwork.
 #![cfg(feature = "drawing")]
 
-use glass_lab::optics::{Glass, Material, Rect, Shadow};
+use glass_lab::optics::{Glass, Material, Rect, Refraction, Shadow};
 use glass_lab::view::{self, Capture, Drawing, Gpu, Ink, OpticalModel, Studio};
 use std::io;
 
@@ -160,6 +160,68 @@ fn grazing_angle_reflects_the_outside_color_without_a_white_outline() -> io::Res
         );
     }
     assert!(center[0].abs_diff(center[1]) <= 2, "{center:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and Windows fonts"]
+fn projected_side_reflex_and_specular_occlusion() -> io::Result<()> {
+    let gpu = Gpu::new(&view::instance(), None)?;
+    let mut studio = Studio::new(&gpu.device, view::RGBA);
+    studio.set_optical_model(OpticalModel::Projected);
+    let size = (192, 160);
+    let capture = Capture::new(&gpu, size);
+    let mut render = |outside, inside, dispersion| {
+        let mut frame = Drawing::new(size, 1., 0);
+        let rect = Rect::new(16., 16., 160., 128.);
+        frame
+            .underlay
+            .fill(Rect::new(0., 0., 192., 160.), 0., Ink(outside, 1.));
+        frame.underlay.fill(rect, 64., Ink(inside, 1.));
+        let mut m = clear().refractions(Refraction::default(), Refraction::new(9., 5.));
+        m.specular = 1.;
+        m.dispersion = dispersion;
+        m.finish.key = 1.85;
+        frame.accents.set_light_angle(-90.);
+        frame.accents.add(Glass::new(rect).material(m));
+        studio.draw(&gpu, capture.target(), &frame);
+        capture.read(&gpu)
+    };
+
+    // On a neutral substrate the dark silhouette should turn into a soft
+    // return of light before settling back to the unlit interior.
+    let neutral = render(0x808080, 0x808080, 0.)?;
+    let base = neutral[(96, 80)][1];
+    for edge in [16u32, 175] {
+        let side = |d: u32| neutral[(if edge == 16 { edge + d } else { edge - d }, 80)][1];
+        let raised = (2..7).filter(|&d| side(d) > base + 2).count();
+        assert!(side(0) < base, "missing dark silhouette at x={edge}");
+        assert!(raised >= 2, "missing soft return at x={edge}: {raised}");
+        assert!(side(16).abs_diff(base) <= 2, "return too wide at x={edge}");
+    }
+
+    // Blue exists only outside the capsule. Its reflection stays saturated
+    // at 45 degrees, but the key light washes it out at normal incidence.
+    let blue = render(0x008aff, 0x808080, 0.)?;
+    let corner = blue[(35, 35)];
+    let top = (16..19).map(|y| blue[(96, y)][0]).max().unwrap();
+    assert!(corner[2] > corner[0].saturating_add(100), "{corner:?}");
+    assert!(top > 155, "key light too weak over blue: red={top}");
+
+    // Equal red and blue in the substrate isolate the colour split
+    // from changes in the intensity of the two lamps.
+    for dispersion in [0., 0.1] {
+        let green = render(0x40b040, 0x40b040, dispersion)?;
+        let warm = green[(21, 58)];
+        let cool = green[(21, 101)];
+        if dispersion == 0. {
+            assert_eq!(warm[0], warm[2]);
+            assert_eq!(cool[0], cool[2]);
+        } else {
+            assert!(warm[0] > warm[2] + 8, "{warm:?}");
+            assert!(cool[2] > cool[0] + 8, "{cool:?}");
+        }
+    }
     Ok(())
 }
 

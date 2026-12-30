@@ -2,7 +2,12 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.6.6 · Unreleased
+## 0.6.7 · Unreleased
+
+- Reworked Projected lighting to give the side shadow a soft inner reflection. Dispersion also controls the colour split at the rim.
+- Kept colour in curved shoulders while letting the key light wash out strong reflections on a flat top. Added GPU checks for both effects.
+
+## 0.6.6
 
 - Added an optional [portable material comparison](Test-GlassLab-UI.md#appearance-comparison) with five matched modes at 1080p and 4K for available Windows backends.
 - Separated initialization, first draw, unchanged redraws, active frames and paired GPU timings. The ZIP reports actual graphics options and includes Home, nested slider and Quick Settings captures.

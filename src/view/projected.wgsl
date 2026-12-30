@@ -21,6 +21,10 @@ fn projected_distance(p: vec2f, sheet: Sheet, d: f32) -> f32 {
     return field(q,sheet).distance;
 }
 
+fn steep_return(profile: vec4f) -> f32 {
+    return select(0.,smoothstep(3.,10.,profile.y/max(1.,profile.z)),profile.z > 0.);
+}
+
 fn projected_light(rgb: vec3f, n: vec2f, d: f32, radius: f32, layer: Sheet) -> vec3f {
     let pt = frame.viewport.z;
     // The widest light falls below 1/100000 by 28 points. Reduce the
@@ -29,18 +33,38 @@ fn projected_light(rgb: vec3f, n: vec2f, d: f32, radius: f32, layer: Sheet) -> v
     let facing = clamp(dot(n,layer.light.xy), -1., 1.);
     let lamps = bitcast<vec2f>(layer.spans.zw);
     let gain = layer.light.z * (0.05 + 0.95*smoothstep(6.,61.,radius/pt));
-    let polar = fourth(facing) * select(lamps.y,lamps.x,facing >= 0.) * 0.52;
+    let lamp = select(lamps.y,lamps.x,facing >= 0.);
+    let polar = fourth(facing);
     let wide = bell(d/(8.*pt));
-    let narrow = bell((d-1.14*pt)/max(0.73,1.59*pt));
-    let edge = bell((d-0.58*pt)/max(0.64,0.79*pt));
+    let narrow = bell((d-1.16*pt)/max(0.72,1.23*pt));
+    let edge = bell((d-0.48*pt)/max(0.58,0.65*pt));
     let chroma = max(rgb.r,max(rgb.g,rgb.b)) - min(rgb.r,min(rgb.g,rgb.b));
     let pigment = smoothstep(0.07,0.42,chroma);
-    let sheen = polar*(1.03*narrow*(1.-0.51*pigment)+0.36*wide*(1.-0.82*pigment));
     let side = 1.-facing*facing;
-    let waist = edge*side*side*gain*min(1.,lamps.x+lamps.y);
-    var c = rgb*mix(vec3f(1.),vec3f(0.08,0.095,0.15),waist);
-    c += gain*pigment*bell((d-2.95*pt)/max(1.,1.62*pt))*c*(1.-c)*1.44;
-    return mix(c,vec3f(1.),min(1.,sheen*gain)*(1.-0.56*pigment*edge));
+    let lateral = side*side*gain*min(1.,lamps.x+lamps.y);
+    // A dark terminator followed by diffuse return from the substrate.
+    // Keep the hue of saturated substrates, even under the fill light.
+    var c = rgb * (1.-(0.56-0.18*pigment)*edge*lateral);
+    let inner = bell((d-3.3*pt)/max(1.,2.8*pt));
+    c += lateral*inner*(1.-c)*(0.065+0.25*c*pigment);
+
+    // Split the glint relative to the light direction. Adjacent spectral
+    // lobes share one envelope. Their offset vanishes at zero dispersion.
+    let split = min(1.,layer.material.w*9.) * layer.material.x * pigment;
+    let rim = bell((d-1.46*pt)/max(0.85,1.04*pt));
+    let shift = clamp((d/pt-1.46)*0.35+facing*3.5+0.28,-1.,1.);
+    let spectrum = vec3f(0.52+0.48*shift,1.,0.52-0.48*shift);
+
+    // A concentrated source overtakes even a saturated reflection on
+    // steep return profiles. It falls off quickly around the shoulders.
+    let steep = steep_return(layer.profiles);
+    let blaze = polar*polar;
+    let lobe = mix(blaze*blaze,1.-smoothstep(0.,0.0012,side),steep);
+    let core = mix(polar,lobe,pigment);
+    let peak = narrow+steep*pigment*1.68*rim;
+    let specular = gain*lamp*0.52*(core*peak+0.28*wide*polar*(1.-pigment));
+    let glint = lateral*(1.-steep)*rim*split*(0.46*spectrum+0.89*c);
+    return mix(c,vec3f(1.),min(vec3f(1.),specular+glint));
 }
 
 @fragment
@@ -86,8 +110,13 @@ fn projected(v: Vertex) -> @location(0) vec4f {
     if d < profile.z && profile.y > 0. {
         let u = d/profile.z;
         let outward = profile.y*(1.-u*u*(3.-2.*u));
-        let lift = outward*fourth(n.x)*(1.32+1.66*max(n.y,0.));
-        base += (n*outward + vec2f(0.,lift))/frame.viewport.xy;
+        // A deep, compressed reflection looks back towards the substrate
+        // rather than sliding sideways off the rounded end of a panel.
+        let lift = fourth(n.x)*(1.32+1.66*max(n.y,0.));
+        let steep = steep_return(profile);
+        let vertical = vec2f(0.,n.y*(2.-n.y*n.y));
+        let ray = mix(n+vec2f(0.,lift),vertical,steep*smoothstep(0.52,0.82,abs(n.y)));
+        base += ray*outward/frame.viewport.xy;
         outer_rate = profile.y*(6.*u*(1.-u)/profile.z);
     }
     var rgb: vec3f;
