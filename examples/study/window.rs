@@ -286,9 +286,14 @@ impl ApplicationHandler for App {
                     }
                     KeyCode::Space => study.play(),
                     KeyCode::KeyG => study.guides(),
-                    #[cfg(feature = "study-optics")]
                     KeyCode::KeyV => {
-                        study.baseline = !study.baseline;
+                        use view::OpticalModel;
+                        study.model = match study.model {
+                            OpticalModel::Projected => OpticalModel::Enhanced,
+                            #[cfg(feature = "study-optics")]
+                            OpticalModel::Enhanced => OpticalModel::Study,
+                            _ => OpticalModel::Projected,
+                        };
                         v.window.set_title(study.title());
                     }
                     KeyCode::KeyR => {

@@ -112,7 +112,11 @@ fn translated_batch_matches_explicit_controls_at_two_scales() -> io::Result<()> 
     let gpu = Gpu::new(&view::instance(), None)?;
     let mut renderer = Studio::new(&gpu.device, view::RGBA);
     let mut reference = Studio::new(&gpu.device, view::RGBA);
-    for model in [OpticalModel::Classic, OpticalModel::Enhanced] {
+    for model in [
+        OpticalModel::Projected,
+        OpticalModel::Classic,
+        OpticalModel::Enhanced,
+    ] {
         renderer.set_optical_model(model);
         reference.set_optical_model(model);
         for scale in [1, 2] {

@@ -769,10 +769,12 @@ fn run() -> io::Result<()> {
             .next()
             .ok_or_else(|| io::Error::other("Expected output folder"))?;
         use glass_lab::view::OpticalModel;
-        let mut model = OpticalModel::Enhanced;
+        let mut model = OpticalModel::default();
         for flag in args {
-            if flag == "--classic" && model == OpticalModel::Enhanced {
+            if flag == "--classic" && model == OpticalModel::Projected {
                 model = OpticalModel::Classic;
+            } else if flag == "--enhanced" && model == OpticalModel::Projected {
+                model = OpticalModel::Enhanced;
             } else if mode != "--preview" || !appearance_flag(&mut appearance, &flag) {
                 return Err(io::Error::other(format!(
                     "Unexpected {mode} option {flag:?}"

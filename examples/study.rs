@@ -43,7 +43,7 @@ struct Study {
     canvas: Composition,
     size: Size,
     guides: bool,
-    baseline: bool,
+    model: view::OpticalModel,
     state: motion::State,
 }
 
@@ -53,7 +53,7 @@ impl Default for Study {
             canvas: Composition::new(SIZE, 1.),
             size: SIZE,
             guides: true,
-            baseline: !cfg!(feature = "study-optics"),
+            model: view::OpticalModel::Projected,
             state: motion::State::default(),
         }
     }
@@ -61,19 +61,16 @@ impl Default for Study {
 
 impl Study {
     fn title(&self) -> &'static str {
-        if self.baseline {
-            "Glass Lab · Enhanced 0.6.3"
-        } else {
-            "Glass Lab · Optical Study"
+        match self.model {
+            view::OpticalModel::Projected => "Glass Lab · Projected",
+            #[cfg(feature = "study-optics")]
+            view::OpticalModel::Study => "Glass Lab · Optical Study 0.6.4",
+            _ => "Glass Lab · Enhanced 0.6.3",
         }
     }
 
     fn model(&self) -> view::OpticalModel {
-        #[cfg(feature = "study-optics")]
-        if !self.baseline {
-            return view::OpticalModel::Study;
-        }
-        view::OpticalModel::Enhanced
+        self.model
     }
 
     fn transform(&self) -> (f32, Vec2) {
@@ -107,10 +104,15 @@ fn main() -> io::Result<()> {
                 .ok_or_else(|| io::Error::other("--benchmark needs a CSV filename"))?;
             return benchmark::run(std::path::Path::new(&path));
         }
+        #[cfg(feature = "study-optics")]
+        if arg == "--reference" {
+            study.model = view::OpticalModel::Study;
+            continue;
+        }
         if arg == "--clean" {
             study.guides = false;
         } else if arg == "--baseline" {
-            study.baseline = true;
+            study.model = view::OpticalModel::Enhanced;
         } else if arg == "--play" {
             study.play();
         } else if arg == "--2x" {

@@ -50,7 +50,7 @@ pub(super) fn render(gpu: &Gpu, studio: &mut Studio, path: &Path) -> io::Result<
     let original = studio.optical_model();
     let mut drawing = target();
     let image = Capture::new(gpu, drawing.size);
-    let mut sheet = image::RgbaImage::new(2 * WIDTH, HEIGHT);
+    let mut sheet = image::RgbaImage::new(3 * WIDTH, HEIGHT);
     for (column, model, name, version, color) in [
         (
             0,
@@ -63,8 +63,15 @@ pub(super) fn render(gpu: &Gpu, studio: &mut Studio, path: &Path) -> io::Result<
             1,
             OpticalModel::Enhanced,
             "Улучшенная оптика",
-            "0.5.8",
+            "0.6.3",
             Ink(0x95ffe9, 1.),
+        ),
+        (
+            2,
+            OpticalModel::Projected,
+            "Проекция",
+            "0.6.5",
+            Ink(0xffcc88, 1.),
         ),
     ] {
         drawing.ink = Default::default();
@@ -73,7 +80,7 @@ pub(super) fn render(gpu: &Gpu, studio: &mut Studio, path: &Path) -> io::Result<
         c.text(name, [36., 46.], 27., WHITE, true, 0.);
         c.fill(Rect::new(572., 28., 96., 40.), 20., Ink(color.0, 0.10));
         c.text(version, [620., 47.], 20., color, true, 0.5);
-        if column == 1 {
+        if column > 0 {
             c.line([0., 0.], [0., HEIGHT as f32], 2., Ink(0x9ec3e5, 0.35));
         }
         studio.set_optical_model(model);

@@ -85,6 +85,7 @@ struct Batch {
     surfaces: Vec<SurfaceData>,
     parts: Vec<Part>,
     opaque: bool,
+    model: OpticalModel,
 }
 impl Batch {
     fn ray_bounds(&self) -> [f32; 4] {
@@ -96,8 +97,13 @@ impl Batch {
             // Enhanced bounds the blue index by 1.96 and adds at most
             // 0.105 * depth for the shallow interior lens. The extra two
             // pixels include the directional reconstruction taps.
-            let pad =
-                (2.5 * surface.optics[1] + surface.profiles[1]).max(1.7 * surface.profiles[3]) + 2.;
+            // The projected return ray also sees light below the surface.
+            // Its vertical displacement is bounded by twice the outer depth.
+            let outer = match self.model {
+                OpticalModel::Classic | OpticalModel::Enhanced => surface.profiles[1],
+                _ => 2. * surface.profiles[1],
+            };
+            let pad = (2.5 * surface.optics[1] + outer).max(1.7 * surface.profiles[3]) + 2.;
             min = min.min(Vec2::new(x, y) - pad);
             max = max.max(Vec2::new(r, b) + pad);
         }
@@ -145,9 +151,27 @@ impl Batch {
             let sh = m.shadow;
             let blur = (sh.blur * scale).max(0.5);
             let dy = sh.offset_y * scale;
-            let margin = 2. + blur * 3. + dy.abs() + join;
-            min = (min - margin).max(Vec2::ZERO);
-            max = (max + margin).min(limit);
+            if self.model == OpticalModel::Projected {
+                // Only the projected silhouette moves with the vertical offset.
+                // A two-part smooth union can protrude by at most join/4
+                // in field units. Keep the full allowance for deformed groups.
+                let simple_pair = layer.parts.len() == 2
+                    && self.parts[first..].iter().all(|p| {
+                        p.flow[..2] == [0., 0.] && p.corner[1..] == [1., 0., 1.] && p.curve[2] == 0.
+                    });
+                let pad = 2. + if simple_pair { 0.25 * join } else { join };
+                let cast = sh.opacity > 0.;
+                let margin = pad + if cast { 3. * blur.max(1.) } else { 0. };
+                let offset = Vec2::new(0., if cast { dy } else { 0. });
+                min = min - margin + offset.min(Vec2::ZERO);
+                max = max + margin + offset.max(Vec2::ZERO);
+            } else {
+                let margin = 2. + blur * 3. + dy.abs() + join;
+                min -= Vec2::splat(margin);
+                max += Vec2::splat(margin);
+            }
+            min = min.max(Vec2::ZERO);
+            max = max.min(limit);
             if min.x >= max.x || min.y >= max.y {
                 self.parts.truncate(first);
                 continue;
@@ -249,10 +273,12 @@ pub(super) enum PassKind<'a> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OpticalModel {
     /// Per-channel transmission, angle-dependent reflection and soft contact.
-    #[default]
     Enhanced,
     /// Reference response from Glass Lab 0.3.0.
     Classic,
+    /// Two-sided illumination and a projected shadow visible through the lens.
+    #[default]
+    Projected,
     /// Experimental illumination of clear glass over light artwork.
     #[cfg(feature = "study-optics")]
     Study,
@@ -264,15 +290,19 @@ pub enum OpticalModel {
 struct Programs {
     model: OpticalModel,
     enhanced: RenderPipeline,
+    projected: RenderPipeline,
+    projected_clear: RenderPipeline,
     classic: RenderPipeline,
     #[cfg(feature = "study-optics")]
     study: RenderPipeline,
     backdrop: RenderPipeline,
 }
 impl Programs {
-    fn glass(&self) -> &RenderPipeline {
+    fn glass(&self, sharp: bool) -> &RenderPipeline {
         match self.model {
             OpticalModel::Enhanced => &self.enhanced,
+            OpticalModel::Projected if sharp => &self.projected_clear,
+            OpticalModel::Projected => &self.projected,
             OpticalModel::Classic => &self.classic,
             #[cfg(feature = "study-optics")]
             OpticalModel::Study => &self.study,
@@ -318,6 +348,8 @@ impl Renderer {
             include_str!("native.wgsl"),
             "\n",
             include_str!("enhanced.wgsl"),
+            "\n",
+            include_str!("projected.wgsl"),
         );
         #[cfg(feature = "study-optics")]
         let experiment = include_str!("study.wgsl");
@@ -327,7 +359,7 @@ impl Renderer {
             label: Some("Glass Lab optics"),
             source: ShaderSource::Wgsl([precision, optics, "\n", experiment].concat().into()),
         });
-        let compile = |label, vertex, fragment, blend| {
+        let compile = |label, vertex, fragment, blend, clear| {
             device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(label),
                 layout: None,
@@ -344,7 +376,10 @@ impl Renderer {
                 fragment: Some(FragmentState {
                     module: &module,
                     entry_point: Some(fragment),
-                    compilation_options: Default::default(),
+                    compilation_options: PipelineCompilationOptions {
+                        constants: if clear { &[("sharp_only", 1.)] } else { &[] },
+                        ..Default::default()
+                    },
                     targets: &[Some(ColorTargetState {
                         format,
                         blend,
@@ -357,13 +392,20 @@ impl Renderer {
                 cache: None,
             })
         };
-        let backdrop = compile("Glass Lab backdrop", "fullscreen", "copy_pixel", None);
+        let backdrop = compile(
+            "Glass Lab backdrop",
+            "fullscreen",
+            "copy_pixel",
+            None,
+            false,
+        );
         let glass = |label, entry| {
             compile(
                 label,
                 "placement",
                 entry,
                 Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                false,
             )
         };
         let programs = Programs {
@@ -372,6 +414,14 @@ impl Renderer {
             #[cfg(feature = "study-optics")]
             study: glass("Glass Lab light study", "study"),
             enhanced: glass("Glass Lab enhanced", "enhanced"),
+            projected: glass("Glass Lab projected", "projected"),
+            projected_clear: compile(
+                "Glass Lab projected clear",
+                "placement",
+                "projected",
+                Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                true,
+            ),
             backdrop,
         };
         let sampler = device.create_sampler(&SamplerDescriptor {
@@ -481,6 +531,7 @@ impl Renderer {
 
     pub(super) fn prepare(&mut self, scene: &Scene, scale: f32, size: Size) {
         std::mem::swap(&mut self.batch, &mut self.previous);
+        self.batch.model = self.programs.model;
         self.batch.prepare(scene, scale.max(0.001), size);
     }
 
@@ -535,8 +586,9 @@ impl Renderer {
         };
         // Even a clear lens normally needs the downsampled backdrop at its
         // rim. Solid sheets and outline-only overlays never sample it.
-        let sharp =
-            self.batch.opaque || self.batch.surfaces.is_empty() || (overlay && max_frost == 0.);
+        let sharp = self.batch.opaque
+            || self.batch.surfaces.is_empty()
+            || ((overlay || self.programs.model == OpticalModel::Projected) && max_frost == 0.);
         // viewport.w: +1 sharp only, 0 half-resolution, -1 quarter-resolution.
         let backdrop = match (sharp, frost.scale()) {
             (true, _) => 1.,
@@ -610,7 +662,7 @@ impl Renderer {
         {
             let group = device.create_bind_group(&BindGroupDescriptor {
                 label: Some("Glass Lab light and geometry"),
-                layout: &self.programs.glass().get_bind_group_layout(0),
+                layout: &self.programs.glass(sharp).get_bind_group_layout(0),
                 entries: &[
                     BindGroupEntry {
                         binding: 0,
@@ -691,7 +743,7 @@ impl Renderer {
             pass.set_scissor_rect(0, 0, frame.size.0, frame.size.1);
         }
         if !self.batch.surfaces.is_empty() {
-            pass.set_pipeline(self.programs.glass());
+            pass.set_pipeline(self.programs.glass(sharp));
             pass.set_bind_group(0, &bindings.group, &[]);
             pass.draw(0..4, 0..self.batch.surfaces.len() as u32);
             trace.in_pass(&mut pass, super::GpuPhase::Glass);
@@ -752,18 +804,50 @@ mod tests {
     #[test]
     fn damage_covers_disappearing_parts_and_skips_identical_frames() {
         let size = (1024, 768);
-        let make = |x| {
+        let make = |x, model| {
             let mut s = Scene::new();
             s.add(Glass::new(Rect::new(x, 10., 50., 50.)));
-            let mut b = Batch::default();
+            let mut b = Batch {
+                model,
+                ..Batch::default()
+            };
             b.prepare(&s, 1., size);
             b
         };
-        let old = make(15.);
-        let new = make(180.);
-        assert_eq!(new.damage(&new, size), None);
-        assert_eq!(new.damage(&old, size), Some([0, 0, 300, 130]));
-        assert_eq!(Batch::default().damage(&old, size), Some([0, 0, 135, 130]));
-        assert_eq!(old.damage(&new, size), new.damage(&old, size));
+        // A 10pt drop adds to the bottom only in the projected pass.
+        // The extra 1px on each side is the damage guard.
+        for (model, margin) in [(OpticalModel::Enhanced, 70), (OpticalModel::Projected, 60)] {
+            let old = make(15., model);
+            let new = make(180., model);
+            assert_eq!(new.damage(&new, size), None);
+            assert_eq!(new.damage(&old, size), Some([0, 0, 230 + margin, 130]));
+            assert_eq!(
+                Batch::default().damage(&old, size),
+                Some([0, 0, 65 + margin, 130])
+            );
+            assert_eq!(old.damage(&new, size), new.damage(&old, size));
+        }
+    }
+
+    #[test]
+    fn projected_shadow_padding_tracks_the_sign_of_the_offset() {
+        let mut batch = Batch::default();
+        for (offset, opacity, top, bottom) in [
+            (25., 0.4, 88., 197.),
+            (-25., 0.4, 63., 172.),
+            (25., 0., 118., 142.),
+        ] {
+            let mut scene = Scene::new();
+            let mut pane = Glass::new(Rect::new(120., 120., 20., 20.));
+            pane.material.shadow = crate::optics::Shadow {
+                offset_y: offset,
+                blur: 10.,
+                opacity,
+            };
+            scene.add(pane);
+            batch.prepare(&scene, 1., (400, 400));
+            let [_, y, _, b] = batch.surfaces[0].bounds;
+            assert_eq!((y, b), (top, bottom));
+        }
     }
 }

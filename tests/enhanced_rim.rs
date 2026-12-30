@@ -8,9 +8,16 @@ use std::io;
 #[test]
 #[ignore = "requires a graphics adapter and Windows fonts"]
 fn dispersed_rays_filter_their_own_source_width() -> io::Result<()> {
+    for model in [OpticalModel::Enhanced, OpticalModel::Projected] {
+        spectral_footprint(model)?;
+    }
+    Ok(())
+}
+
+fn spectral_footprint(model: OpticalModel) -> io::Result<()> {
     let gpu = Gpu::new(&view::instance(), None)?;
     let mut studio = Studio::new(&gpu.device, view::RGBA);
-    studio.set_optical_model(OpticalModel::Enhanced);
+    studio.set_optical_model(model);
     let mut frame = Drawing::new((96, 64), 1., 0);
     frame
         .underlay

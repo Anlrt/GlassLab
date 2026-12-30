@@ -149,11 +149,11 @@ try {
         if (!$preview) { $failed = $true; Write-CheckStatus 'No usable hardware backend' }
     }
     if ($preview) {
-        foreach ($model in 'enhanced','classic') {
+        foreach ($model in 'projected','enhanced','classic') {
             try {
                 $dest = "$preview-$model"
                 $options = "--preview $dest"
-                if ($model -eq 'classic') { $options += ' --classic' }
+                if ($model -ne 'projected') { $options += " --$model" }
                 $null = Invoke-GlassTool $preview 'GlassLab' $options
                 $png = @(Get-ChildItem -LiteralPath (Join-Path $folder $dest) -File -Filter '*.png')
                 if ($png.Count -lt 14) { throw 'Incomplete preview' }
@@ -163,7 +163,7 @@ try {
             try {
                 $review = "$preview-$model/review"
                 $options = "--ui-review $review"
-                if ($model -eq 'classic') { $options += ' --classic' }
+                if ($model -ne 'projected') { $options += " --$model" }
                 $null = Invoke-GlassTool $preview 'GlassLab' $options
                 if (@(Import-Csv -LiteralPath (Join-Path $folder "$review/layout.csv")).Count -ne 12) {
                     throw 'Missing layout data'

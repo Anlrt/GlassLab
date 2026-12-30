@@ -16,7 +16,7 @@ impl Refraction {
     }
 }
 
-/// Enhanced-only controls. Stored per sheet, including a fused group.
+/// Projected and Enhanced controls. Stored per sheet, including a fused group.
 /// Values are clamped for rendering. Classic retains its original response.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Finish {

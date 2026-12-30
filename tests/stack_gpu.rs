@@ -188,7 +188,11 @@ fn moving_tile_matches_full_source_at_odd_edges() -> io::Result<()> {
     let b = Capture::new(&gpu, size);
     let source = surface(&gpu, size);
     reference.draw(&gpu, &source, &Drawing::new(size, 1., 2));
-    for model in [view::OpticalModel::Enhanced, view::OpticalModel::Classic] {
+    for model in [
+        view::OpticalModel::Projected,
+        view::OpticalModel::Enhanced,
+        view::OpticalModel::Classic,
+    ] {
         cached.set_optical_model(model);
         reference.set_optical_model(model);
         for (x, y, width, frost) in [

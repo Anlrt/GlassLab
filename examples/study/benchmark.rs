@@ -10,7 +10,11 @@ use std::{
     time::Duration,
 };
 
-const MODELS: &[OpticalModel] = &[OpticalModel::Enhanced, OpticalModel::Study];
+const MODELS: &[OpticalModel] = &[
+    OpticalModel::Enhanced,
+    OpticalModel::Study,
+    OpticalModel::Projected,
+];
 const SAMPLES: usize = 48;
 const SLOTS: u32 = (2 * MODELS.len() * SAMPLES) as u32;
 

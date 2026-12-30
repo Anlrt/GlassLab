@@ -18,7 +18,7 @@ fn edge_area(d: f32, normal: vec2f) -> f32 {
 // A short directional filter keeps a thin rail legible at grazing incidence.
 // Clear upper planes can use it without allocating a frost pyramid.
 fn ray_sample(uv: vec2f, axis: vec2f, sigma: f32) -> vec3f {
-    if frame.viewport.w > 0.5 && sigma > 0.16 {
+    if (sharp_only || frame.viewport.w > 0.5) && sigma > 0.16 {
         let span = axis * min(1.45, sigma - 0.16);
         return (textureSampleLevel(background, filtering, uv-span, 0.).rgb
               + textureSampleLevel(background, filtering, uv+span, 0.).rgb) * 0.5;
@@ -44,6 +44,43 @@ fn finish_color(rgb: vec3f, tint: vec4f, dim: f32, adapt: f32, shine: f32) -> ve
     c = mix(c * (transmission*transmission), Spectrum(tint.rgb), Tone(tint.a));
     c += (Spectrum(1.)-c)*Spectrum(0.92,0.97,1.)*Tone(shine);
     return vec3f(c);
+}
+
+// Both models use the same per-channel footprint. The profile supplies
+// -d(log(sin(i)))/d(inset) so a different lip shape keeps its own filter.
+fn spectral_ray(base: vec2f, axis: vec2f, indices: vec3f, depth: f32, power: f32,
+                frost: f32, roll: f32, si: f32, ci: f32, derivative_scale: f32,
+                outer_rate: f32) -> vec3f {
+    // Snell at three indices. Red travels closest to the incident ray.
+    // tan(i-r) = sin(i)*(k-cos(i))/(cos(i)*k+sin(i)^2),
+    // with k = index*cos(r). No inverse trig or branch at dispersion=0.
+    let k = sqrt(indices*indices - si*si);
+    let slope = si*(k-ci)/(ci*k+si*si);
+    let bend = depth*slope;
+    // A dispersed ray has its own footprint, especially on a small
+    // switch. A sufficiently wide frost already covers all three.
+    var sigma = vec3f(frost);
+    if frost < 1.95 {
+        // Differentiate tan(i-r) with respect to sin(i) for each index.
+        // Along the inward normal the source coordinate is inset + bend.
+        // Its reversed image therefore spans rate - 1 texels per pixel.
+        let derivative = si * derivative_scale;
+        let rate = depth*derivative*(vec3f(1.) + slope*slope)
+                 * (vec3f(1./ci) - vec3f(1.)/k);
+        // A box of width w has sigma w/sqrt(12). Keep a narrow floor
+        // for pixels straddling the turning point of the silhouette.
+        let tip = 0.9*roll*roll*power*smoothstep(0.,2.,depth);
+        let net = rate - vec3f(outer_rate);
+        sigma = clamp(max(net - vec3f(1.), -net)*0.28867513, vec3f(max(frost,tip)), vec3f(1.95));
+    }
+    let uv = base - axis*bend.g;
+    var light = ray_sample(uv, axis, sigma.g);
+    if bend.b - bend.r > 0.02 {
+        let weight = smoothstep(0.02,0.12,bend.b - bend.r);
+        light.r = mix(light.r,ray_sample(base - axis*bend.r, axis, sigma.r).r,weight);
+        light.b = mix(light.b,ray_sample(base - axis*bend.b, axis, sigma.b).b,weight);
+    }
+    return light;
 }
 
 @fragment
@@ -108,35 +145,8 @@ fn enhanced(v: Vertex) -> @location(0) vec4f {
         let roll = exp(-0.94*t*t/denom) * smoothstep(0.,0.49,dome);
         let si = 0.99*roll;
         let ci = sqrt(max(0., 1.-si*si));
-        // Snell at three indices. Red travels closest to the incident ray.
-        // tan(i-r) = sin(i)*(k-cos(i))/(cos(i)*k+sin(i)^2),
-        // with k = index*cos(r). No inverse trig or branch at dispersion=0.
-        let k = sqrt(v.indices*v.indices - si*si);
-        let slope = si*(k-ci)/(ci*k+si*si);
-        let bend = depth*slope;
-        // A dispersed ray has its own footprint, especially on a small
-        // switch. A sufficiently wide frost already covers all three.
-        var sigma = vec3f(frost);
-        if frost < 1.95 {
-            // Differentiate tan(i-r) with respect to sin(i) for each index.
-            // Along the inward normal the source coordinate is inset + bend.
-            // Its reversed image therefore spans rate - 1 texels per pixel.
-            let derivative = si * (0.94*t*(1.44+0.28*t)) / (denom*denom*lip);
-            let rate = depth*derivative*(vec3f(1.) + slope*slope)
-                     * (vec3f(1./ci) - vec3f(1.)/k);
-            // A box of width w has sigma w/sqrt(12). Keep a narrow floor
-            // for pixels straddling the turning point of the silhouette.
-            let tip = 0.9*roll*roll*power*smoothstep(0.,2.,depth);
-            let net = rate - vec3f(outer_rate);
-            sigma = clamp(max(net - vec3f(1.), -net)*0.28867513, vec3f(max(frost,tip)), vec3f(1.95));
-        }
-        let uv = base - axis*bend.g;
-        light = ray_sample(uv, axis, sigma.g);
-        if bend.b - bend.r > 0.02 {
-            let weight = smoothstep(0.02,0.12,bend.b - bend.r);
-            light.r = mix(light.r,ray_sample(base - axis*bend.r, axis, sigma.r).r,weight);
-            light.b = mix(light.b,ray_sample(base - axis*bend.b, axis, sigma.b).b,weight);
-        }
+        light = spectral_ray(base, axis, v.indices, depth, power, frost, roll, si, ci,
+                             (0.94*t*(1.44+0.28*t))/(denom*denom*lip), outer_rate);
 
         if roll > 0.002 {
             // Schlick reflectance is evaluated only on the meniscus. Mix a

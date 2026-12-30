@@ -103,7 +103,11 @@ fn readable_surfaces_preserve_underlying_ink_and_recover_after_toggling() -> io:
     let gpu = Gpu::new(&view::instance(), None)?;
     let mut studio = Studio::new(&gpu.device, view::RGBA);
     let capture = Capture::new(&gpu, SIZE);
-    for model in [OpticalModel::Enhanced, OpticalModel::Classic] {
+    for model in [
+        OpticalModel::Projected,
+        OpticalModel::Enhanced,
+        OpticalModel::Classic,
+    ] {
         studio.set_optical_model(model);
         let mut render = |a, colour| {
             studio.draw(&gpu, capture.target(), &sample(a, colour));

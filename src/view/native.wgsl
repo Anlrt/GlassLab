@@ -109,8 +109,10 @@ fn softLevel(uv: vec2f, level: u32) -> vec3f {
     return mix(row1,row0,w.y);
 }
 
+// Specialize clear-only passes so drivers can remove every B-spline tap.
+override sharp_only: bool = false;
 fn through(uv: vec2f, sigma: f32) -> vec3f {
-    if frame.viewport.w > 0.5 || sigma <= 0.02 {
+    if sharp_only || frame.viewport.w > 0.5 || sigma <= 0.02 {
         return textureSampleLevel(background, filtering, uv, 0.).rgb;
     }
     // Work in full-resolution pixels. For quarter size the wide reduction

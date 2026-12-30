@@ -122,6 +122,8 @@ fn host_frames_match_full_repaints() -> io::Result<()> {
         {
             let model = if step == 7 {
                 OpticalModel::Classic
+            } else if step >= 8 {
+                OpticalModel::Projected
             } else {
                 OpticalModel::Enhanced
             };

@@ -47,9 +47,15 @@ fn stack(frame: &mut Drawing, material: Material) {
 #[test]
 #[ignore = "requires a graphics adapter and Windows fonts"]
 fn clear_switch_edges_at_multiple_scales() -> io::Result<()> {
+    for model in [OpticalModel::Enhanced, OpticalModel::Projected] {
+        check_scales(model)?;
+    }
+    Ok(())
+}
+fn check_scales(model: OpticalModel) -> io::Result<()> {
     let gpu = Gpu::new(&view::instance(), None)?;
     let mut studio = Studio::new(&gpu.device, view::RGBA);
-    studio.set_optical_model(OpticalModel::Enhanced);
+    studio.set_optical_model(model);
     for scale in [1., 1.25, 2.] {
         let mut flat = artwork(scale, false);
         let capture = Capture::new(&gpu, flat.size);
@@ -123,7 +129,7 @@ fn clear_switch_edges_at_multiple_scales() -> io::Result<()> {
 fn grazing_angle_reflects_the_outside_color_without_a_white_outline() -> io::Result<()> {
     let gpu = Gpu::new(&view::instance(), None)?;
     let mut studio = Studio::new(&gpu.device, view::RGBA);
-    assert_eq!(studio.optical_model(), OpticalModel::Enhanced);
+    assert_eq!(studio.optical_model(), OpticalModel::Projected);
     let mut frame = artwork(1., false);
     // Nothing red underneath the lens. With no dispersion or specular
     // light, only the exterior reflection can supply the red component.
@@ -159,6 +165,41 @@ fn grazing_angle_reflects_the_outside_color_without_a_white_outline() -> io::Res
 
 #[test]
 #[ignore = "requires a graphics adapter and Windows fonts"]
+fn projection_moves_beneath_the_clear_interior() -> io::Result<()> {
+    let gpu = Gpu::new(&view::instance(), None)?;
+    let mut studio = Studio::new(&gpu.device, view::RGBA);
+    let capture = Capture::new(&gpu, (192, 120));
+    let mut sample = |model, offset_y| {
+        let mut frame = artwork(1., false);
+        frame
+            .underlay
+            .fill(Rect::new(0., 0., 192., 120.), 0., Ink(0xdfdfdf, 1.));
+        let mut m = clear();
+        m.refraction = 0.;
+        m.shadow = Shadow {
+            offset_y,
+            blur: 6.,
+            opacity: 0.36,
+        };
+        frame
+            .accents
+            .add(Glass::new(Rect::new(26., 20., 140., 80.)).material(m));
+        studio.set_optical_model(model);
+        studio.draw(&gpu, capture.target(), &frame);
+        capture.read(&gpu)
+    };
+    let down = sample(OpticalModel::Projected, 18.)?;
+    let up = sample(OpticalModel::Projected, -18.)?;
+    let previous = sample(OpticalModel::Enhanced, 18.)?;
+    assert!(down[(96, 40)][0] + 30 < up[(96, 40)][0]);
+    assert!(up[(96, 79)][0] + 30 < down[(96, 79)][0]);
+    assert_eq!(previous[(96, 40)][0], 223);
+    assert_eq!(down[(96, 60)], previous[(96, 60)]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and Windows fonts"]
 fn switching_models_refreshes_each_retained_layer() -> io::Result<()> {
     let gpu = Gpu::new(&view::instance(), None)?;
     let mut studio = Studio::new(&gpu.device, view::RGBA);
@@ -176,7 +217,9 @@ fn switching_models_refreshes_each_retained_layer() -> io::Result<()> {
         studio.draw(&gpu, capture.target(), &frame);
         capture.read(&gpu)
     };
+    let projected = render(&mut studio, OpticalModel::Projected)?;
     let enhanced = render(&mut studio, OpticalModel::Enhanced)?;
+    assert!(projected != enhanced);
     let classic = render(&mut studio, OpticalModel::Classic)?;
     // Each exposed tip belongs to only one optical pass. Redrawing just
     // the final pass would leave the left tip in the previous model.
@@ -195,6 +238,10 @@ fn switching_models_refreshes_each_retained_layer() -> io::Result<()> {
     assert!(
         enhanced == render(&mut studio, OpticalModel::Enhanced)?,
         "enhanced image not restored"
+    );
+    assert!(
+        projected == render(&mut studio, OpticalModel::Projected)?,
+        "stale projected layer"
     );
     Ok(())
 }

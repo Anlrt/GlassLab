@@ -2,7 +2,13 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.6.4 · Unreleased
+## 0.6.5 · Unreleased
+
+- Made Projected the default after comparing the three shaders in Optical Study. Enhanced and Classic remain selectable in the lab, reports and rendering API.
+- Added directional shadow bounds, a clear-only shader path and shared spectral filtering. Projected respects finish, accessibility, tint, blur scale and optional half colour.
+- Extended the GPU and screenshot comparisons to all three production models. [Measurement notes](docs/projected.md).
+
+## 0.6.4
 
 - Added `Glass::inset` and `Glass::outset` for nested round and continuous corners, with a shared guide in Optical Study.
 - Added the interactive study, reproducible PNG and frame export, and a paired offscreen GPU benchmark for Enhanced and the experimental shader.

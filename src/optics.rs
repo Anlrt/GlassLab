@@ -168,7 +168,7 @@ pub struct Material {
     pub dim: f32,
     pub tint: Option<Color>,
     pub shadow: Shadow,
-    /// Enhanced optical response. Neutral by default for existing clear lenses.
+    /// Projected and Enhanced response. Neutral by default for existing clear lenses.
     pub finish: Finish,
 }
 impl Material {

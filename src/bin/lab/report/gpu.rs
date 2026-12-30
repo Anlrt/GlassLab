@@ -80,7 +80,7 @@ pub(super) fn profile(
     let mut comparison = std::fs::File::create(out.join("optics.csv"))?;
     writeln!(
         comparison,
-        "backend,width,height,scene,classic_samples,classic_median_ms,classic_p95_ms,enhanced_samples,enhanced_median_ms,enhanced_p95_ms"
+        "backend,width,height,scene,classic_samples,classic_median_ms,classic_p95_ms,enhanced_samples,enhanced_median_ms,enhanced_p95_ms,projected_samples,projected_median_ms,projected_p95_ms"
     )?;
     if !device
         .features()
@@ -127,11 +127,17 @@ pub(super) fn profile(
             .chain([(0, "local-motion", 0), (0, "foreground", 0)])
             .enumerate()
         {
-            let mut results = [(0, None); 2];
+            let models = [
+                OpticalModel::Classic,
+                OpticalModel::Enhanced,
+                OpticalModel::Projected,
+            ];
+            let mut results = [(0, None); 3];
             // Alternate order. Each model starts at exactly the same simulation
             // tick and samples the same geometry after six untimed draws.
-            for slot in [order % 2, 1 - order % 2] {
-                let model = [OpticalModel::Classic, OpticalModel::Enhanced][slot];
+            for i in 0..models.len() {
+                let slot = (order + i) % models.len();
+                let model = models[slot];
                 stage.set_optical_model(model);
                 let mut lab = Lab::new(size);
                 // Keep the model label constant so only the fragment program changes.
@@ -202,7 +208,7 @@ pub(super) fn profile(
     recorder.profile_passes(gpu, stage, &mut passes, report)?;
     writeln!(
         report,
-        "optics.csv compares Classic and Enhanced on the same drawings with GPU timestamps."
+        "optics.csv compares Classic, Enhanced and Projected on the same drawings with GPU timestamps."
     )?;
     writeln!(
         report,

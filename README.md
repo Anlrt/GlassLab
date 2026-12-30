@@ -6,7 +6,7 @@ Glass Lab is a real-time glass renderer and interactive playground for Windows x
 
 [![A moving lens, merging droplets, an expanding menu and a glass switch](docs/glass-lab.webp)](docs/glass-lab.mp4)
 
-[Watch the full demo · MP4 · 1080p · 60 fps](docs/glass-lab.mp4) · [Compare the two optical models](docs/optics.png)
+[Watch the full demo · MP4 · 1080p · 60 fps](docs/glass-lab.mp4) · [Compare the three optical models](docs/optics.png)
 
 ## Build and run
 
@@ -27,7 +27,7 @@ The app prefers hardware DirectX 12. To try Vulkan, set `$env:WGPU_BACKEND = 'vu
 
 ## Optical Study
 
-Open `dist\GlassStudy.exe` after building or run `cargo run --release --features study-optics --example study`. Drag a slider or pull the upper bead away from the bridge. **Space** plays the loop, **G** hides guides, **V** switches optical models and **R** resets the scene. The [nested corner API](docs/materials.md#nested-corners) defines both panels.
+Open `dist\GlassStudy.exe` after building or run `cargo run --release --features study-optics --example study`. Drag a slider or pull the upper bead away from the bridge. **Space** plays the loop, **G** hides guides, **V** cycles through Projected, Enhanced and the 0.6.4 reference and **R** resets the scene. [GPU measurements](docs/projected.md) cover both Windows backends. The [nested corner API](docs/materials.md#nested-corners) defines both panels.
 
 For GPU timings use `Start-Process .\dist\GlassStudy.exe -ArgumentList '--benchmark study.csv' -Wait`. Each model redraws the same still, animation and 40 moving pairs 48 times after warm-up at 1080p and 4K. The CSV measures GPU work offscreen. CPU input, setup and display timing are excluded.
 
@@ -68,7 +68,7 @@ cargo run --release --no-default-features --features drawing --example surfaces 
 | **5** | Quick Settings | Toggle the Wi-Fi, Bluetooth and HDR capsules. Drag the brightness and volume handles. Click the chevron beside volume to reveal three app sliders. Gamepad navigation moves a glass highlight between controls. |
 | **6** | Layers | Drag the slider or use **← / →**. Change the live backdrop with **↑ / ↓** or **F**. **Tab** hides the lab controls while keeping the glass deck interactive. |
 
-Press **Space** to start a demo, **P** to pause and `.` to advance by 1/60 of a second. Press **V** or **Start/Menu** to compare Enhanced and Classic optics on the same frame. **Tab** hides the controls, **L** simplifies their rendering and **M** switches between clear and frosted glass. Drop a PNG or JPEG into the window to try your own background.
+Press **Space** to start a demo, **P** to pause and `.` to advance by 1/60 of a second. Press **V** or **Start/Menu** to cycle through Projected, Enhanced and Classic on the same frame. **Tab** hides the controls, **L** simplifies their rendering and **M** switches between clear and frosted glass. Drop a PNG or JPEG into the window to try your own background.
 
 Drag the selected scene tab or the active material segment. The lens expands and turns clear. Only the parts of icons and letters under the lens turn mint. Stop or reverse the drag to see the glass recoil. Release to select the nearest option. A quick click keeps the lens inside the track. The material panel previews the blend while you drag.
 
@@ -165,9 +165,9 @@ Use the same centers to position the row contents and pointer targets. Each `Con
 
 ### Choose an optical model
 
-`Studio` and `Renderer` expose `optical_model()` and `set_optical_model(model)`. The default is `glass_lab::view::OpticalModel::Enhanced`. Call `studio.set_optical_model(glass_lab::view::OpticalModel::Classic)` to use the previous shader.
+`Studio` and `Renderer` expose `optical_model()` and `set_optical_model(model)`. The default is `glass_lab::view::OpticalModel::Projected`. Pass `OpticalModel::Enhanced` for the previous model or `OpticalModel::Classic` for the 0.3.0 response.
 
-The renderer prepares both pipelines at startup and runs only the selected one per pass. Switching refreshes retained layers and their blur while keeping the original background. The switch requires no extra full-size textures. The app remembers the selection for the current session and keeps it separate from the material profile.
+The renderer prepares the pipelines at startup and runs only the selected one per pass. Switching refreshes retained layers and their blur while keeping the original background. The switch requires no extra full-size textures. The app remembers the selection for the current session and keeps it separate from the material profile.
 
 ### Add glass to your render loop
 
@@ -262,7 +262,7 @@ Get-Content target/timing/results.txt
 | `--stress <dir>` | Measures object load and memory. Writes the three Layers workloads to `composition.csv` at 1080p and 4K. With GPU timestamps it also writes frame costs in `gpu.csv`, paired model timings in `optics.csv` and a separate pass breakdown in `passes.csv`. |
 | `--display-test <new.csv>` | Runs a 48-second fullscreen sequence with vertical sync. Enters Layers twice and records frame intervals. |
 
-Append `--classic` after the directory for `--preview`, `--sequence`, `--bench` or `--stress`. The comparison image and `optics.csv` always include both models.
+Append `--enhanced` or `--classic` after the directory for `--preview`, `--sequence`, `--bench` or `--stress`. The comparison image and `optics.csv` always include all three models.
 
 Scene 6 has its own test. `composition.csv` separates foreground animation, moving glass and a full update including the backdrop. Times include CPU work and one GPU wait per four frames. The median and p95 summarize batch averages. Use [the comparison script](tools/README.md) with `-Composition` to compare equal workloads.
 

@@ -143,7 +143,7 @@ impl Lab {
             backdrop: 0,
             photo: false,
             profile: Profile::default(),
-            optical_model: OpticalModel::Enhanced,
+            optical_model: OpticalModel::default(),
             appearance: Appearance::default(),
             merge: at(0.),
             morph: at(0.),
@@ -357,7 +357,8 @@ impl Lab {
         if h == Hit::Optics {
             self.optical_model = match self.optical_model {
                 OpticalModel::Enhanced => OpticalModel::Classic,
-                OpticalModel::Classic => OpticalModel::Enhanced,
+                OpticalModel::Projected => OpticalModel::Enhanced,
+                OpticalModel::Classic => OpticalModel::Projected,
                 #[cfg(feature = "study-optics")]
                 OpticalModel::Study => OpticalModel::Enhanced,
             };
@@ -1133,16 +1134,16 @@ mod tests {
         lab.command(Action::Freeze);
         lab.focus = Some(2);
         let profile = lab.profile;
-        assert_eq!(lab.optical_model, OpticalModel::Enhanced);
+        assert_eq!(lab.optical_model, OpticalModel::Projected);
         assert!(View::keyboard(&mut lab, KeyCode::KeyV, false));
         assert!(!View::keyboard(&mut lab, KeyCode::KeyV, true));
-        assert_eq!(lab.optical_model, OpticalModel::Classic);
+        assert_eq!(lab.optical_model, OpticalModel::Enhanced);
         lab.draw("DX12");
         let button = lab.targets.iter().find(|t| t.1 == Hit::Optics).unwrap().0;
         lab.move_to(button.center());
         lab.press();
         lab.release();
-        assert_eq!(lab.optical_model, OpticalModel::Enhanced);
+        assert_eq!(lab.optical_model, OpticalModel::Classic);
         assert_eq!(lab.profile, profile);
         assert_eq!(lab.focus, Some(2));
         assert_eq!(lab.active, 4);
@@ -1151,7 +1152,7 @@ mod tests {
         lab.activate(Hit::Hide);
         lab.command(Action::ToggleOptics);
         lab.draw("DX12");
-        assert_eq!(lab.optical_model, OpticalModel::Classic);
+        assert_eq!(lab.optical_model, OpticalModel::Projected);
         assert!(lab.hidden && lab.frozen);
         assert!(!lab.targets.iter().any(|t| t.1 == Hit::Optics));
         lab.activate(Hit::Hide);

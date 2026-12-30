@@ -621,6 +621,7 @@ impl Lab {
             let cap = b(x + width - key_width - 10., button.y + 8., key_width, 26.);
             let label = match self.optical_model {
                 OpticalModel::Enhanced => "Улучшенная",
+                OpticalModel::Projected => "Проекция",
                 OpticalModel::Classic => "Классика 0.3.0",
                 #[cfg(feature = "study-optics")]
                 OpticalModel::Study => "Студия",
