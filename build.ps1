@@ -6,7 +6,7 @@ try {
     $cargo = (Get-Command cargo.exe -ErrorAction SilentlyContinue).Source
     if (!$cargo) { throw 'Cargo was not found. Open a terminal with the Rust MSVC toolchain on PATH.' }
     $options = @('build','--release','--locked','--target-dir','target',
-        '--bin','glass-lab','--example','controls','--example','control_stress','--example','home')
+        '--bin','glass-lab','--example','controls','--example','control_stress','--example','home','--example','panel')
     if ($Offline) { $options += '--offline' }
     & $cargo @options
     if ($LASTEXITCODE) { throw 'Build failed' }
@@ -21,6 +21,7 @@ try {
     Copy-Item -LiteralPath 'target/release/examples/controls.exe' -Destination (Join-Path $out.FullName 'GlassControls.exe') -Force
     Copy-Item -LiteralPath 'target/release/examples/home.exe' -Destination (Join-Path $out.FullName 'GlassHome.exe') -Force
     Copy-Item -LiteralPath 'target/release/examples/study.exe' -Destination (Join-Path $out.FullName 'GlassStudy.exe') -Force
+    Copy-Item -LiteralPath 'target/release/examples/panel.exe' -Destination (Join-Path $out.FullName 'GlassPanel.exe') -Force
     Copy-Item -LiteralPath 'target/release/examples/control_stress.exe' -Destination (Join-Path $out.FullName 'GlassControlStress.exe') -Force
     Copy-Item -LiteralPath 'vendor/sdl3/SDL3.dll','vendor/sdl3/SDL3-LICENSE.txt','THIRD_PARTY.md','GUIDE.md' -Destination $out.FullName -Force
     $reportTools = New-Item -ItemType Directory -Force -Path (Join-Path $out.FullName 'tools')

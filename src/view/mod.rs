@@ -208,7 +208,13 @@ impl Studio {
             ));
         }
         let ink = ink::Brush::new(device, format, regular, semibold)?;
-        let code = concat!(include_str!("wall.wgsl"), "\n", include_str!("paper.wgsl"));
+        let code = concat!(
+            include_str!("wall.wgsl"),
+            "\n",
+            include_str!("ridgeline.wgsl"),
+            "\n",
+            include_str!("paper.wgsl")
+        );
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Satin"),
             source: ShaderSource::Wgsl(code.into()),

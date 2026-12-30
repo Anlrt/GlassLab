@@ -51,6 +51,10 @@ name = "study"
 required-features = ["desktop"]
 
 [[example]]
+name = "panel"
+required-features = ["desktop"]
+
+[[example]]
 name = "surfaces"
 required-features = ["drawing"]
 

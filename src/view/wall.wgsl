@@ -6,6 +6,40 @@ fn wall_gauss(t: f32) -> f32 {
     return exp(-t * t);
 }
 
+// Wide, translucent surf. In display space so that the pearl remains
+// coloured where several folds meet. Cached by Studio just like satin.
+fn lagoon(uv: vec2f, aspect: f32) -> vec3f {
+    let x = (uv.x - 0.5) * clamp(aspect, 0.85, 2.45);
+    let y = uv.y;
+    let sky = mix(vec3f(0.39,0.70,0.94),vec3f(0.92,0.90,0.94),
+                  smoothstep(-0.2,0.65,y-0.09*x));
+    let bow = 0.326 - 0.33*x + 0.32*x*x - 0.045*x*x*x;
+    let d = y-bow;
+    let aqua = vec3f(0.35,0.88,0.93);
+    let gold = vec3f(1.,0.94,0.77);
+    let ultramarine = vec3f(0.012,0.16,0.73);
+    let blue = vec3f(0.035,0.54,0.90);
+    var c = mix(sky, mix(blue, aqua, 0.34+0.29*cos(5.2*x)),
+                smoothstep(-0.002,0.007,d));
+    c += 0.42*wall_gauss((d-0.004)/0.003)*mix(aqua,gold,smoothstep(-0.7,0.12,x));
+    c = mix(c, gold, (0.32+0.25*cos(6.*x))*wall_gauss((d-0.055)/(0.032+0.02*(x+1.))));
+    let q = d - 0.13 - 0.054*cos(3.9*x+0.4);
+    c = mix(c, vec3f(0.08,0.32,0.71),0.58*wall_gauss(q/0.066)*smoothstep(0.,0.08,d));
+    c = mix(c, mix(aqua, gold, 0.32+0.23*sin(5.*x)),0.9*wall_gauss((q-0.094)/0.075));
+    let s = y - 0.56 - 0.11*sin(3.35*x+0.57) + 0.26*x;
+    c = mix(c, mix(ultramarine,blue,0.36+0.34*cos(3.6*x)),smoothstep(-0.032,0.11,s));
+    c += aqua*0.19*wall_gauss((s-0.01)/0.022);
+    let v = y - 0.79 + 0.18*sin(3.8*x-0.4) + 0.07*x;
+    c = mix(c, vec3f(0.014,0.13,0.52),0.82*wall_gauss((v+0.046)/0.138));
+    c = mix(c,blue,0.78*smoothstep(-0.03,0.17,v));
+    c += vec3f(0.11,0.37,0.48)*wall_gauss((v-0.138)/0.115);
+    let arc = y+0.65*(x-0.66)-0.84;
+    c = mix(c,sky,0.96*smoothstep(-0.035,0.063,arc));
+    c += mix(aqua, gold, 0.28)*0.26*wall_gauss(arc/0.009);
+    c += vec3f(0.09,0.15,0.27)*wall_gauss((s-0.07-0.02*sin(6.*x))/0.015);
+    return clamp(c+0.012*wall_fibre_noise(uv),vec3f(0.),vec3f(1.));
+}
+
 // Two bands of light continue through floating navigation at the top and
 // the controls on the left. Studio caches the background until a resize.
 fn polar(uv: vec2f, aspect: f32) -> vec3f {

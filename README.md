@@ -25,6 +25,12 @@ The app prefers hardware DirectX 12. To try Vulkan, set `$env:WGPU_BACKEND = 'vu
 
 [Glass materials, continuous corners and interactive lenses](docs/materials.md)
 
+## Control Panel
+
+Open `dist\GlassPanel.exe` or run `cargo run --release --example panel`. This [interactive scene](examples/panel.rs) uses Projected glass over five wallpapers or a local PNG/JPEG dropped into the window. **Tab** reveals or hides the tiles, **W** changes the wallpaper, **M** switches between frosted and clear glass, and **T** toggles a ruby tint. Drag the title to compare backgrounds and press **R** to restore the position.
+
+The backdrop dims as the tiles open. The brightness and sound tracks only raise a transparent lens during adjustment. Playback and device controls are simulated locally. See the [guide](GUIDE.md#control-panel) for controller mappings and capture options.
+
 ## Optical Study
 
 [Compare 0.6.9 with 0.6.6](docs/rim-quality.md) for subpixel motion, corner quality and the GPU cost of the new lighting and refraction.
