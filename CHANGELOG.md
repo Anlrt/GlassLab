@@ -2,7 +2,12 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.6.7 · Unreleased
+## 0.6.8 · Unreleased
+
+- Projected now bends the sampled image towards the short axis on rounded capsule ends. The effect follows the available depth and fades on shallow or nearly circular surfaces.
+- Kept silhouette coverage, hit testing, straight rails and fused distance fields independent of the new sampling direction.
+
+## 0.6.7
 
 - Reworked Projected lighting to give the side shadow a soft inner reflection. Dispersion also controls the colour split at the rim.
 - Kept colour in curved shoulders while letting the key light wash out strong reflections on a flat top. Added GPU checks for both effects.

@@ -25,6 +25,24 @@ fn steep_return(profile: vec4f) -> f32 {
     return select(0.,smoothstep(3.,10.,profile.y/max(1.,profile.z)),profile.z > 0.);
 }
 
+// An elongated lens thins faster across its short axis. Turn the ray on
+// the shoulder without changing the distance from the cap centre. Thus a
+// straight rail tapers, but a concentric circular rail keeps its radius.
+// The lighting normal and the actual contour never rotate with the ray.
+fn shoulder_ray(part: Part, n: vec2f, inset: f32, power: f32) -> vec2f {
+    let extent = part.rect.zw;
+    let short = max(0.001,min(extent.x,extent.y));
+    let roundness = smoothstep(0.82,1.,part.corner.x/short);
+    let aspect = smoothstep(0.,0.5,abs(extent.x-extent.y)/short);
+    let falloff = max(0.,1.-1.2*inset);
+    let roll = smoothstep(0.03,0.14,inset)*fourth(falloff)*falloff;
+    let k = 2.4*power*aspect*roundness*roll;
+    // Columns of the inverse stretch map local normals to screen space.
+    let short_axis = select(part.corner.yz,part.corner.zw,extent.x > extent.y);
+    let weight = k*dot(short_axis,n)/max(0.0001,dot(short_axis,short_axis));
+    return normalize(n+weight*short_axis);
+}
+
 fn projected_light(rgb: vec3f, n: vec2f, d: f32, radius: f32, layer: Sheet) -> vec3f {
     let pt = frame.viewport.z;
     // The widest light falls below 1/100000 by 28 points. Reduce the
@@ -105,14 +123,27 @@ fn projected(v: Vertex) -> @location(0) vec4f {
     // keeps the shallow magnification of the original material.
     let automatic = 1.-response.w;
     let interior = min(0.043*f.radius,0.105*depth)*power*dome*automatic;
+    var ray_axis = axis;
     var base = center - axis*interior;
+    // A union has no single short axis. Its neck and any degenerate
+    // normals must retain the original field. Cap the radius term so
+    // shallow glass cannot extend the cached footprint of the substrate.
+    let broad = smoothstep(0.25,0.7,profile.z/f.radius)*smoothstep(0.,1.,profile.y);
+    if layer.spans.y == 1u && depth > 0. && power > 0. && dome > 0.16 && dot(n,n) > 0.5 {
+        // A narrow return band only rounds the very tip. Preserve thin
+        // slider tracks there and allow a broad meniscus to taper further.
+        let weight = mix(0.14+0.26*automatic,1.,broad);
+        let direction = shoulder_ray(parts[layer.spans.x],n,d/f.radius,power*weight);
+        ray_axis = direction/frame.viewport.xy;
+        base += (ray_axis-axis)*min(f.radius-d-interior,1.5*depth);
+    }
     var outer_rate = 0.;
     if d < profile.z && profile.y > 0. {
         let u = d/profile.z;
         let outward = profile.y*(1.-u*u*(3.-2.*u));
         // A deep, compressed reflection looks back towards the substrate
         // rather than sliding sideways off the rounded end of a panel.
-        let lift = fourth(n.x)*(1.32+1.66*max(n.y,0.));
+        let lift = (1.-broad)*fourth(n.x)*(1.32+1.66*max(n.y,0.));
         let steep = steep_return(profile);
         let vertical = vec2f(0.,n.y*(2.-n.y*n.y));
         let ray = mix(n+vec2f(0.,lift),vertical,steep*smoothstep(0.52,0.82,abs(n.y)));
@@ -130,7 +161,7 @@ fn projected(v: Vertex) -> @location(0) vec4f {
         let si = 0.99*roll;
         let ci = sqrt(max(0.,1.-si*si));
         let rate = (a*t*(2.-2.*b+b*t))/(denom*denom*lip);
-        rgb = spectral_ray(base,axis,v.indices,depth,power,frost,roll,si,ci,rate,outer_rate);
+        rgb = spectral_ray(base,ray_axis,v.indices,depth,power,frost,roll,si,ci,rate,outer_rate);
         // Keep the grazing reflection of a plain lens. Custom profiles
         // supply their own return ray with an explicit displacement.
         if automatic > 0. && roll > 0.002 {

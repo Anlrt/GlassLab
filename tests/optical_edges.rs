@@ -227,6 +227,58 @@ fn projected_side_reflex_and_specular_occlusion() -> io::Result<()> {
 
 #[test]
 #[ignore = "requires a graphics adapter and Windows fonts"]
+fn capsule_tapers_a_rail_but_preserves_a_concentric_cap() -> io::Result<()> {
+    let gpu = Gpu::new(&view::instance(), None)?;
+    let mut studio = Studio::new(&gpu.device, view::RGBA);
+    let size = (368, 368);
+    let capture = Capture::new(&gpu, size);
+    for vertical in [false, true] {
+        let mut frame = Drawing::new(size, 1., 0);
+        let rect = |x, y, w, h| {
+            if vertical {
+                Rect::new(y, x, h, w)
+            } else {
+                Rect::new(x, y, w, h)
+            }
+        };
+        let mut m = clear().refractions(Refraction::new(69., 8.5), Refraction::new(5.5, 72.));
+        m.refraction = 0.92;
+        m.dispersion = 0.;
+        let glass = Glass::new(rect(50., 97., 268., 174.)).material(m);
+        frame.accents.add(glass);
+        // The circular rail end and the right cap have the same centre.
+        frame
+            .underlay
+            .fill(rect(0., 0., 368., 368.), 0., Ink(0, 1.));
+        frame
+            .underlay
+            .fill(rect(8., 122., 285., 124.), 62., Ink(0xffffff, 1.));
+        studio.draw(&gpu, capture.target(), &frame);
+        let image = capture.read(&gpu)?;
+        let sample = |x, y| image[if vertical { (y, x) } else { (x, y) }][0];
+        for side in [0, 1] {
+            let y = |offset: u32| {
+                if side == 0 {
+                    184 - offset
+                } else {
+                    183 + offset
+                }
+            };
+            // The same scan line lies outside the tapered end but inside
+            // the flat rail. Both halves must narrow by the same amount.
+            assert!(sample(87, y(58)) < 50);
+            assert!(sample(87, y(46)) > 200);
+            assert!(sample(184, y(58)) > 200);
+            assert!(sample(184, y(66)) < 50);
+            assert!(sample(270, y(41)) > 200);
+            assert!(sample(270, y(51)) < 50);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and Windows fonts"]
 fn projection_moves_beneath_the_clear_interior() -> io::Result<()> {
     let gpu = Gpu::new(&view::instance(), None)?;
     let mut studio = Studio::new(&gpu.device, view::RGBA);
