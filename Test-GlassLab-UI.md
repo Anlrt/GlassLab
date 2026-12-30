@@ -19,7 +19,9 @@ The comparison command returns 1 when a metric crosses both tolerance thresholds
 
 ## Glass Home
 
-The default and full checks run `GlassHome.exe --report <backend>-home` on each available hardware backend. Each subfolder contains `home.png`, `library.png`, `dialog.png`, `audio.png` and `home.csv`. Compare grid rows with 10, 100 and 1,000 items at the same 1440 × 810 viewport. The first index build scales with item count. The visible range includes overscan. The drawn count excludes offscreen cards. The retained count covers the active collection. The timings are offscreen batch averages and exclude PNG encoding.
+The default and full checks run `GlassHome.exe --report <backend>-home` on each available hardware backend. Each subfolder contains `home.png`, `library.png`, `dialog.png`, `audio.png` and `home.csv`. After timing, the runner also saves `navigation-drag.png` and `audio-drag.png` to show the lenses under pointer capture. Compare grid rows with 10, 100 and 1,000 items at the same 1440 × 810 viewport. The first index build scales with item count. The visible range includes overscan. The drawn count excludes offscreen cards. The retained count covers the active collection. The timings are offscreen batch averages and exclude PNG encoding.
+
+For a separate run, try `GlassHome.exe --quarter-backdrop --half-color --report home-options`. Check `backdrop_scale`, `half_requested` and `half_active` in the CSV. Devices without shader f16 support keep full precision.
 
 ## Full hardware run
 

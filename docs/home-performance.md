@@ -1,6 +1,6 @@
-# Glass Home 0.6.0 measurements
+# Glass Home measurements
 
-[Collection guide](collections.md) · [Home capture](home.png) · [DX12 CSV](home-dx12.csv) · [Vulkan CSV](home-vulkan.csv)
+[Collection guide](collections.md) · [Home capture](home.png) · [0.6.2 DX12 CSV](home-062-dx12.csv) · [0.6.2 Vulkan CSV](home-062-vulkan.csv)
 
 ## How to reproduce
 
@@ -15,7 +15,15 @@ foreach ($api in 'dx12','vulkan') {
 
 The packaged UI script also runs the reports and stores them alongside its other checks. For an offscreen build without winit use `cargo run --release --no-default-features --features drawing --example home -- --report home-check`. To snap motion, put `--reduced-motion` before `--report`.
 
-## Reference run
+## 0.6.2 with adaptive glass
+
+The [material settings](materials.md) used for these captures were the default half-size backdrop and full-precision colour. On a GeForce RTX 5070 Ti at 1440 × 810, the 1,000-item grid still drew at most 24 cards and retained 36 cells in the active collection. Home and the grid used at most two passes. The dialog and audio views used at most four. The runner captures the held selector and slider after the timed batches. The CSV files report one offscreen run per backend. They do not measure display pacing or integrated GPU performance.
+
+In a separate run with `--quarter-backdrop --half-color`, Vulkan enabled f16 colour and DX12 retained f32 on this machine. In the precision test with matching backdrop settings, the largest channel difference from f32 was 1 out of 255 on Vulkan and 0 on DX12.
+
+## 0.6.0 reference run
+
+[Original capture](https://github.com/Anlrt/GlassLab/blob/09cf008933bd73d96499f068b61ecbb5d037d754/docs/home.png) · [0.6.0 DX12 CSV](home-dx12.csv) · [0.6.0 Vulkan CSV](home-vulkan.csv)
 
 Windows x64, Ryzen 9 9900X, GeForce RTX 5070 Ti, DX12 driver 32.0.16.1088 and Vulkan driver NVIDIA 610.88. Each backend rendered four 1440 × 810 views with motion enabled. The grid used six columns. The captured files are `home.png`, `library.png`, `dialog.png` and `audio.png`. Across those four views, the largest absolute RGB channel difference between DX12 and Vulkan was 3 on a 0–255 scale. All 39 pre-existing DX12 reference PNGs matched the local 0.5.9 run byte for byte.
 

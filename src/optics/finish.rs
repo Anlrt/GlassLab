@@ -89,11 +89,11 @@ impl Material {
         let regular = Self::regular();
         Self {
             depth: 35.,
-            frost: 14.,
+            frost: 19.,
             dim: 0.105,
             specular: 0.49,
             finish: Finish {
-                transition: 23.,
+                transition: 24.,
                 outer: Refraction::new(9., 5.),
                 adaptation: 0.98,
                 bleed: 0.13,

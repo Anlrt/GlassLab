@@ -1,6 +1,5 @@
 use super::model::{Hit, Lab};
 use glass_lab::{
-    Profile,
     optics::{Glass, Material, Rect, Scene, Shape, Vec2},
     view::{Canvas, Drawing, Ink, OpticalModel},
 };
@@ -16,12 +15,12 @@ pub(super) fn box_at(x: f32, y: f32, w: f32, h: f32) -> Rect {
     b(x - w * 0.5, y - h * 0.5, w, h)
 }
 fn panel(scene: &mut Scene, r: Rect, radius: f32) {
-    let mut m = Profile::matte().material();
-    m.frost = 24.;
-    m.dim = 0.56;
-    m.depth = 20.;
-    m.specular = 0.55;
-    scene.add(Glass::new(r).shape(Shape::Rounded(radius)).material(m));
+    let (shape, material) = if r.height > 100. {
+        (Shape::Continuous(radius), Material::panel())
+    } else {
+        (Shape::Rounded(radius), Material::regular())
+    };
+    scene.add(Glass::new(r).shape(shape).material(material));
 }
 pub(super) fn icon(c: &mut Canvas, name: &str, x: f32, y: f32, s: f32, ink: Ink) {
     let xy = |a: f32, b: f32| [x + a * s / 24., y + b * s / 24.];
@@ -528,8 +527,7 @@ impl Lab {
         accents: &mut Scene,
     ) {
         let r = self.layout.panel;
-        panel(s, r, 38.);
-        rails.fill(r, 37., Ink(0x071629, 0.18));
+        panel(s, r, 54.);
         let x = r.x + 28.;
         let y = r.y;
         let width = r.width - 56.;

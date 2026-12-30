@@ -180,6 +180,9 @@ fn enhanced(v: Vertex) -> @location(0) vec4f {
         let nearby = through(center + axis*(inset+spread), v.frost);
         light += max(nearby-light, vec3f(0.))*bleed;
     }
-    light = finish_color(light, layer.tint, layer.light.w, layer.response.z, highlight);
+    // Keep art at the rim luminous. The label-bearing interior receives
+    // the full adaptive response and the edge carries the reflected colour.
+    light = finish_color(light, layer.tint, layer.light.w,
+                         layer.response.z*(1.-0.84*edge*edge), highlight);
     return vec4f(light*coverage, coverage + shadow*(1.-coverage));
 }

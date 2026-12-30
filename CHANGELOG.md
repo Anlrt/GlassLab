@@ -2,7 +2,13 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.6.1 · Unreleased
+## 0.6.2 · Unreleased
+
+- Applied adaptive glass to Home navigation, actions, dialogs and audio, plus the inspector, Quick Settings and Layers in the lab. Covers and type stay on the content layer.
+- Added `SegmentedControl::on_glass()` and `GlassSlider::interactive()` with form builders. The slider changes from solid ink to a lens during adjustment.
+- Added drag captures and optional backdrop scale and colour precision settings to [Glass Home reports](docs/home-performance.md).
+
+## 0.6.1
 
 - Added continuous corners and full superellipses shared by glass, vector ink, masks and hit testing.
 - Added independent refraction bands, variable edge frost, colour spill, luminance response and opposing highlights to Enhanced. [Material guide and migration](docs/materials.md).

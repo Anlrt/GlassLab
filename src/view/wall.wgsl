@@ -6,6 +6,32 @@ fn wall_gauss(t: f32) -> f32 {
     return exp(-t * t);
 }
 
+// Two bands of light continue through floating navigation at the top and
+// the controls on the left. Studio caches the background until a resize.
+fn polar(uv: vec2f, aspect: f32) -> vec3f {
+    let x = (uv.x-0.5)*clamp(aspect,1.,2.4);
+    let y = uv.y;
+    let blue = vec3f(0.085,0.31,0.92);
+    let ice = vec3f(0.14,0.98,0.91);
+    let iris = vec3f(0.57,0.32,0.96);
+    let pearl = vec3f(0.74,0.99,1.);
+    let night = vec3f(0.022,0.042,0.117);
+    let left = 1.-smoothstep(-0.54,-0.15,x);
+    let d = y - 0.13 + 0.112*cos(5.1*x+1.15) - 0.06*sin(7.*x) + left*0.19;
+    let q = y - 0.515 + 0.145*sin(3.9*x+0.58) + left*0.145;
+    var c = night + blue*(0.39*wall_gauss(d/0.18)+0.4*wall_gauss(q/0.13));
+    c += ice*0.28*wall_gauss((x-0.4)/0.42)*wall_gauss((y-0.26)/0.24);
+    c += iris*0.23*wall_gauss((x+0.58)/0.48)*wall_gauss((y-0.5)/0.34);
+    c = wall_fold(c,x,d+0.13,0.32,iris,blue,night,pearl,0.98,1.3,0.85);
+    c = wall_fold(c,x,d,0.27,blue,ice,night,pearl,0.88,0.4,0.86);
+    c = wall_fold(c,x,q+0.08,0.48,blue,iris,night,pearl,0.82,1.7,0.95);
+    c = wall_fold(c,x,q,0.46,blue,ice,night,pearl,1.14,2.,0.93);
+    let quiet = left * (0.65 * wall_gauss((y-0.31)/0.12) + 0.59*wall_gauss((y-0.07)/0.08))
+                + smoothstep(0.22,0.5,abs(x))*0.54*wall_gauss((y-0.59)/0.06);
+    let fade = (1.-0.74*smoothstep(0.58,0.96,y)) * (1.-quiet);
+    return clamp(c*fade + vec3f(0.012*wall_fibre_noise(uv)), vec3f(0.), vec3f(1.));
+}
+
 fn wall_fibre_noise(uv: vec2f) -> f32 {
     let a = fract(vec3f(uv.x, uv.y, uv.x) * vec3f(239.71, 173.43, 199.17));
     let b = a + vec3f(dot(a, a.yzx + vec3f(19.19)));

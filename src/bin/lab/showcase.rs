@@ -9,7 +9,7 @@ use glass_lab::{
     Profile,
     controls::{Event, GlassPanel, GlassSlider, Paint, Surface},
     fluid::Droplet,
-    optics::{Animated, Color, Glass, Material, Rect, Spring, Vec2},
+    optics::{Animated, Color, Glass, Material, Rect, Shape, Spring, Vec2},
     ui::{Node, Phase, Ui, Value},
     view::{Composition, Ink, Size},
 };
@@ -285,13 +285,10 @@ fn design(l: Layout, state: &State, profile: Profile, layered: bool, time: f32) 
         g.glass(bubble(x - 283., y - 48. + 34. * (t * 8.).cos(), 26.));
     });
 
-    let mut matte = Profile::matte().material();
-    matte.frost = 22.;
-    matte.depth = 34.;
-    matte.dim = 0.32;
-    matte.tint = Some(Color::hex(0x0b1630).with_alpha(0.48));
     let p = origin(l);
-    let panel = GlassPanel::new().radius(52.).material(matte);
+    let panel = GlassPanel::new()
+        .shape(Shape::Continuous(62.))
+        .material(Material::panel());
     panel.draw(&mut root, Rect::new(p.x, p.y, WIDTH, 194.), |deck| {
         deck.content(|c| {
             c.text(
@@ -327,7 +324,7 @@ fn design(l: Layout, state: &State, profile: Profile, layered: bool, time: f32) 
         });
         let focus = state.selection.value * PALETTE_STEP + 164.;
         if layered {
-            let mut clear = Material::clear();
+            let mut clear = Material::lens();
             clear.depth = 22.;
             clear.specular = 0.62;
             clear.dispersion = 0.48;

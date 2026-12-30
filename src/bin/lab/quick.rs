@@ -617,12 +617,16 @@ impl Lab {
         let x = p.x;
         let y = p.y;
         let mut m = self.material();
-        m.dim = 0.62 - 0.24 * self.quick.slider(0).fraction();
-        m.frost = m.frost.max(14.);
+        m.finish = Material::panel().finish;
+        m.dim = 0.26 - 0.20 * self.quick.slider(0).fraction();
+        m.frost = m.frost.max(12.);
         m.specular = (m.specular + self.quick.tile(2).position() * 0.3).min(1.);
-        f.scene
-            .add(GlassPanel::new().radius(44.).material(m).surface(p));
-        f.underlay.fill(p, 44., Ink(0x061328, 0.29));
+        f.scene.add(
+            GlassPanel::new()
+                .shape(Shape::Continuous(62.))
+                .material(m)
+                .surface(p),
+        );
         f.ink.text(
             "Быстрые настройки",
             [x + 39., y + 43.],

@@ -29,6 +29,8 @@ The app prefers hardware DirectX 12. To try Vulkan, set `$env:WGPU_BACKEND = 'vu
 
 Open `dist\GlassHome.exe` to try the [standalone home screen](examples/home.rs). Navigate the carousel with the arrow keys or a controller. Press **L** for the 1,000-item library, **F** for favorites, **A** for the demo mixer and **F11** for fullscreen. The example runs offline and keeps all changes in memory.
 
+Drag the top selector between pages to see it refract the labels. In the mixer, adjust a slider to turn its solid handle into a lens. The [material guide](docs/materials.md) covers both controls and the optional `--quarter-backdrop` and `--half-color` settings.
+
 [Collection API and input guide](docs/collections.md) · [Home screen](docs/home.png) · [Timing results](docs/home-performance.md)
 
 ## Try the controls

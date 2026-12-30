@@ -1,7 +1,7 @@
 use super::{Event, Gesture, Interaction};
 use crate::{
     fluid::{Deformation, Droplet, MotionProfile, substeps},
-    optics::{Animated, Glass, Material, Rect, Spring, Vec2},
+    optics::{Animated, Color, Glass, Material, Rect, Spring, Vec2},
 };
 use std::ops::RangeInclusive;
 #[cfg(feature = "drawing")]
@@ -120,6 +120,9 @@ pub struct SliderControl<const GLASS: bool> {
     direct: bool,
     track_height: Option<f32>,
     material: Material,
+    custom_material: bool,
+    interactive: bool,
+    pulse: f32,
     accent: u32,
 }
 
@@ -133,6 +136,11 @@ impl<const GLASS: bool> SliderControl<GLASS> {
         self.direct = next.direct;
         self.track_height = next.track_height;
         self.material = next.material;
+        self.custom_material = next.custom_material;
+        self.interactive = next.interactive;
+        if !self.interactive {
+            self.pulse = 0.;
+        }
         self.accent = next.accent;
     }
 
@@ -165,6 +173,9 @@ impl<const GLASS: bool> SliderControl<GLASS> {
             direct: false,
             track_height: None,
             material,
+            custom_material: false,
+            interactive: false,
+            pulse: 0.,
             accent: 0x99ffed,
         }
     }
@@ -237,7 +248,28 @@ impl<const GLASS: bool> SliderControl<GLASS> {
 
     /// Current surface response before placement and clipping.
     pub fn deformation(&self) -> Deformation {
-        self.drop.sample()
+        let mut pose = self.drop.sample();
+        if GLASS && self.interactive {
+            let lift = Self::lift(pose.scale);
+            // Return to exactly the flat silhouette before switching to ink.
+            pose.strain *= lift;
+            pose.flow *= lift;
+            pose.scale *= 1. + 0.12 * lift;
+        }
+        pose
+    }
+
+    // The existing pressure spring expands the reference drop by about
+    // 10.5% under load. Ignore its tiny second rebound when choosing the
+    // optical pass. The size still follows the complete damped motion.
+    fn lift(scale: f32) -> f32 {
+        let t = ((scale - 1.002) / 0.098).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    }
+
+    #[cfg(any(test, feature = "drawing"))]
+    fn glass_visible(&self) -> bool {
+        GLASS && (!self.interactive || Self::lift(self.drop.sample().scale) > 0.)
     }
 
     /// Animate an external change without generating an input notification.
@@ -248,6 +280,7 @@ impl<const GLASS: bool> SliderControl<GLASS> {
         if self.pressed() {
             self.input.route(Event::Cancel, false);
         }
+        self.pulse = 0.;
         self.source = value;
         self.target(self.value(), Spring::INTERACTIVE);
     }
@@ -270,15 +303,29 @@ impl<const GLASS: bool> SliderControl<GLASS> {
     }
 
     fn settle(&mut self) {
+        self.pulse = 0.;
         self.position.snap(self.scale.fraction(self.preview));
         self.drop = droplet::<GLASS>();
     }
 }
 
 impl GlassSlider {
+    /// Use a solid handle at rest and engage the lens during a drag, tap
+    /// or keyboard/controller adjustment. The resting diameter defaults to
+    /// 84% of the control height. Reduced motion keeps the solid handle.
+    /// Use [Self::material] in either order to override [Material::lens].
+    pub fn interactive(mut self) -> Self {
+        self.interactive = true;
+        if !self.custom_material {
+            self.material = Material::lens();
+        }
+        self
+    }
+
     /// Replace the handle's optical material.
     pub fn material(mut self, material: Material) -> Self {
         self.material = material;
+        self.custom_material = true;
         self
     }
 }
@@ -321,9 +368,10 @@ impl<const GLASS: bool> SliderControl<GLASS> {
 
     fn size(&self, bounds: Rect) -> Vec2 {
         let aspect = if GLASS { 1. } else { 36. / 23. };
+        let height = bounds.height * if GLASS && self.interactive { 0.84 } else { 1. };
         let size = self
             .thumb_size
-            .unwrap_or(Vec2::new(bounds.height * aspect, bounds.height));
+            .unwrap_or(Vec2::new(height * aspect, height));
         size * (bounds.width.max(0.) / size.x).min(1.)
     }
 
@@ -360,14 +408,26 @@ impl<const GLASS: bool> SliderControl<GLASS> {
             return Glass::new(Rect::new(0., 0., 0., 0.));
         }
         let size = self.size(bounds);
-        let pose = self.drop.sample();
+        let pose = self.deformation();
         if !GLASS {
             let stretch = (1. + 2. * pose.strain.x).clamp(0.9, 1.2);
             let size = size * Vec2::new(stretch, stretch.recip()) * pose.scale;
             return Glass::new(Self::thumb_rect(bounds, size, self.fraction()));
         }
         let origin = Vec2::new(0., bounds.center().y);
-        let mut lens = pose.apply(Glass::new(Rect::centered(origin, size)).material(self.material));
+        let mut material = self.material;
+        if self.interactive {
+            let lift = Self::lift(self.drop.sample().scale);
+            if lift < 1. {
+                // Interpolate a single surface from the resting ink colour.
+                // Stacking a translucent solid over the lens doubles its rim.
+                let mut solid = material.tinted(Color::hex(0xf8fcff));
+                solid.shadow.opacity = 0.;
+                solid.specular = 0.;
+                material = solid.mix(material, lift);
+            }
+        }
+        let mut lens = pose.apply(Glass::new(Rect::centered(origin, size)).material(material));
         // Align the actual deformed edges, including shear of the middle chord.
         let side = Vec2::X * (lens.rect.width * 0.5);
         let left = lens.world_offset(-side).x;
@@ -418,6 +478,9 @@ impl<const GLASS: bool> SliderControl<GLASS> {
     /// movement and release to the pressed control even outside its bounds.
     pub fn interact(&mut self, bounds: Rect, event: Event) -> Option<f32> {
         let hit = event.position().is_some_and(|p| self.contains(bounds, p));
+        if matches!(event, Event::Cancel | Event::Focus(false)) {
+            self.pulse = 0.;
+        }
         match self.input.route(event, hit) {
             Gesture::Press(p) => {
                 let lens = self.thumb(bounds);
@@ -435,6 +498,10 @@ impl<const GLASS: bool> SliderControl<GLASS> {
                     fraction: if grabbed { self.fraction() } else { 0. },
                 };
                 if GLASS {
+                    if self.interactive && !self.reduced_motion() {
+                        // Keep fast clicks visible across a frame boundary.
+                        self.pulse = 0.045;
+                    }
                     let delta = if grabbed {
                         p.x - lens.rect.center().x
                     } else {
@@ -452,9 +519,20 @@ impl<const GLASS: bool> SliderControl<GLASS> {
             }
             Gesture::Step(n) => {
                 self.target(self.scale.adjust(self.value(), n), Self::RESPONSE);
+                if GLASS
+                    && self.interactive
+                    && self.preview != self.value()
+                    && !self.reduced_motion()
+                {
+                    self.drop.set_grip(Vec2::ZERO);
+                    self.pulse = 0.09;
+                }
                 return self.commit();
             }
-            Gesture::Cancel => self.target(self.value(), Spring::INTERACTIVE),
+            Gesture::Cancel => {
+                self.pulse = 0.;
+                self.target(self.value(), Spring::INTERACTIVE);
+            }
             Gesture::Activate | Gesture::None => {}
         }
         None
@@ -476,18 +554,30 @@ impl<const GLASS: bool> SliderControl<GLASS> {
         }
         if !dt.is_finite() || dt <= 0. {
             return self.pressed()
+                || self.pulse > 0.
                 || self.position.step(0.)
                 || self.drop.sample() != Deformation::default();
         }
         let pressure = (self.pressed() || (self.direct && self.focused())) as u8 as f32;
-        if self.position.settled() {
+        if self.position.settled() && self.pulse <= 0. {
             return self.drop.step(dt, size, Vec2::ZERO, pressure);
         }
         let mut moving = false;
         for h in substeps(dt) {
             moving = self.position.step(h);
             let speed = Vec2::X * self.position.velocity * span;
-            moving |= self.drop.step(h, size, speed, pressure);
+            if self.pulse > 0. {
+                // Split once at the end of the pulse, even on a long frame.
+                let held = h.min(self.pulse);
+                self.pulse -= held;
+                moving |= self.drop.step(held, size, speed, 1.);
+                if h > held {
+                    moving |= self.drop.step(h - held, size, speed, pressure);
+                }
+                moving |= self.pulse > 0.;
+            } else {
+                moving |= self.drop.step(h, size, speed, pressure);
+            }
             if !moving {
                 break;
             }
@@ -527,7 +617,7 @@ impl<const GLASS: bool> SliderControl<GLASS> {
                 Ink(self.accent, reveal * if self.enabled() { 1. } else { 0.35 }),
             );
         }
-        if !GLASS {
+        if !self.glass_visible() {
             let mut r = self.thumb(bounds).rect;
             if reveal < 1. {
                 r = Self::thumb_rect(
@@ -556,7 +646,7 @@ impl<const GLASS: bool> Paint for SliderControl<GLASS> {
     }
 
     fn lens(&self, bounds: Rect) -> Option<Glass> {
-        GLASS.then(|| {
+        self.glass_visible().then(|| {
             let mut lens = self.thumb(bounds);
             if !self.enabled() {
                 lens.material.dim = 0.35;
@@ -570,6 +660,95 @@ impl<const GLASS: bool> Paint for SliderControl<GLASS> {
 mod tests {
     use super::*;
     const R: Rect = Rect::new(73., 15., 400., 52.);
+
+    #[test]
+    fn interactive_thumb_keeps_its_drag_and_both_endpoints_as_it_lifts() {
+        let mut s = GlassSlider::new(0.5).interactive();
+        let rest = s.thumb(R);
+        assert!(rest.rect.height < R.height && !s.glass_visible());
+        s.interact(R, Event::Press(R.center()));
+        s.step(0.02);
+        let changing = s.thumb(R);
+        let alpha = changing.material.tint.unwrap().alpha;
+        assert!(s.glass_visible() && alpha > 0. && alpha < 1.);
+        s.step(0.4);
+        let held = s.thumb(R);
+        assert!(held.rect.height > R.height && held.material.tint.is_none());
+        assert!(s.contains(R, Vec2::new(R.center().x, R.y - 0.25)));
+        s.interact(R, Event::Move(R.center()));
+        assert_eq!(s.preview(), 0.5);
+        for side in [-1., 1.] {
+            s.interact(R, Event::Move(R.center() + Vec2::X * (side * R.width)));
+            s.step(0.4);
+            let g = s.thumb(R);
+            let edge = g.rect.center() + g.world_offset(Vec2::X * (side * g.rect.width * 0.5));
+            assert!((edge.x - R.center().x - side * R.width * 0.5).abs() < 0.002);
+        }
+        assert_eq!(s.value(), 0.5);
+        assert_eq!(
+            s.interact(R, Event::Release(R.center() + Vec2::X * R.width)),
+            Some(1.)
+        );
+        for _ in 0..45 {
+            s.step(1. / 60.);
+        }
+        assert!(!s.glass_visible() && !s.step(0.01));
+        assert_eq!(s.thumb(R).rect.height, rest.rect.height);
+    }
+
+    #[test]
+    fn interactive_steps_retarget_without_a_jump_and_reduce_to_ink() {
+        let custom = Material::regular();
+        let mut s = GlassSlider::new(0.5)
+            .material(custom)
+            .interactive()
+            .increment(0.25);
+        s.interact(R, Event::Focus(true));
+        assert_eq!(s.interact(R, Event::Step(1)), Some(0.75));
+        s.step(0.07);
+        assert!(s.glass_visible());
+        let moving = s.thumb(R);
+        assert_eq!(moving.material.depth, custom.depth);
+        s.restyle(
+            GlassSlider::new(0.75)
+                .interactive()
+                .material(custom)
+                .increment(0.25),
+        );
+        assert_eq!(s.interact(R, Event::Step(-1)), Some(0.5));
+        assert_eq!(s.thumb(R).rect, moving.rect);
+        s.set_reduced_motion(true);
+        assert!(!s.glass_visible() && !s.step(0.1));
+        assert_eq!(s.fraction(), 0.5);
+        assert_eq!(s.interact(R, Event::Step(-1)), Some(0.25));
+        assert!(!s.glass_visible() && !s.step(0.1));
+        s.set_reduced_motion(false);
+        s.interact(R, Event::Press(R.center()));
+        s.interact(R, Event::Focus(false));
+        s.step(0.04);
+        assert!(!s.glass_visible() && !s.pressed());
+        assert_eq!(s.preview(), 0.25);
+    }
+
+    #[cfg(feature = "drawing")]
+    #[test]
+    fn interactive_tap_adds_an_optical_pass_only_while_visible() {
+        let passes = |s: &GlassSlider| {
+            let mut scene = crate::view::Composition::new((600, 160), 1.);
+            s.draw(&mut scene.root(), R);
+            scene.pass_count()
+        };
+        let mut s = GlassSlider::new(0.5);
+        assert_eq!(passes(&s), 2);
+        s = s.interactive();
+        assert_eq!(passes(&s), 1);
+        s.interact(R, Event::Press(R.center()));
+        s.interact(R, Event::Release(R.center()));
+        s.step(0.04);
+        assert_eq!(passes(&s), 2);
+        s.step(0.4);
+        assert_eq!(passes(&s), 1);
+    }
 
     #[test]
     fn both_build_orders_preserve_the_value_and_reach_the_short_final_step() {

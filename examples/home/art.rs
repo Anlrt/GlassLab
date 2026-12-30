@@ -118,13 +118,13 @@ fn planet(c: &mut Canvas, pos: Vec2, r: f32, palette: [u32; 3], large: bool) {
 }
 fn cover(c: &mut Canvas, rect: Rect, id: usize, focus: f32, favorite: bool, hover: bool) {
     let (_, _, base, mid, high) = COVERS[id % COVERS.len()];
-    let inset = 11. - focus * 4.;
+    let inset = 14. - focus * 7.;
     let r = Rect::centered(
         rect.center(),
         Vec2::new(rect.width, rect.height) - Vec2::splat(inset * 2.),
     );
-    let radius = 23.;
-    c.fill(r, radius, Ink(base, 1.));
+    let radius = 36.;
+    c.fill_shape(r, Shape::Continuous(radius), Ink(base, 1.));
     let h = r.height - 46.;
     let center = Vec2::new(r.center().x, r.y + h * 0.5 + 3.);
     let size = (h * 0.32).min(r.width * 0.195);
@@ -132,14 +132,14 @@ fn cover(c: &mut Canvas, rect: Rect, id: usize, focus: f32, favorite: bool, hove
     for i in 0..9 {
         let k = i as f32 / 9.;
         let pad = 0.5 + k * 5.;
-        c.fill(
+        c.fill_shape(
             Rect::new(
                 r.x + pad,
                 r.y + pad,
                 r.width - 2. * pad,
                 r.height - pad * (2. + k * 3.),
             ),
-            radius - pad,
+            Shape::Continuous(radius - pad),
             Ink(mid, 0.052),
         );
     }
@@ -215,7 +215,7 @@ fn cover(c: &mut Canvas, rect: Rect, id: usize, focus: f32, favorite: bool, hove
         }
     }
     if hover {
-        c.fill(r, radius, Ink(WHITE, 0.06));
+        c.fill_shape(r, Shape::Continuous(radius), Ink(WHITE, 0.06));
     }
     c.text(
         &title(id),
@@ -234,10 +234,10 @@ fn cover(c: &mut Canvas, rect: Rect, id: usize, focus: f32, favorite: bool, hove
         }
     }
     if focus > 0.01 {
-        c.outline(
+        c.outline_shape(
             Rect::new(r.x - 4., r.y - 4., r.width + 8., r.height + 8.),
-            radius + 4.,
-            3.,
+            Shape::Continuous(radius + 4.),
+            2.5,
             Ink(ACCENT, focus.min(1.)),
         );
     }
@@ -310,7 +310,7 @@ fn scene(c: &mut Canvas, home: &Info, frame: Rect, screen: Rect) {
     let (_, genre, base, mid, high) = COVERS[id % COVERS.len()];
     let y = frame.y + 0.5 * (frame.height - 810.);
     let x = frame.x + 6.;
-    c.fill(screen, 0., Ink(0x02091b, 0.65 + 0.1 * home.phase));
+    c.fill(screen, 0., Ink(0x02091b, 0.18 + 0.34 * home.phase));
     brand(c, frame);
     if !home.library {
         for i in 0..95 {
@@ -327,7 +327,7 @@ fn scene(c: &mut Canvas, home: &Info, frame: Rect, screen: Rect) {
         planet(
             c,
             pos,
-            (frame.width * 0.09).min(111.),
+            (frame.width * 0.106).min(137.),
             [mix(base, 0x040a24, 0.64), mid, high],
             true,
         );
@@ -452,9 +452,15 @@ impl Home {
         let shelf = &self.shelves[usize::from(self.library)];
         let favorites = &self.favorites;
         self.canvas.reset(self.size, self.scale());
+        self.canvas.set_backdrop(4);
         let controls_visible = self.controls_visible();
         let was_favorite = self.was_favorite;
         let mut root = self.canvas.root();
+        // Paint the navigation rail directly on the backdrop. Other artwork
+        // and the two labels follow, then the moving lens shares one optical
+        // pass with the independent buttons.
+        let pages = self.header.bounds(Action::Pages).unwrap();
+        root.glass(Glass::new(pages).material(Material::regular()));
         root.content(|c| {
             scene(c, &info, frame, screen);
             self.drawn = shelf.cells.paint(&shelf.list, c, |c, id, r, motion| {
@@ -486,13 +492,15 @@ impl Home {
         self.header.paint(&mut root);
         if let Some((overlay, bounds, target)) = panel {
             let opacity = self.slide.opacity();
-            root.content(|c| c.fill(screen, 0., Ink(0x020617, opacity * 0.49)));
-            let mut mat = glass_lab::Profile::matte().material();
-            mat.tint = Some(Color::hex(0x091734).with_alpha(0.65));
-            mat.dim = 0.46;
+            root.content(|c| c.fill(screen, 0., Ink(0x020617, opacity * 0.47)));
+            let mat = Material::panel();
             // Content and its controls move together. The near-rest geometry is
             // also used to map incoming absolute pointer events into the panel.
-            root.glass(Glass::new(bounds).shape(Shape::Rounded(39.)).material(mat));
+            root.glass(
+                Glass::new(bounds)
+                    .shape(Shape::Continuous(59.))
+                    .material(mat),
+            );
             let offset = bounds.center() - 0.5 * Vec2::new(target.width, target.height);
             let popup = &self.popup;
             root.group(offset, |g| {
@@ -564,7 +572,10 @@ impl Home {
                             c.text("Звук", [42., 42.], 28., Ink(WHITE, opacity), true, 0.);
                             for (i, label) in AUDIO_ROWS.iter().enumerate() {
                                 let y = 96. + 76. * i as f32;
-                                let v = popup.get::<Slider>(Action::Channel(i)).unwrap().preview();
+                                let v = popup
+                                    .get::<GlassSlider>(Action::Channel(i))
+                                    .unwrap()
+                                    .preview();
                                 c.text(label, [47., y], 18., Ink(WHITE, opacity), true, 0.);
                                 c.text(
                                     &format!("{:.0}%", v * 100.),

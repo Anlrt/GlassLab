@@ -132,6 +132,8 @@ pub struct SegmentedControl<'a> {
     input: Interaction,
     motion: SegmentedMotion,
     #[cfg(feature = "drawing")]
+    on_glass: bool,
+    #[cfg(feature = "drawing")]
     accent: u32,
 }
 
@@ -145,6 +147,7 @@ impl<'a> SegmentedControl<'a> {
         #[cfg(feature = "drawing")]
         {
             self.accent = next.accent;
+            self.on_glass = next.on_glass;
         }
     }
 
@@ -156,11 +159,21 @@ impl<'a> SegmentedControl<'a> {
             input: Interaction::default(),
             motion: SegmentedMotion::new(selection.min(labels.len().saturating_sub(1))),
             #[cfg(feature = "drawing")]
+            on_glass: false,
+            #[cfg(feature = "drawing")]
             accent: 0x99ffed,
         }
     }
 
     control_input!();
+
+    /// Present this selector on a host-supplied glass track. Omit the
+    /// duplicate dark fill and let the thumb sample the artwork and labels.
+    #[cfg(feature = "drawing")]
+    pub fn on_glass(mut self) -> Self {
+        self.on_glass = true;
+        self
+    }
 
     /// Keep a host-painted track and the pointer lens on the same insets.
     pub fn inset(mut self, inset: Vec2) -> Self {
@@ -284,25 +297,44 @@ impl Paint for SegmentedControl<'_> {
         }
         let track = self.track(bounds);
         let alpha = if self.enabled() { 1. } else { 0.42 };
-        let row_alpha = if self.hovered() { 0.48 } else { 0.38 };
-        c.fill(
-            bounds,
-            bounds.height * 0.5,
-            Ink(0x000b1d, row_alpha * alpha),
-        );
-        let lens = track.paint(&self.motion, c, Ink(0xb4e3ff, 0.18 * alpha), self.enabled());
-        let size = 16.0_f32.min(bounds.height * 0.38).min(track.span() * 0.36);
+        if !self.on_glass {
+            let row_alpha = if self.hovered() { 0.48 } else { 0.38 };
+            c.fill(
+                bounds,
+                bounds.height * 0.5,
+                Ink(0x000b1d, row_alpha * alpha),
+            );
+        }
+        let (tint, label, max_size) = if self.on_glass {
+            (Ink(0x4fcced, 0.085 * alpha), 0xe7f4ff, 20.0_f32)
+        } else {
+            (Ink(0xb4e3ff, 0.18 * alpha), 0xb7c9e6, 16.0_f32)
+        };
+        let lens = track.paint(&self.motion, c, tint, self.enabled());
+        let size = max_size.min(bounds.height * 0.38).min(track.span() * 0.36);
         c.tint_through(&lens, Ink(self.accent, 1.), |text| {
-            for (index, label) in self.labels.iter().enumerate() {
+            for (index, caption) in self.labels.iter().enumerate() {
                 let center = [track.center(index as f32), bounds.center().y - 1.];
-                text.text(label, center, size, Ink(0xb7c9e6, alpha), true, 0.5);
+                text.text(caption, center, size, Ink(label, alpha), true, 0.5);
             }
         });
     }
 
     fn lens(&self, bounds: Rect) -> Option<Glass> {
-        (self.enabled() && !self.labels.is_empty() && bounds.width > 0. && bounds.height > 0.)
-            .then(|| self.track(bounds).lens(&self.motion))
+        (self.enabled() && !self.labels.is_empty() && bounds.width > 0. && bounds.height > 0.).then(
+            || {
+                let mut glass = self.track(bounds).lens(&self.motion);
+                if self.on_glass {
+                    let travel = self.motion.pressure().max(self.motion.travel());
+                    let mut rest = Material::lens();
+                    rest.depth = 13.;
+                    rest.refraction = 0.63;
+                    rest.finish.outer.depth = 3.;
+                    glass.material = rest.mix(Material::lens(), travel);
+                }
+                glass
+            },
+        )
     }
 }
 

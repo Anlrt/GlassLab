@@ -138,14 +138,14 @@ impl Desktop {
         let surface = instance
             .create_surface(window.clone())
             .map_err(io::Error::other)?;
-        let gpu = Gpu::new(&instance, Some(&surface))?;
+        let gpu = home.graphics.gpu(&instance, Some(&surface))?;
         let size = window.inner_size();
         let mut config = surface
             .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
             .ok_or_else(|| io::Error::other("No compatible display format"))?;
         config.format = config.format.add_srgb_suffix();
         surface.configure(&gpu.device, &config);
-        let studio = Studio::new(&gpu.device, config.format);
+        let studio = home.graphics.studio(&gpu, config.format);
         home.resize((config.width, config.height));
         let mut desktop = Self {
             focused: window.has_focus(),

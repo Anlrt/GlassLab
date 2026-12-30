@@ -142,7 +142,7 @@ try {
                     throw 'Invalid home report'
                 }
                 $files.Add("$dest/home.csv")
-                foreach ($image in 'home','library','dialog','audio') { Add-Preview "$dest/$image.png" }
+                foreach ($image in 'home','library','dialog','audio','audio-drag','navigation-drag') { Add-Preview "$dest/$image.png" }
                 Write-CheckStatus "$api home OK"
             } catch { $failed = $true; Write-CheckStatus "$api home FAILED" }
         }

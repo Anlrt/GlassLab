@@ -17,14 +17,50 @@ fn click(home: &mut Home, p: Vec2) {
     home.input(PointerUp(p));
     settle(home);
 }
-fn header(home: &mut Home, a: Action) {
-    let p = home.header.bounds(a).unwrap().center();
-    click(home, p);
+fn page_button(home: &Home, library: bool) -> Vec2 {
+    let rect = home.header.bounds(Action::Pages).unwrap();
+    rect.center() + Vec2::X * (if library { 0.25 } else { -0.25 } * rect.width)
 }
 fn popup(home: &mut Home, a: Action) {
     let r = home.overlay_target();
     let p = home.popup.bounds(a).unwrap().center() + Vec2::new(r.x, r.y);
     click(home, p);
+}
+
+#[test]
+fn drag_between_pages_cancels_or_commits_and_preserves_selection() {
+    let mut h = Home::new(1_000);
+    h.input(Right);
+    let a = page_button(&h, false);
+    let b = page_button(&h, true);
+    h.input(PointerDown(a));
+    h.input(PointerMove(b));
+    h.step(1. / 30.);
+    assert_eq!(h.header.captured(), Some(Action::Pages));
+    assert!(!h.library);
+    h.input(Cancel);
+    h.input(PointerUp(b));
+    settle(&mut h);
+    assert!(!h.library);
+    for reduced in [false, true] {
+        if reduced {
+            h.input(Reduce);
+        }
+        h.input(PointerDown(a));
+        h.input(PointerMove(b));
+        h.input(PointerUp(b));
+        assert!(h.library);
+        h.input(Library);
+        settle(&mut h);
+        assert_eq!(h.selected(), Some(1));
+        assert_eq!(
+            h.header
+                .get::<SegmentedControl>(Action::Pages)
+                .unwrap()
+                .value(),
+            0
+        );
+    }
 }
 
 #[test]
@@ -62,12 +98,13 @@ fn directional_round_trip_preserves_each_selection_and_locks_dialog() {
 #[test]
 fn pointer_round_trip_outside_press_never_clicks_through() {
     let mut h = Home::new(50);
-    header(&mut h, Action::Library);
+    let library = page_button(&h, true);
+    click(&mut h, library);
     assert!(h.library);
     let item = h.active().list.bounds(1).unwrap().center();
     click(&mut h, item);
     assert_eq!(h.overlay, Some(Overlay::Details(1)));
-    let pos = h.header.bounds(Action::Home).unwrap().center();
+    let pos = page_button(&h, false);
     h.input(PointerDown(pos));
     settle(&mut h);
     h.input(PointerUp(pos));
@@ -76,7 +113,7 @@ fn pointer_round_trip_outside_press_never_clicks_through() {
     popup(&mut h, Action::Accept);
     assert!(h.favorites[1]);
     assert_eq!(h.selected(), Some(1));
-    header(&mut h, Action::Home);
+    click(&mut h, pos);
     assert!(!h.library);
 }
 

@@ -15,7 +15,9 @@
         return vec4f(mix(vec3f(0.005,0.012,0.038), source.rgb, source.a), 1.);
     }
     var c=vec3f(0.);
-    if data.z<1.5{
+    if data.z == 4. {
+        c=polar(uv,data.x/data.y);
+    }else if data.z<1.5{
         c=wallpaper(uv,data.x/data.y,u32(data.z));
     }else{
         let d=abs(fract(pos.xy/(data.y/18.)-.5)-.5);

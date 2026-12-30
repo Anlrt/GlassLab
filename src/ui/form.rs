@@ -211,6 +211,17 @@ paint_options!(
 );
 paint_options!(shape, Shape, GlassButton<'_>, Surface);
 paint_options!(interactive_with, Material, GlassButton<'_>, Surface);
+impl Slot<'_, GlassSlider> {
+    pub fn interactive(self) -> Self {
+        self.style(GlassSlider::interactive)
+    }
+}
+#[cfg(feature = "drawing")]
+impl Slot<'_, SegmentedControl<'_>> {
+    pub fn on_glass(self) -> Self {
+        self.style(SegmentedControl::on_glass)
+    }
+}
 impl Slot<'_, GlassButton<'_>> {
     pub fn interactive(self) -> Self {
         self.style(GlassButton::interactive)

@@ -1,0 +1,7 @@
+backend,width,height,scene,items,reduced_motion,frames,visible_max,drawn_max,retained_max,passes_max,index_us,update_us,paint_us,host_us,wall_ms,adapter,driver,version,backdrop_scale,half_requested,half_active
+DX12,1440,810,home,16,false,64,9,6,9,2,1.750,2.620,27.609,30.230,1.02939,"NVIDIA GeForce RTX 5070 Ti","32.0.16.1088",0.6.2,Half,false,false
+DX12,1440,810,library,10,false,64,10,10,10,2,1.250,2.769,13.738,16.506,1.09298,"NVIDIA GeForce RTX 5070 Ti","32.0.16.1088",0.6.2,Half,false,false
+DX12,1440,810,library,100,false,64,36,24,36,2,4.362,3.980,25.241,29.220,1.25653,"NVIDIA GeForce RTX 5070 Ti","32.0.16.1088",0.6.2,Half,false,false
+DX12,1440,810,library,1000,false,64,36,24,36,2,35.025,3.228,22.666,25.894,1.22017,"NVIDIA GeForce RTX 5070 Ti","32.0.16.1088",0.6.2,Half,false,false
+DX12,1440,810,dialog,1000,false,64,24,18,24,4,32.950,2.022,20.914,22.936,0.33726,"NVIDIA GeForce RTX 5070 Ti","32.0.16.1088",0.6.2,Half,false,false
+DX12,1440,810,audio,16,false,64,7,6,7,4,2.550,4.998,40.658,45.656,0.98902,"NVIDIA GeForce RTX 5070 Ti","32.0.16.1088",0.6.2,Half,false,false

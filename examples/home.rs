@@ -6,11 +6,11 @@
 use glass_lab::{
     Transition,
     collection::{Cells, Collection, Layout},
-    controls::{Event, GlassButton, Slider},
+    controls::{Event, GlassButton, GlassSlider, SegmentedControl},
     optics::{Animated, Color, Glass, Material, Rect, Shape, Spring, Vec2},
     routing::{Direction, Source},
     ui::{Node, Phase, Ui, Value},
-    view::{Canvas, Composition, Drawing, Ink, Size},
+    view::{BackdropScale, Canvas, Composition, Drawing, Gpu, Ink, Size, Studio},
 };
 use std::io;
 
@@ -28,22 +28,58 @@ mod window;
 fn main() -> io::Result<()> {
     let mut args = std::env::args_os().skip(1);
     let mut home = Home::new(1_000);
+    let mut report = None;
     while let Some(arg) = args.next() {
         if arg == "--reduced-motion" {
             home.input(Input::Reduce);
-        } else if arg == "--report" {
-            let folder = args
-                .next()
-                .ok_or_else(|| io::Error::other("Expected an output folder"))?;
-            return report::run(&mut home, std::path::Path::new(&folder));
+        } else if arg == "--quarter-backdrop" {
+            home.graphics.scale = BackdropScale::Quarter;
+        } else if arg == "--half-color" {
+            home.graphics.half_color = true;
+        } else if arg == "--report" && report.is_none() {
+            report = Some(
+                args.next()
+                    .filter(|s| !s.to_string_lossy().starts_with("--"))
+                    .ok_or_else(|| io::Error::other("Expected an output folder"))?,
+            );
         } else {
-            return Err(io::Error::other("Use --reduced-motion or --report FOLDER"));
+            return Err(io::Error::other(
+                "Use --reduced-motion, --quarter-backdrop, --half-color or --report FOLDER",
+            ));
         }
+    }
+    if let Some(folder) = report {
+        return report::run(&mut home, std::path::Path::new(&folder));
     }
     #[cfg(feature = "desktop")]
     return window::run(home);
     #[cfg(not(feature = "desktop"))]
     Err(io::Error::other("Enable desktop or use --report FOLDER"))
+}
+
+#[derive(Clone, Copy, Default)]
+struct Graphics {
+    scale: BackdropScale,
+    half_color: bool,
+}
+
+impl Graphics {
+    fn gpu(
+        self,
+        instance: &glass_lab::wgpu::Instance,
+        surface: Option<&glass_lab::wgpu::Surface<'_>>,
+    ) -> io::Result<Gpu> {
+        if self.half_color {
+            Gpu::with_half_color(instance, surface)
+        } else {
+            Gpu::new(instance, surface)
+        }
+    }
+    fn studio(self, gpu: &Gpu, format: glass_lab::wgpu::TextureFormat) -> Studio {
+        let mut studio = Studio::new(&gpu.device, format);
+        studio.set_backdrop_scale(self.scale);
+        studio
+    }
 }
 
 const ACCENT: u32 = 0x9affec;
@@ -71,8 +107,7 @@ enum Input {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Action {
-    Home,
-    Library,
+    Pages,
     Audio,
     Filter,
     Details,
@@ -117,6 +152,7 @@ impl Shelf {
     }
 }
 struct Home {
+    graphics: Graphics,
     canvas: Composition,
     size: Size,
     shelves: [Shelf; 2],
@@ -146,23 +182,18 @@ fn button(
     label: &'static str,
     selected: bool,
 ) -> Node<'static, Action> {
-    let mut material = Material::clear();
-    material.dim = 0.36;
-    material.tint = Some(
-        Color::hex(if selected { 0x0d767b } else { 0x0b1630 }).with_alpha(if selected {
-            0.62
-        } else {
-            0.55
-        }),
-    );
-    material.depth = 16.;
-    material.shadow.opacity = 0.1;
+    let material = if selected {
+        Material::regular().tinted(Color::hex(0x007077).with_alpha(0.14))
+    } else {
+        Material::regular()
+    };
     Node::new(
         action,
         rect,
         GlassButton::new(label)
             .material(material)
-            .accent(if selected { ACCENT } else { 0xf6faff }),
+            .interactive()
+            .accent(0xf6faff),
     )
 }
 
@@ -170,6 +201,7 @@ impl Home {
     fn new(count: usize) -> Self {
         let size = (1440, 810);
         let mut h = Self {
+            graphics: Graphics::default(),
             canvas: Composition::new(size, 1.),
             size,
             shelves: Default::default(),
@@ -278,21 +310,17 @@ impl Home {
         };
         self.header.sync(
             [
-                button(
-                    Home,
-                    Rect::new(x - 167., y, 144., 50.),
-                    "Главная",
-                    !self.library,
-                ),
-                button(
-                    Library,
-                    Rect::new(x - 11., y, 178., 50.),
-                    "Библиотека",
-                    self.library,
+                Node::new(
+                    Pages,
+                    Rect::new(x - 192., y - 10., 384., 70.),
+                    SegmentedControl::new(&["Главная", "Библиотека"], usize::from(self.library))
+                        .inset(Vec2::splat(6.))
+                        .on_glass()
+                        .accent(ACCENT),
                 ),
                 button(
                     Audio,
-                    Rect::new(right - 169., y, 163., 50.),
+                    Rect::new(right - 165., y - 3., 159., 56.),
                     "Звук",
                     self.overlay == Some(Overlay::Audio) && self.slide.open(),
                 ),
@@ -355,7 +383,12 @@ impl Home {
                             Node::new(
                                 Channel(i),
                                 Rect::new(49., 118. + 76. * i as f32, 376., 34.),
-                                Slider::new(v).increment(0.05).accent(ACCENT),
+                                GlassSlider::new(v)
+                                    .interactive()
+                                    .thumb_size(Vec2::new(42., 28.))
+                                    .track_height(15.)
+                                    .increment(0.05)
+                                    .accent(ACCENT),
                             )
                         })
                         .chain([button(
@@ -415,8 +448,7 @@ impl Home {
     fn activate(&mut self, a: Action) {
         use Action::*;
         match a {
-            Home => self.switch(false),
-            Library => self.switch(true),
+            Pages => self.switch(!self.library),
             Audio => self.show(Overlay::Audio),
             Details => {
                 if let Some(id) = self.selected() {
@@ -453,6 +485,9 @@ impl Home {
         for c in ui.drain().filter(|c| c.phase == Phase::Commit) {
             match (c.key, c.value) {
                 (Action::Channel(i), Value::Number(v)) => self.channels[i] = v,
+                (Action::Pages, Value::Index(i)) if i != usize::from(self.library) => {
+                    action = Some(Action::Pages);
+                }
                 (a, Value::Action) => action = Some(a),
                 _ => {}
             }

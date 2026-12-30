@@ -125,6 +125,43 @@ struct Renderer {
 }
 
 impl Renderer {
+    fn save(&mut self, home: &mut Home, out: &Path, name: &str) -> io::Result<()> {
+        self.studio
+            .draw(&self.gpu, self.target.target(), home.draw());
+        self.target.save(&self.gpu, out.join(format!("{name}.png")))
+    }
+
+    // Capture held lenses separately, after timing, so the benchmark still
+    // starts from exactly the same state on every run.
+    fn held_lenses(&mut self, home: &mut Home, out: &Path) -> io::Result<()> {
+        use super::{Action, Vec2};
+        let nav = home.header.bounds(Action::Pages).unwrap();
+        let p = nav.center() - Vec2::X * (nav.width * 0.25);
+        home.input(Input::PointerDown(p));
+        home.input(Input::PointerMove(nav.center()));
+        for _ in 0..10 {
+            home.step(DT);
+        }
+        self.save(home, out, "navigation-drag")?;
+        home.input(Input::Cancel);
+        home.input(Input::Audio);
+        settle(home);
+        let panel = home.overlay_target();
+        let channel = home.popup.bounds(Action::Channel(0)).unwrap();
+        let thumb = home
+            .popup
+            .get::<super::GlassSlider>(Action::Channel(0))
+            .unwrap()
+            .thumb(channel);
+        let start = thumb.rect.center() + Vec2::new(panel.x, panel.y);
+        home.input(Input::PointerDown(start));
+        home.input(Input::PointerMove(start - Vec2::X * 64.));
+        for _ in 0..10 {
+            home.step(DT);
+        }
+        self.save(home, out, "audio-drag")
+    }
+
     fn measure(&mut self, home: &mut Home, scene: Scene, csv: &mut File) -> io::Result<()> {
         let items = home.active().list.len();
         let indexing = index_us(items);
@@ -173,7 +210,7 @@ impl Renderer {
         let info = self.gpu.adapter.get_info();
         writeln!(
             csv,
-            "{},{},{},{},{items},{},{frames},{visible},{drawn},{retained},{passes},{indexing:.3},{:.3},{:.3},{:.3},{:.5},{},{},{}",
+            "{},{},{},{},{items},{},{frames},{visible},{drawn},{retained},{passes},{indexing:.3},{:.3},{:.3},{:.3},{:.5},{},{},{},{:?},{},{}",
             self.gpu.name,
             SIZE.0,
             SIZE.1,
@@ -185,23 +222,30 @@ impl Renderer {
             us(wall) / 1000.,
             field(&info.name),
             field(&format!("{} {}", info.driver, info.driver_info)),
-            env!("CARGO_PKG_VERSION")
+            env!("CARGO_PKG_VERSION"),
+            self.studio.backdrop_scale(),
+            home.graphics.half_color,
+            self.gpu
+                .device
+                .features()
+                .contains(glass_lab::wgpu::Features::SHADER_F16)
         )
     }
 }
 
 pub(super) fn run(home: &mut Home, out: &Path) -> io::Result<()> {
     fs::create_dir_all(out)?;
-    let gpu = Gpu::new(&view::instance(), None)?;
+    let graphics = home.graphics;
+    let gpu = graphics.gpu(&view::instance(), None)?;
     let mut renderer = Renderer {
-        studio: Studio::new(&gpu.device, view::RGBA),
+        studio: graphics.studio(&gpu, view::RGBA),
         target: Capture::new(&gpu, SIZE),
         gpu,
     };
     let mut csv = File::create(out.join("home.csv"))?;
     writeln!(
         csv,
-        "backend,width,height,scene,items,reduced_motion,frames,visible_max,drawn_max,retained_max,passes_max,index_us,update_us,paint_us,host_us,wall_ms,adapter,driver,version"
+        "backend,width,height,scene,items,reduced_motion,frames,visible_max,drawn_max,retained_max,passes_max,index_us,update_us,paint_us,host_us,wall_ms,adapter,driver,version,backdrop_scale,half_requested,half_active"
     )?;
     let reduced = home.reduced;
     for (scene, count) in [
@@ -214,20 +258,22 @@ pub(super) fn run(home: &mut Home, out: &Path) -> io::Result<()> {
     ] {
         if !matches!(scene, Scene::Home) {
             *home = Home::new(count);
+            home.graphics = graphics;
             if reduced {
                 home.input(Input::Reduce);
             }
         }
         scene.prepare(home);
         if count == 1000 {
-            renderer
-                .studio
-                .draw(&renderer.gpu, renderer.target.target(), home.draw());
-            renderer
-                .target
-                .save(&renderer.gpu, out.join(format!("{}.png", scene.name())))?;
+            renderer.save(home, out, scene.name())?;
         }
         renderer.measure(home, scene, &mut csv)?;
     }
-    Ok(())
+    let mut held = Home::new(1_000);
+    if reduced {
+        held.input(Input::Reduce);
+    }
+    held.resize(SIZE);
+    settle(&mut held);
+    renderer.held_lenses(&mut held, out)
 }

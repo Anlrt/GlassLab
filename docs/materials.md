@@ -22,7 +22,15 @@ let action = GlassButton::new("Details")
 - Enhanced uses `material.finish` to shape the transition from the edge to full frost, transfer local colour and control opposing highlights. Set `edge_frost` to a fraction and `transition` to a distance in points. `bleed` mixes in brighter colour from outside over this distance. `key` and `fill` scale the two lights. Positive `adaptation` attenuates bright areas under light ink. Negative values lift dark areas under dark ink. This is a local luminance response. The host still chooses the foreground and verifies contrast. Classic ignores the finish.
 - When migrating exhaustive match arms, include both new shapes. For existing full material literals, add `finish: Default::default()` or inherit `..Material::clear()`. The saved Lab profile format is unchanged.
 
+## Controls on a glass panel
+
+Use `SegmentedControl::on_glass()` when the host already draws the glass track. This skips the extra dark fill so the moving lens can sample the artwork and labels. Keep the ordinary track on a bare background.
+
+Use `GlassSlider::interactive()` for a solid handle that changes to a lens while dragging or adjusting with keys or a controller. Call `.material(...)` to customise the engaged lens. Reduced motion keeps the solid handle. Both options are also available on form builders. See [Glass Home](../examples/home.rs) for input routing and [its drawing code](../examples/home/art.rs) for layer order.
+
 ## Cost controls
+
+Try `GlassHome.exe --quarter-backdrop --half-color --report home-options` or pass either flag separately. The CSV records the first diffuse level in `backdrop_scale` and distinguishes `half_requested` from `half_active`. Omit `--report home-options` for the interactive window.
 
 `Studio`, `Compositor` and `Renderer` accept `set_backdrop_scale(BackdropScale::Quarter)`. The first diffuse texture is then one quarter of each source dimension instead of one half. This cuts the pixel count in the blur pyramid by about 75%. Sharp samples, geometry, ink and presentation stay at full resolution. Fine patterns can change. Restore `Half` for the default quality. Reapply the choice to a new device.
 
