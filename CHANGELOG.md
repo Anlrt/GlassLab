@@ -2,7 +2,12 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.6.5 · Unreleased
+## 0.6.6 · Unreleased
+
+- Added an optional [portable material comparison](Test-GlassLab-UI.md#appearance-comparison) with five matched modes at 1080p and 4K for available Windows backends.
+- Separated initialization, first draw, unchanged redraws, active frames and paired GPU timings. The ZIP reports actual graphics options and includes Home, nested slider and Quick Settings captures.
+
+## 0.6.5
 
 - Made Projected the default after comparing the three shaders in Optical Study. Enhanced and Classic remain selectable in the lab, reports and rendering API.
 - Added directional shadow bounds, a clear-only shader path and shared spectral filtering. Projected respects finish, accessibility, tint, blur scale and optional half colour.

@@ -17,6 +17,25 @@ $run = '.\GlassLab-UI-<run-name>'
 
 The comparison command returns 1 when a metric crosses both tolerance thresholds. A warning here compares two APIs in the same build. Use matching APIs across two build folders for a version comparison.
 
+## Appearance comparison
+
+Run `Test-GlassLab-Appearance.cmd` or `.\Test-GlassLab-UI.ps1 -Appearance` after extracting the Windows package. This opt-in test runs offline, without opening a fullscreen window or changing the display mode. It is separate from the default, quick and full checks.
+
+Each hardware backend runs five fresh Home processes. The normal preset uses the half-size backdrop. The quarter preset filters at one quarter of the dimensions. The half preset requests half precision for final colour. Contrast and opaque change one appearance option each. Each process runs the same Home and audio input sequence at 1920 × 1080 and 3840 × 2160.
+
+In `<backend>-appearance.csv`, read the following fields in milliseconds.
+
+| Field | Measurement |
+|---|---|
+| `init_ms` | Time from entry into Home to the first prepared scene, once per process. Includes device and pipeline creation. Driver caches may persist across runs. |
+| `first_draw_ms` | First completed draw in each scene, including the wait for GPU completion. |
+| `idle_redraw_ms` | Mean of 16 forced redraws of the same settled pose. A genuinely idle window can sleep. |
+| `wall_ms` | Mean of 64 active frames after 16 warm-up frames. Both steady-state measurements wait after every four frames. |
+
+Use the adapter, driver, version and requested and active options in each row before comparing timings. Treat `fallback-f32` as unavailable half precision. Opaque mode bypasses filtering even though the configured backdrop scale remains in the report. PNG export is outside the timers. The ZIP includes representative Home, nested mixer and Quick Settings captures from the first working backend. Additional images stay in the local results folder.
+
+The separate `<backend>-study.csv` records 48 paired full-redraw GPU samples per model and workload, or `timestamps-unavailable`. See [measurement details](docs/projected.md). Offscreen times exclude display pacing. Use the independent fullscreen check with `-Full` and inspect `*-frames.csv` for actual presentation at the current display settings.
+
 ## Glass Home
 
 For a separate appearance check, use `GlassHome.exe --increase-contrast --reduce-transparency --report home-solid` or `GlassLab.exe --preview lab-solid --increase-contrast --reduce-transparency`. Use a different directory for each run. The two flags also work separately. The Home CSV records `increase_contrast` and `reduce_transparency`. The lab writes the preferences to `results.txt`.

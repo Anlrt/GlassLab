@@ -26,9 +26,11 @@ mod tests;
 mod window;
 
 fn main() -> io::Result<()> {
+    let launch = std::time::Instant::now();
     let mut args = std::env::args_os().skip(1);
     let mut home = Home::new(1_000);
     let mut report = None;
+    let mut compare = false;
     while let Some(arg) = args.next() {
         if arg == "--reduced-motion" {
             home.input(Input::Reduce);
@@ -40,7 +42,8 @@ fn main() -> io::Result<()> {
             home.graphics.scale = BackdropScale::Quarter;
         } else if arg == "--half-color" {
             home.graphics.half_color = true;
-        } else if arg == "--report" && report.is_none() {
+        } else if (arg == "--report" || arg == "--appearance-report") && report.is_none() {
+            compare = arg == "--appearance-report";
             report = Some(
                 args.next()
                     .filter(|s| !s.to_string_lossy().starts_with("--"))
@@ -48,11 +51,14 @@ fn main() -> io::Result<()> {
             );
         } else {
             return Err(io::Error::other(
-                "Use --reduced-motion, --increase-contrast, --reduce-transparency, --quarter-backdrop, --half-color or --report FOLDER",
+                "Use --reduced-motion, --increase-contrast, --reduce-transparency, --quarter-backdrop, --half-color, --report FOLDER or --appearance-report FOLDER",
             ));
         }
     }
     if let Some(folder) = report {
+        if compare {
+            return report::appearance(&mut home, std::path::Path::new(&folder), launch);
+        }
         return report::run(&mut home, std::path::Path::new(&folder));
     }
     #[cfg(feature = "desktop")]

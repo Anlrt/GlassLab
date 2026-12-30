@@ -1,7 +1,7 @@
 # Windows PowerShell 5.1 and PowerShell 7. Run next to the Glass Lab executables.
 [CmdletBinding()]
-param([switch]$Quick, [switch]$Full)
-if ($Quick -and $Full) { throw 'Choose either -Quick or -Full.' }
+param([switch]$Quick, [switch]$Full, [switch]$Appearance)
+if (($Quick -and $Full) -or ($Appearance -and ($Quick -or $Full))) { throw 'Choose one of -Quick, -Full or -Appearance.' }
 $ErrorActionPreference = 'Stop'
 $name = 'GlassLab-UI-{0}-{1}' -f (Get-Date -Format yyyyMMdd-HHmmss), [guid]::NewGuid().ToString('N').Substring(0,8)
 $folder = Join-Path $PSScriptRoot $name
@@ -81,134 +81,223 @@ function Add-Preview($Relative) {
     $files.Add($Relative)
 }
 
+# Run only when requested. A new process per preset separates setup, the
+# first completed draw and the warm steady-state samples.
+function Invoke-AppearanceCheck($Backend) {
+    $probe = Read-SwitchRun $Backend ''
+    if (!$probe) {
+        Write-CheckStatus "$Backend SKIPPED unavailable or software adapter"
+        return $false
+    }
+    $first = $probe | ConvertFrom-Csv | Select-Object -First 1
+    $presets = [ordered]@{
+        normal = ''
+        quarter = ' --quarter-backdrop'
+        half = ' --half-color'
+        contrast = ' --increase-contrast'
+        opaque = ' --reduce-transparency'
+    }
+    $output = [Collections.Generic.List[object]]::new()
+    foreach ($preset in $presets.Keys) {
+        $dest = "$Backend-$preset"
+        $flags = $presets[$preset]
+        $null = Invoke-GlassTool $Backend 'GlassHome' "--appearance-report $dest$flags"
+        $rows = @(Import-Csv -Encoding UTF8 -LiteralPath (Join-Path $folder "$dest/appearance.csv"))
+        $identity = @($rows | ForEach-Object { "$($_.width)x$($_.height)-$($_.scene)" })
+        if (($identity -join ',') -ne '1920x1080-home,1920x1080-audio,3840x2160-home,3840x2160-audio' -or
+            $rows[0].init_ms -notmatch '^\d+(\.\d+)?$') {
+            throw "Incomplete timings for $dest"
+        }
+        $scale = if ($preset -eq 'quarter') { 'Quarter' } else { 'Half' }
+        $state = 'active'
+        if ($preset -eq 'half' -and $rows[0].half_active -ne 'true') {
+            $state = 'fallback-f32'
+            Write-CheckStatus "$dest half colour unavailable, fallback to f32"
+        }
+        foreach ($row in $rows) {
+            if ($row.backend -ne $Backend -or $row.adapter -ne $first.adapter -or
+                ($version -ne 'unknown' -and $row.version -ne $version) -or $row.optics -ne 'Projected' -or
+                $row.scale_requested -ne $scale -or $row.backdrop_scale -ne $scale -or
+                $row.half_requested -ne [string]($preset -eq 'half') -or
+                $row.increase_contrast -ne [string]($preset -eq 'contrast') -or
+                $row.reduce_transparency -ne [string]($preset -eq 'opaque') -or
+                $row.frames -ne '64' -or $row.wall_ms -notmatch '^\d+(\.\d+)?$' -or
+                $row.first_draw_ms -notmatch '^\d+(\.\d+)?$' -or $row.idle_redraw_ms -notmatch '^\d+(\.\d+)?$') {
+                throw "Inconsistent data for $dest"
+            }
+            $output.Add(($row | Select-Object @{n='preset';e={$preset}},@{n='status';e={$state}},*))
+        }
+        $files.Add("$dest/appearance.csv")
+        if (!$backends.Count) {
+            foreach ($image in 'home','audio-drag') { Add-Preview "$dest/$image.png" }
+        }
+        $null = Invoke-GlassTool $Backend 'GlassLab' "--settings-preview $dest$flags"
+        $settings = @(Import-Csv -Encoding UTF8 -LiteralPath (Join-Path $folder "$dest/settings.csv"))
+        if ($settings.Count -ne 1) { throw "Missing settings metadata for $dest" }
+        foreach ($key in 'backend','adapter','version','backdrop_scale','half_active','increase_contrast','reduce_transparency') {
+            if ($settings[0].$key -ne $rows[0].$key) { throw "Settings mismatch for $dest ($key)" }
+        }
+        $files.Add("$dest/settings.csv")
+        if (!$backends.Count) { Add-Preview "$dest/QuickSettings.png" }
+        Write-CheckStatus "$dest OK"
+    }
+    $output | Export-Csv -NoTypeInformation -Encoding UTF8 -LiteralPath (Join-Path $folder "$Backend-appearance.csv")
+    $files.Add("$Backend-appearance.csv")
+    $report = "$Backend-study.csv"
+    $null = Invoke-GlassTool $Backend 'GlassStudy' "--benchmark $report"
+    $gpu = @(Import-Csv -Encoding UTF8 -LiteralPath (Join-Path $folder $report))
+    if ($gpu.Count -eq 1 -and $gpu[0].scene -eq 'timestamps-unavailable') {
+        Write-CheckStatus "$Backend GPU encoder timestamps unavailable"
+    } elseif ($gpu.Count -ne 18 -or @($gpu | Where-Object {
+        $_.backend -ne $Backend -or $_.adapter -ne $first.adapter -or [int]$_.samples -le 0
+    }).Count) {
+        throw 'Invalid study measurement'
+    }
+    $files.Add($report)
+    return $true
+}
+
 try {
     [void](New-Item -ItemType Directory -Path $folder)
     $version = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $PSScriptRoot 'GlassLab.exe')).ProductVersion
     if ($version -notmatch '^[0-9.]+$') { $version = 'unknown' }
-    Write-CheckStatus "Glass Lab $version quick=$Quick full=$Full"
+    Write-CheckStatus "Glass Lab $version quick=$Quick full=$Full appearance=$Appearance"
     if ($Full) { Write-Host 'Keep the display active during each 48-second fullscreen session. Esc ends that session.' }
     $backends = @()
-    try {
-        $pairs = if ($Quick) { 1 } else { 3 }
-        for ($i = 1; $i -le $pairs; $i++) {
-            $cpu = Read-SwitchRun 'host' '--host-only'
-            if (!$cpu) { throw 'Missing CPU data' }
-            Save-CheckCsv "run$i-host-controls.csv" $cpu
-        }
-        Write-CheckStatus "host paired OK count=$pairs"
-    } catch { $failed = $true; Write-CheckStatus 'host paired FAILED' }
-
-    $preview = 'dx12'
-    if (!$Quick) {
-        $preview = $null
+    if ($Appearance) {
+        Write-CheckStatus 'Offscreen only. Presentation is recorded separately with -Full.'
         foreach ($api in 'dx12','vulkan') {
             try {
-                $direct = Read-SwitchRun $api ''
-                if (!$direct) {
-                    Write-CheckStatus "$api SKIPPED unavailable or software adapter"
-                    continue
-                }
-                $first = $direct | ConvertFrom-Csv | Select-Object -First 1
-                # The adapter probe doubles as the first explicit sample.
-                for ($i = 1; $i -le $pairs; $i++) {
-                    if ($i -gt 1 -and $i % 2 -eq 1) { $direct = Read-SwitchRun $api '' }
-                    $bound = Read-SwitchRun $api '--declarative'
-                    if ($i % 2 -eq 0) { $direct = Read-SwitchRun $api '' }
-                    if (!$direct -or !$bound) { throw 'Missing GPU data' }
-                    foreach ($data in $direct,$bound) {
-                        $sample = $data | ConvertFrom-Csv | Select-Object -First 1
-                        if ($sample.adapter -ne $first.adapter -or $sample.driver -ne $first.driver) {
-                            throw 'Mismatched adapters'
-                        }
-                    }
-                    Save-CheckCsv "run$i-explicit-$api-controls.csv" $direct
-                    Save-CheckCsv "run$i-declarative-$api-controls.csv" $bound
-                }
-                Write-CheckStatus "$api paired OK count=$pairs"
-                $backends += $api
-                if (!$preview) { $preview = $api }
-            } catch { $failed = $true; Write-CheckStatus "$api paired FAILED"; continue }
-            try {
-                $null = Invoke-GlassTool $api 'GlassLab' '--smoke-recovery'
-                Write-CheckStatus "$api recovery OK"
-            } catch { $failed = $true; Write-CheckStatus "$api recovery FAILED" }
-            try {
-                $dest = "$api-home"
-                $null = Invoke-GlassTool $api 'GlassHome' "--report $dest"
-                $rows = @(Import-Csv -LiteralPath (Join-Path $folder "$dest/home.csv"))
-                $grid = @($rows | Where-Object { $_.scene -eq 'library' })
-                if ($rows.Count -ne 6 -or ($grid.items -join ',') -ne '10,100,1000' -or
-                    @($rows | Where-Object { $_.backend -ne $api -or [int]$_.drawn_max -le 0 }).Count) {
-                    throw 'Invalid home report'
-                }
-                $files.Add("$dest/home.csv")
-                foreach ($image in 'home','library','dialog','audio','audio-drag','navigation-drag') { Add-Preview "$dest/$image.png" }
-                Write-CheckStatus "$api home OK"
-            } catch { $failed = $true; Write-CheckStatus "$api home FAILED" }
+                if (Invoke-AppearanceCheck $api) { $backends += $api }
+            } catch {
+                $failed = $true
+                Write-CheckStatus "$api appearance FAILED at line $($_.InvocationInfo.ScriptLineNumber)"
+            }
         }
-        if (!$preview) { $failed = $true; Write-CheckStatus 'No usable hardware backend' }
-    }
-    if ($preview) {
-        foreach ($model in 'projected','enhanced','classic') {
-            try {
-                $dest = "$preview-$model"
-                $options = "--preview $dest"
-                if ($model -ne 'projected') { $options += " --$model" }
-                $null = Invoke-GlassTool $preview 'GlassLab' $options
-                $png = @(Get-ChildItem -LiteralPath (Join-Path $folder $dest) -File -Filter '*.png')
-                if ($png.Count -lt 14) { throw 'Incomplete preview' }
-                foreach ($image in $png) { Add-Preview "$dest/$($image.Name)" }
-                Write-CheckStatus "$dest preview OK count=$($png.Count)"
-            } catch { $failed = $true; Write-CheckStatus "$preview $model preview FAILED" }
-            try {
-                $review = "$preview-$model/review"
-                $options = "--ui-review $review"
-                if ($model -ne 'projected') { $options += " --$model" }
-                $null = Invoke-GlassTool $preview 'GlassLab' $options
-                if (@(Import-Csv -LiteralPath (Join-Path $folder "$review/layout.csv")).Count -ne 12) {
-                    throw 'Missing layout data'
-                }
-                $files.Add("$review/layout.csv")
-                foreach ($image in 'menu-motion','fusion','mixer-0','mixer-1','mixer-2') {
-                    Add-Preview "$review/$image.png"
-                }
-                Write-CheckStatus "$preview $model review OK"
-            } catch { $failed = $true; Write-CheckStatus "$preview $model review FAILED" }
-        }
+        if (!$backends.Count) { $failed = $true; Write-CheckStatus 'No usable hardware backend' }
+    } else {
         try {
-            $null = Invoke-GlassTool $preview 'GlassControls' '--preview GlassControls.png'
-            Add-Preview 'GlassControls.png'
-            Write-CheckStatus "$preview GlassControls OK"
-        } catch { $failed = $true; Write-CheckStatus "$preview GlassControls FAILED" }
-    }
-    if ($Full) {
-        foreach ($api in $backends) {
-            foreach ($test in 'bench','stress','display-test') {
+            $pairs = if ($Quick) { 1 } else { 3 }
+            for ($i = 1; $i -le $pairs; $i++) {
+                $cpu = Read-SwitchRun 'host' '--host-only'
+                if (!$cpu) { throw 'Missing CPU data' }
+                Save-CheckCsv "run$i-host-controls.csv" $cpu
+            }
+            Write-CheckStatus "host paired OK count=$pairs"
+        } catch { $failed = $true; Write-CheckStatus 'host paired FAILED' }
+
+        $preview = 'dx12'
+        if (!$Quick) {
+            $preview = $null
+            foreach ($api in 'dx12','vulkan') {
                 try {
-                    $dest = if ($test -eq 'display-test') { "$api-frames.csv" } else { "$api-$test" }
-                    $null = Invoke-GlassTool $api 'GlassLab' "--$test $dest"
-                    if ($test -eq 'display-test') {
-                        $lines = [IO.File]::ReadAllLines((Join-Path $folder $dest))
-                        $files.Add($dest)
-                        $rows = @($lines | Select-Object -Skip 1 | ConvertFrom-Csv)
-                        $usable = @($rows | Where-Object {
-                            $_.auto -eq 'true' -and $_.focused -eq 'true' -and $_.occluded -eq 'false' -and
-                            $_.interrupted -eq 'false' -and [int]$_.presents -gt 0 -and [int]$_.refresh_millihertz -gt 0
-                        })
-                        Write-CheckStatus "$api display active intervals=$($usable.Count)/$($rows.Count)"
-                        if ($rows.Count -lt 48 -or !$usable.Count) { throw 'Incomplete display session' }
-                    } else {
-                        $reports = if ($test -eq 'bench') { 'bench.csv' } else {
-                            'stress.csv','memory.csv','passes.csv','gpu.csv','optics.csv','entry.csv','composition.csv'
-                        }
-                        foreach ($file in @('results.txt') + $reports) {
-                            $path = Join-Path $folder "$dest/$file"
-                            if (![IO.File]::Exists($path)) { throw 'Missing report' }
-                            $files.Add("$dest/$file")
-                        }
+                    $direct = Read-SwitchRun $api ''
+                    if (!$direct) {
+                        Write-CheckStatus "$api SKIPPED unavailable or software adapter"
+                        continue
                     }
-                    Write-CheckStatus "$api $test exit=0"
-                } catch { $failed = $true; Write-CheckStatus "$api $test exit=1" }
+                    $first = $direct | ConvertFrom-Csv | Select-Object -First 1
+                    # The adapter probe doubles as the first explicit sample.
+                    for ($i = 1; $i -le $pairs; $i++) {
+                        if ($i -gt 1 -and $i % 2 -eq 1) { $direct = Read-SwitchRun $api '' }
+                        $bound = Read-SwitchRun $api '--declarative'
+                        if ($i % 2 -eq 0) { $direct = Read-SwitchRun $api '' }
+                        if (!$direct -or !$bound) { throw 'Missing GPU data' }
+                        foreach ($data in $direct,$bound) {
+                            $sample = $data | ConvertFrom-Csv | Select-Object -First 1
+                            if ($sample.adapter -ne $first.adapter -or $sample.driver -ne $first.driver) {
+                                throw 'Mismatched adapters'
+                            }
+                        }
+                        Save-CheckCsv "run$i-explicit-$api-controls.csv" $direct
+                        Save-CheckCsv "run$i-declarative-$api-controls.csv" $bound
+                    }
+                    Write-CheckStatus "$api paired OK count=$pairs"
+                    $backends += $api
+                    if (!$preview) { $preview = $api }
+                } catch { $failed = $true; Write-CheckStatus "$api paired FAILED"; continue }
+                try {
+                    $null = Invoke-GlassTool $api 'GlassLab' '--smoke-recovery'
+                    Write-CheckStatus "$api recovery OK"
+                } catch { $failed = $true; Write-CheckStatus "$api recovery FAILED" }
+                try {
+                    $dest = "$api-home"
+                    $null = Invoke-GlassTool $api 'GlassHome' "--report $dest"
+                    $rows = @(Import-Csv -LiteralPath (Join-Path $folder "$dest/home.csv"))
+                    $grid = @($rows | Where-Object { $_.scene -eq 'library' })
+                    if ($rows.Count -ne 6 -or ($grid.items -join ',') -ne '10,100,1000' -or
+                        @($rows | Where-Object { $_.backend -ne $api -or [int]$_.drawn_max -le 0 }).Count) {
+                        throw 'Invalid home report'
+                    }
+                    $files.Add("$dest/home.csv")
+                    foreach ($image in 'home','library','dialog','audio','audio-drag','navigation-drag') { Add-Preview "$dest/$image.png" }
+                    Write-CheckStatus "$api home OK"
+                } catch { $failed = $true; Write-CheckStatus "$api home FAILED" }
+            }
+            if (!$preview) { $failed = $true; Write-CheckStatus 'No usable hardware backend' }
+        }
+        if ($preview) {
+            foreach ($model in 'projected','enhanced','classic') {
+                try {
+                    $dest = "$preview-$model"
+                    $options = "--preview $dest"
+                    if ($model -ne 'projected') { $options += " --$model" }
+                    $null = Invoke-GlassTool $preview 'GlassLab' $options
+                    $png = @(Get-ChildItem -LiteralPath (Join-Path $folder $dest) -File -Filter '*.png')
+                    if ($png.Count -lt 14) { throw 'Incomplete preview' }
+                    foreach ($image in $png) { Add-Preview "$dest/$($image.Name)" }
+                    Write-CheckStatus "$dest preview OK count=$($png.Count)"
+                } catch { $failed = $true; Write-CheckStatus "$preview $model preview FAILED" }
+                try {
+                    $review = "$preview-$model/review"
+                    $options = "--ui-review $review"
+                    if ($model -ne 'projected') { $options += " --$model" }
+                    $null = Invoke-GlassTool $preview 'GlassLab' $options
+                    if (@(Import-Csv -LiteralPath (Join-Path $folder "$review/layout.csv")).Count -ne 12) {
+                        throw 'Missing layout data'
+                    }
+                    $files.Add("$review/layout.csv")
+                    foreach ($image in 'menu-motion','fusion','mixer-0','mixer-1','mixer-2') {
+                        Add-Preview "$review/$image.png"
+                    }
+                    Write-CheckStatus "$preview $model review OK"
+                } catch { $failed = $true; Write-CheckStatus "$preview $model review FAILED" }
+            }
+            try {
+                $null = Invoke-GlassTool $preview 'GlassControls' '--preview GlassControls.png'
+                Add-Preview 'GlassControls.png'
+                Write-CheckStatus "$preview GlassControls OK"
+            } catch { $failed = $true; Write-CheckStatus "$preview GlassControls FAILED" }
+        }
+        if ($Full) {
+            foreach ($api in $backends) {
+                foreach ($test in 'bench','stress','display-test') {
+                    try {
+                        $dest = if ($test -eq 'display-test') { "$api-frames.csv" } else { "$api-$test" }
+                        $null = Invoke-GlassTool $api 'GlassLab' "--$test $dest"
+                        if ($test -eq 'display-test') {
+                            $lines = [IO.File]::ReadAllLines((Join-Path $folder $dest))
+                            $files.Add($dest)
+                            $rows = @($lines | Select-Object -Skip 1 | ConvertFrom-Csv)
+                            $usable = @($rows | Where-Object {
+                                $_.auto -eq 'true' -and $_.focused -eq 'true' -and $_.occluded -eq 'false' -and
+                                $_.interrupted -eq 'false' -and [int]$_.presents -gt 0 -and [int]$_.refresh_millihertz -gt 0
+                            })
+                            Write-CheckStatus "$api display active intervals=$($usable.Count)/$($rows.Count)"
+                            if ($rows.Count -lt 48 -or !$usable.Count) { throw 'Incomplete display session' }
+                        } else {
+                            $reports = if ($test -eq 'bench') { 'bench.csv' } else {
+                                'stress.csv','memory.csv','passes.csv','gpu.csv','optics.csv','entry.csv','composition.csv'
+                            }
+                            foreach ($file in @('results.txt') + $reports) {
+                                $path = Join-Path $folder "$dest/$file"
+                                if (![IO.File]::Exists($path)) { throw 'Missing report' }
+                                $files.Add("$dest/$file")
+                            }
+                        }
+                        Write-CheckStatus "$api $test exit=0"
+                    } catch { $failed = $true; Write-CheckStatus "$api $test exit=1" }
+                }
             }
         }
     }

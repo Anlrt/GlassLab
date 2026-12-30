@@ -51,23 +51,24 @@ pub(super) fn run(path: &Path) -> io::Result<()> {
     let gpu = Gpu::for_profiling(&view::instance())?;
     let device = &gpu.device;
     let period = f64::from(gpu.queue.get_timestamp_period());
-    if !device
-        .features()
-        .contains(Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
-        || !period.is_finite()
-        || period <= 0.
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "GPU encoder timestamps unavailable",
-        ));
-    }
     let adapter = gpu.adapter.get_info().name.replace('"', "\"\"");
     let mut file = std::fs::File::create(path)?;
     writeln!(
         file,
         "adapter,backend,width,height,scene,model,samples,median_gpu_ms,p95_gpu_ms"
     )?;
+    if !device
+        .features()
+        .contains(Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
+        || !period.is_finite()
+        || period <= 0.
+    {
+        return writeln!(
+            file,
+            "\"{adapter}\",{},,,timestamps-unavailable,,0,,",
+            gpu.name
+        );
+    }
     let mut studio = Studio::new(device, view::RGBA);
     let queries = device.create_query_set(&QuerySetDescriptor {
         label: Some("Optics comparison"),

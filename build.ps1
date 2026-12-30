@@ -26,7 +26,7 @@ try {
     $reportTools = New-Item -ItemType Directory -Force -Path (Join-Path $out.FullName 'tools')
     Copy-Item -LiteralPath 'tools/Compare-GlassLab.ps1','tools/Compare-Interactive.ps1','tools/README.md' -Destination $reportTools.FullName -Force
     Copy-Item -LiteralPath 'Test-GlassLab-UI.ps1','Test-GlassLab-UI.md' -Destination $out.FullName -Force
-    foreach ($scriptName in 'Test-GlassLab.cmd','Test-GlassLab-UI.cmd','Test-GlassLab-Full.cmd') {
+    foreach ($scriptName in 'Test-GlassLab.cmd','Test-GlassLab-UI.cmd','Test-GlassLab-Full.cmd','Test-GlassLab-Appearance.cmd') {
         Get-Content -LiteralPath $scriptName | Set-Content -LiteralPath (Join-Path $out.FullName $scriptName) -Encoding ascii
     }
     foreach ($license in 'LICENSE-MIT','LICENSE-APACHE') {

@@ -27,6 +27,8 @@ The app prefers hardware DirectX 12. To try Vulkan, set `$env:WGPU_BACKEND = 'vu
 
 ## Optical Study
 
+For the optional 1080p and 4K material comparison, run `dist\Test-GlassLab-Appearance.cmd`. The [test guide](Test-GlassLab-UI.md#appearance-comparison) explains the five modes, paired GPU measurements and how to interpret the ZIP.
+
 Open `dist\GlassStudy.exe` after building or run `cargo run --release --features study-optics --example study`. Drag a slider or pull the upper bead away from the bridge. **Space** plays the loop, **G** hides guides, **V** cycles through Projected, Enhanced and the 0.6.4 reference and **R** resets the scene. [GPU measurements](docs/projected.md) cover both Windows backends. The [nested corner API](docs/materials.md#nested-corners) defines both panels.
 
 For GPU timings use `Start-Process .\dist\GlassStudy.exe -ArgumentList '--benchmark study.csv' -Wait`. Each model redraws the same still, animation and 40 moving pairs 48 times after warm-up at 1080p and 4K. The CSV measures GPU work offscreen. CPU input, setup and display timing are excluded.

@@ -52,8 +52,8 @@ impl Scene {
         }
     }
 
-    fn prepare(self, home: &mut Home) {
-        home.resize(SIZE);
+    fn prepare(self, home: &mut Home, size: Size) {
+        home.resize(size);
         if matches!(self, Self::Library | Self::Dialog) {
             home.input(Input::Library);
         }
@@ -125,6 +125,50 @@ struct Renderer {
 }
 
 impl Renderer {
+    fn wait(&self) -> io::Result<()> {
+        self.gpu
+            .device
+            .poll(PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(10)),
+            })
+            .map_err(io::Error::other)?;
+        Ok(())
+    }
+
+    fn redraw(&mut self, home: &mut Home) {
+        self.studio
+            .draw(&self.gpu, self.target.target(), home.draw());
+    }
+
+    // Measure the first completed offscreen frame separately. An idle redraw
+    // is a forced, unchanged frame. A sleeping window submits no such work.
+    fn phases(&mut self, home: &mut Home, startup: Option<Duration>) -> io::Result<String> {
+        let start = Instant::now();
+        self.redraw(home);
+        self.wait()?;
+        let first = start.elapsed().as_secs_f64() * 1000.;
+        let mut idle = Duration::ZERO;
+        const IDLE_BATCHES: usize = 4;
+        for _ in 0..IDLE_BATCHES {
+            let start = Instant::now();
+            for _ in 0..FRAMES {
+                self.redraw(home);
+            }
+            self.wait()?;
+            idle += start.elapsed();
+        }
+        let ms = idle.as_secs_f64() * 1000. / (IDLE_BATCHES * FRAMES) as f64;
+        let init = startup
+            .map(|s| format!("{:.4}", s.as_secs_f64() * 1000.))
+            .unwrap_or_default();
+        Ok(format!(
+            ",{:?},{:?},{init},{first:.5},{ms:.5}",
+            self.studio.optical_model(),
+            home.graphics.scale
+        ))
+    }
+
     fn save(&mut self, home: &mut Home, out: &Path, name: &str) -> io::Result<()> {
         self.studio
             .draw(&self.gpu, self.target.target(), home.draw());
@@ -162,7 +206,13 @@ impl Renderer {
         self.save(home, out, "audio-drag")
     }
 
-    fn measure(&mut self, home: &mut Home, scene: Scene, csv: &mut File) -> io::Result<()> {
+    fn measure(
+        &mut self,
+        home: &mut Home,
+        scene: Scene,
+        csv: &mut File,
+        extra: &str,
+    ) -> io::Result<()> {
         let items = home.active().list.len();
         let indexing = index_us(items);
         let mut visible = 0;
@@ -194,13 +244,7 @@ impl Renderer {
                     passes = passes.max(home.canvas.pass_count());
                 }
             }
-            self.gpu
-                .device
-                .poll(PollType::Wait {
-                    submission_index: None,
-                    timeout: Some(Duration::from_secs(10)),
-                })
-                .map_err(io::Error::other)?;
+            self.wait()?;
             if batch >= WARMUP {
                 wall += start.elapsed();
             }
@@ -210,10 +254,10 @@ impl Renderer {
         let info = self.gpu.adapter.get_info();
         writeln!(
             csv,
-            "{},{},{},{},{items},{},{frames},{visible},{drawn},{retained},{passes},{indexing:.3},{:.3},{:.3},{:.3},{:.5},{},{},{},{:?},{},{},{},{}",
+            "{},{},{},{},{items},{},{frames},{visible},{drawn},{retained},{passes},{indexing:.3},{:.3},{:.3},{:.3},{:.5},{},{},{},{:?},{},{},{},{}{extra}",
             self.gpu.name,
-            SIZE.0,
-            SIZE.1,
+            home.size.0,
+            home.size.1,
             scene.name(),
             home.reduced,
             us(update),
@@ -235,6 +279,66 @@ impl Renderer {
     }
 }
 
+const HEADER: &str = "backend,width,height,scene,items,reduced_motion,frames,visible_max,drawn_max,retained_max,passes_max,index_us,update_us,paint_us,host_us,wall_ms,adapter,driver,version,backdrop_scale,half_requested,half_active,increase_contrast,reduce_transparency";
+
+/// One process per requested appearance. Keep the 1440 × 810 baseline
+/// report and the paired animation input sequence independent of this mode.
+pub(super) fn appearance(home: &mut Home, out: &Path, launch: Instant) -> io::Result<()> {
+    fs::create_dir_all(out)?;
+    let graphics = home.graphics;
+    let reduced = home.reduced;
+    let gpu = graphics.gpu(&view::instance(), None)?;
+    if gpu.adapter.get_info().device_type == glass_lab::wgpu::DeviceType::Cpu {
+        return Err(io::Error::other(
+            "No hardware adapter for appearance comparison",
+        ));
+    }
+    let hd = (1920, 1080);
+    let mut renderer = Renderer {
+        studio: graphics.studio(&gpu, view::RGBA),
+        target: Capture::new(&gpu, hd),
+        gpu,
+    };
+    let mut csv = File::create(out.join("appearance.csv"))?;
+    writeln!(
+        csv,
+        "{HEADER},optics,scale_requested,init_ms,first_draw_ms,idle_redraw_ms"
+    )?;
+    let mut initial = true;
+    for size in [hd, (3840, 2160)] {
+        if size != hd {
+            renderer.studio.release_targets();
+            renderer.target = Capture::new(&renderer.gpu, size);
+        }
+        for scene in [Scene::Home, Scene::Audio] {
+            if !initial {
+                *home = Home::new(1_000);
+                home.graphics = graphics;
+                if reduced {
+                    home.input(Input::Reduce);
+                }
+            }
+            scene.prepare(home, size);
+            let extra = renderer.phases(home, initial.then(|| launch.elapsed()))?;
+            initial = false;
+            if size == hd {
+                renderer.save(home, out, scene.name())?;
+            }
+            renderer.measure(home, scene, &mut csv, &extra)?;
+        }
+        if size == hd {
+            let mut held = Home::new(1_000);
+            held.graphics = graphics;
+            if reduced {
+                held.input(Input::Reduce);
+            }
+            Scene::Home.prepare(&mut held, hd);
+            renderer.held_lenses(&mut held, out)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn run(home: &mut Home, out: &Path) -> io::Result<()> {
     fs::create_dir_all(out)?;
     let graphics = home.graphics;
@@ -245,10 +349,7 @@ pub(super) fn run(home: &mut Home, out: &Path) -> io::Result<()> {
         gpu,
     };
     let mut csv = File::create(out.join("home.csv"))?;
-    writeln!(
-        csv,
-        "backend,width,height,scene,items,reduced_motion,frames,visible_max,drawn_max,retained_max,passes_max,index_us,update_us,paint_us,host_us,wall_ms,adapter,driver,version,backdrop_scale,half_requested,half_active,increase_contrast,reduce_transparency"
-    )?;
+    writeln!(csv, "{HEADER}")?;
     let reduced = home.reduced;
     for (scene, count) in [
         (Scene::Home, 1000),
@@ -265,11 +366,11 @@ pub(super) fn run(home: &mut Home, out: &Path) -> io::Result<()> {
                 home.input(Input::Reduce);
             }
         }
-        scene.prepare(home);
+        scene.prepare(home, SIZE);
         if count == 1000 {
             renderer.save(home, out, scene.name())?;
         }
-        renderer.measure(home, scene, &mut csv)?;
+        renderer.measure(home, scene, &mut csv, "")?;
     }
     let mut held = Home::new(1_000);
     held.graphics = graphics;

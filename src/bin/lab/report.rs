@@ -35,6 +35,62 @@ fn prepare_scene(app: &mut Lab, scene: usize, ticks: u32) {
     }
 }
 
+/// Two fixed poses with the same graphics options as the Home appearance run.
+pub fn settings(
+    out: &Path,
+    appearance: Appearance,
+    scale: view::BackdropScale,
+    half: bool,
+) -> io::Result<()> {
+    std::fs::create_dir_all(out)?;
+    let instance = view::instance();
+    let gpu = if half {
+        Gpu::with_half_color(&instance, None)?
+    } else {
+        Gpu::new(&instance, None)?
+    };
+    let info = gpu.adapter.get_info();
+    if info.device_type == glass_lab::wgpu::DeviceType::Cpu {
+        return Err(io::Error::other("No hardware adapter for settings preview"));
+    }
+    let mut stage = Studio::new(&gpu.device, view::RGBA);
+    stage.set_backdrop_scale(scale);
+    let size = (1920, 1080);
+    let image = Capture::new(&gpu, size);
+    let mut lab = Lab::new(size);
+    lab.appearance = appearance;
+    for (target, name) in [
+        (Hit::Tab(4), "QuickSettings.png"),
+        (Hit::Mixer, "Mixer.png"),
+    ] {
+        lab.activate(target);
+        for _ in 0..120 {
+            lab.update(1. / 60.);
+        }
+        stage.draw(&gpu, image.target(), &lab.draw(&gpu.name));
+        image.save(&gpu, out.join(name))?;
+    }
+    let active = gpu
+        .device
+        .features()
+        .contains(glass_lab::wgpu::Features::SHADER_F16);
+    let mut log = std::fs::File::create(out.join("settings.csv"))?;
+    writeln!(
+        log,
+        "backend,adapter,version,backdrop_scale,half_active,increase_contrast,reduce_transparency"
+    )?;
+    writeln!(
+        log,
+        "{},\"{}\",{},{:?},{active},{},{}",
+        gpu.name,
+        info.name.replace('"', "\"\""),
+        env!("CARGO_PKG_VERSION"),
+        stage.backdrop_scale(),
+        appearance.increase_contrast,
+        appearance.reduce_transparency
+    )
+}
+
 pub fn run(mode: &str, out: &Path, model: OpticalModel, appearance: Appearance) -> io::Result<()> {
     std::fs::create_dir_all(out)?;
     let mut report = std::fs::File::create(out.join("results.txt"))?;

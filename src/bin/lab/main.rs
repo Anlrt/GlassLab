@@ -756,6 +756,25 @@ fn run() -> io::Result<()> {
         flag = args.next().unwrap_or_default();
     }
     let mode = flag.to_str().unwrap_or("");
+    if mode == "--settings-preview" {
+        let out = args
+            .next()
+            .ok_or_else(|| io::Error::other("Expected output folder"))?;
+        let mut half = false;
+        let mut scale = glass_lab::view::BackdropScale::Half;
+        for flag in args {
+            if flag == "--quarter-backdrop" {
+                scale = glass_lab::view::BackdropScale::Quarter;
+            } else if flag == "--half-color" {
+                half = true;
+            } else if !appearance_flag(&mut appearance, &flag) {
+                return Err(io::Error::other(format!(
+                    "Unexpected {mode} option {flag:?}"
+                )));
+            }
+        }
+        return report::settings(Path::new(&out), appearance, scale, half);
+    }
     if appearance != Appearance::default() && !matches!(mode, "" | "--composition" | "--preview") {
         return Err(io::Error::other(
             "Appearance options require interactive mode or --preview",
