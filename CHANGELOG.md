@@ -2,7 +2,12 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.6.8 · Unreleased
+## 0.6.9 · Unreleased
+
+- Filter highly compressed clear reflections along their projected path. Added a subpixel motion check and a sharpness check for shallow reflections.
+- Recorded the [quality and GPU comparison with 0.6.6](docs/rim-quality.md).
+
+## 0.6.8
 
 - Projected now bends the sampled image towards the short axis on rounded capsule ends. The effect follows the available depth and fades on shallow or nearly circular surfaces.
 - Kept silhouette coverage, hit testing, straight rails and fused distance fields independent of the new sampling direction.

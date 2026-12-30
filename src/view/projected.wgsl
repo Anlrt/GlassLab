@@ -21,29 +21,41 @@ fn projected_distance(p: vec2f, sheet: Sheet, d: f32) -> f32 {
     return field(q,sheet).distance;
 }
 
-fn steep_return(profile: vec4f) -> f32 {
-    return select(0.,smoothstep(3.,10.,profile.y/max(1.,profile.z)),profile.z > 0.);
+// All four vertices of a cropped quad share the direction of its short
+// axis and its optical profile. Avoid reading the part again per fragment.
+@vertex
+fn projected_placement(@builtin(vertex_index) n: u32, @builtin(instance_index) index: u32) -> Vertex {
+    let layer = sheets[index];
+    let profile = layer.profiles;
+    let steep = select(0.,smoothstep(3.,10.,profile.y/max(0.001,profile.z)),profile.z > 0.);
+    let strength = smoothstep(0.,frame.viewport.z,profile.y);
+    var axis = vec2f(0.);
+    if layer.spans.y == 1u && layer.material.x > 0. && layer.material.y > 0. {
+        let part = parts[layer.spans.x];
+        let extent = part.rect.zw;
+        let short = max(0.001,min(extent.x,extent.y));
+        let roundness = smoothstep(0.82,1.,part.corner.x/short);
+        let aspect = smoothstep(0.,0.5,abs(extent.x-extent.y)/short);
+        // The inverse stretch maps local normals to screen space. The
+        // axis occurs twice in the projection, so pack sqrt(k).
+        let direction = select(part.corner.yz,part.corner.zw,extent.x > extent.y);
+        let k = 2.4*layer.material.x*aspect*roundness;
+        axis = direction*sqrt(k/max(0.0001,dot(direction,direction)));
+    }
+    return place_glass(n,index,vec4f(axis,steep,strength));
 }
 
 // An elongated lens thins faster across its short axis. Turn the ray on
 // the shoulder without changing the distance from the cap centre. Thus a
 // straight rail tapers, but a concentric circular rail keeps its radius.
 // The lighting normal and the actual contour never rotate with the ray.
-fn shoulder_ray(part: Part, n: vec2f, inset: f32, power: f32) -> vec2f {
-    let extent = part.rect.zw;
-    let short = max(0.001,min(extent.x,extent.y));
-    let roundness = smoothstep(0.82,1.,part.corner.x/short);
-    let aspect = smoothstep(0.,0.5,abs(extent.x-extent.y)/short);
+fn shoulder_ray(short_axis: vec2f, n: vec2f, inset: f32, weight: f32) -> vec2f {
     let falloff = max(0.,1.-1.2*inset);
     let roll = smoothstep(0.03,0.14,inset)*fourth(falloff)*falloff;
-    let k = 2.4*power*aspect*roundness*roll;
-    // Columns of the inverse stretch map local normals to screen space.
-    let short_axis = select(part.corner.yz,part.corner.zw,extent.x > extent.y);
-    let weight = k*dot(short_axis,n)/max(0.0001,dot(short_axis,short_axis));
-    return normalize(n+weight*short_axis);
+    return normalize(n+weight*roll*dot(short_axis,n)*short_axis);
 }
 
-fn projected_light(rgb: vec3f, n: vec2f, d: f32, radius: f32, layer: Sheet) -> vec3f {
+fn projected_light(rgb: vec3f, n: vec2f, d: f32, radius: f32, layer: Sheet, steep: f32) -> vec3f {
     let pt = frame.viewport.z;
     // The widest light falls below 1/100000 by 28 points. Reduce the
     // energy on small handles so highlights do not cover the whole face.
@@ -75,7 +87,6 @@ fn projected_light(rgb: vec3f, n: vec2f, d: f32, radius: f32, layer: Sheet) -> v
 
     // A concentrated source overtakes even a saturated reflection on
     // steep return profiles. It falls off quickly around the shoulders.
-    let steep = steep_return(layer.profiles);
     let blaze = polar*polar;
     let lobe = mix(blaze*blaze,1.-smoothstep(0.,0.0012,side),steep);
     let core = mix(polar,lobe,pigment);
@@ -83,6 +94,35 @@ fn projected_light(rgb: vec3f, n: vec2f, d: f32, radius: f32, layer: Sheet) -> v
     let specular = gain*lamp*0.52*(core*peak+0.28*wide*polar*(1.-pigment));
     let glint = lateral*(1.-steep)*rim*split*(0.46*spectrum+0.89*c);
     return mix(c,vec3f(1.),min(vec3f(1.),specular+glint));
+}
+
+// A narrow return band can compress tens of backdrop pixels into one
+// screen pixel. Integrate along the actual cubic instead of widening the
+// silhouette. Subpixel insets never leave the physical return profile.
+fn filter_return(origin: vec2f, axis: vec2f, ray: vec2f, profile: vec4f,
+                 d: f32, coverage: f32, bend: vec3f, refraction: vec2f) -> vec3f {
+    let mid = origin - refraction*bend.g;
+    let step = coverage*0.125;
+    let start = d-3.5*step;
+    var sum = vec3f(0.);
+    var first = vec3f(0.);
+    var last = vec3f(0.);
+    for (var i = 0u; i < 8u; i++) {
+        let depth = start+f32(i)*step;
+        let reach = profile.y*(1.-smoothstep(0.,profile.z,depth));
+        let uv = mid+axis*(d-depth)+ray*reach;
+        last = textureSampleLevel(background,filtering,uv,0.).rgb;
+        if i == 0u { first = last; }
+        sum += last;
+    }
+    // For a small translation of a box filter, only its endpoints
+    // contribute to the derivative. Share taps across spectral channels.
+    let width = profile.y*(smoothstep(0.,profile.z,d+0.5*coverage)-
+                           smoothstep(0.,profile.z,d-0.5*coverage));
+    let delta = (ray*width+axis*coverage)*frame.viewport.xy;
+    let slope = dot(refraction*frame.viewport.xy,delta)/max(1.,dot(delta,delta));
+    let shift = clamp((bend-vec3f(bend.g))*slope,vec3f(-0.125),vec3f(0.125));
+    return clamp(sum*0.125+(last-first)*shift,vec3f(0.),vec3f(1.));
 }
 
 @fragment
@@ -128,48 +168,71 @@ fn projected(v: Vertex) -> @location(0) vec4f {
     // A union has no single short axis. Its neck and any degenerate
     // normals must retain the original field. Cap the radius term so
     // shallow glass cannot extend the cached footprint of the substrate.
-    let broad = smoothstep(0.25,0.7,profile.z/f.radius)*smoothstep(0.,1.,profile.y);
-    if layer.spans.y == 1u && depth > 0. && power > 0. && dome > 0.16 && dot(n,n) > 0.5 {
+    let broad = smoothstep(0.25,0.7,profile.z/f.radius)*v.rim.w;
+    if any(v.rim.xy != vec2f(0.)) && dome > 0.16 && dot(n,n) > 0.5 {
         // A narrow return band only rounds the very tip. Preserve thin
         // slider tracks there and allow a broad meniscus to taper further.
         let weight = mix(0.14+0.26*automatic,1.,broad);
-        let direction = shoulder_ray(parts[layer.spans.x],n,d/f.radius,power*weight);
+        let direction = shoulder_ray(v.rim.xy,n,d/f.radius,weight);
         ray_axis = direction/frame.viewport.xy;
         base += (ray_axis-axis)*min(f.radius-d-interior,1.5*depth);
     }
     var outer_rate = 0.;
+    let origin = base;
+    var return_ray = vec2f(0.);
     if d < profile.z && profile.y > 0. {
         let u = d/profile.z;
         let outward = profile.y*(1.-u*u*(3.-2.*u));
         // A deep, compressed reflection looks back towards the substrate
         // rather than sliding sideways off the rounded end of a panel.
         let lift = (1.-broad)*fourth(n.x)*(1.32+1.66*max(n.y,0.));
-        let steep = steep_return(profile);
         let vertical = vec2f(0.,n.y*(2.-n.y*n.y));
-        let ray = mix(n+vec2f(0.,lift),vertical,steep*smoothstep(0.52,0.82,abs(n.y)));
-        base += ray*outward/frame.viewport.xy;
+        let ray = mix(n+vec2f(0.,lift),vertical,v.rim.z*smoothstep(0.52,0.82,abs(n.y)));
+        return_ray = ray/frame.viewport.xy;
+        base += return_ray*outward;
         outer_rate = profile.y*(6.*u*(1.-u)/profile.z);
     }
-    var rgb: vec3f;
+    // Crossfade into integration as the footprint expands. Frost has its
+    // own diffusion pyramid. Keep the two paths continuous during a morph.
+    var rgb = vec3f(0.);
+    var integrate = 0.;
+    if outer_rate > 4. {
+        integrate = smoothstep(4.,8.,outer_rate)*(1.-smoothstep(0.02,0.65,frost));
+    }
+    var bend = vec3f(0.);
+    var roll = 0.;
+    var ci = 1.;
     if t >= 4.5 || depth <= 0. || power <= 0. || dome <= 0. {
-        rgb = ray_sample(base,axis,max(frost,min(1.95,outer_rate*0.28867513)));
+        if integrate < 1. {
+            rgb = ray_sample(base,axis,max(frost,min(1.95,outer_rate*0.28867513)));
+        }
     } else {
         let a = 0.94 - response.w*0.04;
         let b = 0.28 + response.w*0.02;
         let denom = 1.-b+b*t;
-        let roll = exp(-a*t*t/denom)*smoothstep(0.,0.49,dome);
+        roll = exp(-a*t*t/denom)*smoothstep(0.,0.49,dome);
         let si = 0.99*roll;
-        let ci = sqrt(max(0.,1.-si*si));
-        let rate = (a*t*(2.-2.*b+b*t))/(denom*denom*lip);
-        rgb = spectral_ray(base,ray_axis,v.indices,depth,power,frost,roll,si,ci,rate,outer_rate);
-        // Keep the grazing reflection of a plain lens. Custom profiles
-        // supply their own return ray with an explicit displacement.
-        if automatic > 0. && roll > 0.002 {
-            let g = 1.-ci;
-            let fresnel = v.f0+(1.-v.f0)*fourth(g)*g;
-            let reflected = ray_sample(center+axis*(0.66*depth*roll),axis,max(frost,0.7*roll));
-            rgb = mix(rgb, reflected, automatic*roll*fresnel*smoothstep(0.,0.18,power));
+        ci = sqrt(max(0.,1.-si*si));
+        if integrate < 1. {
+            let rate = (a*t*(2.-2.*b+b*t))/(denom*denom*lip);
+            rgb = spectral_ray(base,ray_axis,v.indices,depth,power,frost,roll,si,ci,rate,outer_rate);
         }
+        if integrate > 0. {
+            let k = sqrt(v.indices*v.indices-si*si);
+            bend = depth*si*(k-ci)/(ci*k+si*si);
+        }
+    }
+    if integrate > 0. {
+        let filtered = filter_return(origin,axis,return_ray,profile,d,coverage,bend,ray_axis);
+        rgb = mix(rgb,filtered,integrate);
+    }
+    // Keep the grazing reflection of a plain lens. Custom profiles
+    // supply their own return ray with an explicit displacement.
+    if automatic > 0. && roll > 0.002 {
+        let g = 1.-ci;
+        let fresnel = v.f0+(1.-v.f0)*fourth(g)*g;
+        let reflected = ray_sample(center+axis*(0.66*depth*roll),axis,max(frost,0.7*roll));
+        rgb = mix(rgb, reflected, automatic*roll*fresnel*smoothstep(0.,0.18,power));
     }
     let bleed = response.y*edge;
     if bleed > 0.001 {
@@ -178,7 +241,7 @@ fn projected(v: Vertex) -> @location(0) vec4f {
     }
     rgb *= 1.-attenuation*smoothstep(0.,0.26*f.radius,d);
     rgb = finish_color(rgb,layer.tint,layer.light.w,response.z*(1.-0.84*edge*edge),0.);
-    rgb = projected_light(rgb,n,d,f.radius,layer);
+    rgb = projected_light(rgb,n,d,f.radius,layer,v.rim.z);
     if layer.treatment.y != 0. { rgb = contrast_color(layer,f.distance,rgb); }
     return vec4f(rgb*coverage,coverage+shadow*(1.-coverage));
 }

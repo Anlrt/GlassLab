@@ -414,10 +414,16 @@ impl Renderer {
             #[cfg(feature = "study-optics")]
             study: glass("Glass Lab light study", "study"),
             enhanced: glass("Glass Lab enhanced", "enhanced"),
-            projected: glass("Glass Lab projected", "projected"),
+            projected: compile(
+                "Glass Lab projected",
+                "projected_placement",
+                "projected",
+                Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                false,
+            ),
             projected_clear: compile(
                 "Glass Lab projected clear",
-                "placement",
+                "projected_placement",
                 "projected",
                 Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 true,

@@ -16,6 +16,7 @@ struct Vertex {
     @location(1) @interpolate(flat) frost: f32,
     @location(2) @interpolate(flat) indices: vec3f,
     @location(3) @interpolate(flat) f0: f32,
+    @location(4) @interpolate(flat) rim: vec4f,
 }
 struct FrameData {
     viewport: vec4f,
@@ -43,6 +44,10 @@ fn copy_pixel(@builtin(position) p: vec4f) -> @location(0) vec4f {
 
 @vertex
 fn placement(@builtin(vertex_index) n: u32, @builtin(instance_index) index: u32) -> Vertex {
+    return place_glass(n,index,vec4f(0.));
+}
+
+fn place_glass(n: u32, index: u32, rim: vec4f) -> Vertex {
     let uv = vec2f(f32(n & 1u), f32(n >> 1u));
     let layer = sheets[index];
     let bounds = layer.bounds;
@@ -55,7 +60,7 @@ fn placement(@builtin(vertex_index) n: u32, @builtin(instance_index) index: u32)
     let dispersion = m.w * (1.66 - 0.66*m.w);
     let indices = 1. + delta * (vec3f(1.) + vec3f(-0.42, 0., 0.57)*dispersion);
     let r0 = delta/(2.+delta);
-    return Vertex(vec4f(p * vec2f(2,-2) + vec2f(-1,1), 0, 1), index, frost, indices, r0*r0);
+    return Vertex(vec4f(p * vec2f(2,-2) + vec2f(-1,1), 0, 1), index, frost, indices, r0*r0, rim);
 }
 
 struct Surface {

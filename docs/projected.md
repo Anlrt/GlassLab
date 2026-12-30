@@ -1,5 +1,7 @@
 # Projected glass in 0.6.5
 
+See the [0.6.9 edge quality and GPU comparison](rim-quality.md) for subsequent lighting, refraction and filtering changes.
+
 The default renderer projects the silhouette onto the substrate. The shadow remains visible through the lens. Opposing highlights and a dark side reflection follow the light. The explicit two-band profile controls the return ray. The automatic profile keeps shallow interior magnification and grazing reflection. Both use a separate sampling footprint for each refracted colour channel.
 
 `OpticalModel::Enhanced` and `OpticalModel::Classic` remain available. Applications matching the enum exhaustively need a case for `Projected`. The unmodified lighting experiment (`Study`) is compiled only with the `study-optics` feature. In GlassStudy use **V** to cycle between the production model, Enhanced and the study reference.
