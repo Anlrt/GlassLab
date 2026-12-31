@@ -127,6 +127,15 @@ impl Frost {
         self.cache = None;
     }
 
+    // The sibling uses a clone of this pipeline. Transfer storage only,
+    // never the assumption that its old source pixels are still valid.
+    pub(super) fn recycle_from(&mut self, sibling: &mut Self) {
+        if self.cache.is_none() && self.scale == sibling.scale {
+            self.cache = sibling.cache.take();
+            self.invalidate();
+        }
+    }
+
     pub(super) fn invalidate(&mut self) {
         if let Some(chain) = &mut self.cache {
             chain.valid = 0;

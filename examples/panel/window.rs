@@ -65,6 +65,57 @@ impl Stick {
     }
 }
 
+// Below zero, the shade, title, toggle fill and staggered tiles all clamp to
+// their closed state. The two header buttons can still animate independently.
+fn clipped(panel: &Panel) -> bool {
+    let s = &panel.state;
+    let still = |a: &super::Animated| a.value == a.target && a.velocity == 0.;
+    s.open.target == 0.
+        && s.open.value <= 0.
+        && s.caption_time == 0.
+        && s.hint_time == 0.
+        && still(&s.caption)
+        && still(&s.clarity)
+        && still(&s.tint)
+        && still(&s.emphasis[super::Action::Wall as usize])
+        && still(&s.emphasis[super::Action::Toggle as usize])
+        && s.position.as_ref().is_none_or(|xy| xy.iter().all(still))
+        && s.hover.is_none()
+        && s.focus.is_none()
+        && s.held.is_none()
+        && s.anchor.is_none()
+}
+
+const CLIPPED_TICK: Duration = Duration::from_millis(8);
+
+#[test]
+fn clipping_preserves_rebound_and_wakes_on_reversal_or_header_changes() {
+    let mut panel = Panel::default();
+    panel.state.open.snap(1.);
+    panel.key(KeyCode::Tab, false);
+    let mut hidden = 0;
+    let mut rebounded = false;
+    for _ in 0..180 {
+        if !panel.step(CLIPPED_TICK.as_secs_f32()) {
+            break;
+        }
+        if clipped(&panel) {
+            hidden += 1;
+        } else if hidden > 0 && panel.state.open.value > 0. {
+            rebounded = true;
+        }
+    }
+    assert!(hidden > 10 && rebounded);
+    assert_eq!(panel.state.open.value, 0.);
+    assert!(clipped(&panel));
+    panel.key(KeyCode::Tab, false);
+    assert!(!clipped(&panel));
+    panel.key(KeyCode::Tab, false);
+    assert!(clipped(&panel));
+    panel.key(KeyCode::KeyW, false);
+    assert!(!clipped(&panel));
+}
+
 struct View {
     window: Arc<Window>,
     surface: Surface<'static>,
@@ -81,6 +132,8 @@ struct View {
     stick: Stick,
     poll_at: Option<Instant>,
     clock: Option<Instant>,
+    clipped_at: Option<Instant>,
+    last_overlay: Option<Instant>,
     retry: Option<Instant>,
 }
 
@@ -119,6 +172,9 @@ impl View {
             .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
             .ok_or_else(|| io::Error::other("No compatible display format"))?;
         config.format = config.format.add_srgb_suffix();
+        // DX12 advertises Mailbox first. Pace redraws by presentation
+        // without serializing CPU and GPU work on slower adapters.
+        config.present_mode = glass_lab::wgpu::PresentMode::Fifo;
         surface.configure(&gpu.device, &config);
         let mut studio = Studio::new(&gpu.device, config.format);
         studio.set_optical_model(OpticalModel::Projected);
@@ -141,6 +197,8 @@ impl View {
             stick: Stick::default(),
             poll_at: None,
             clock: None,
+            clipped_at: None,
+            last_overlay: None,
             retry: None,
         })
     }
@@ -151,6 +209,7 @@ impl View {
 
     fn point(&mut self, panel: &mut Panel, cursor: Option<Vec2>) -> bool {
         self.cursor = cursor;
+        let before = (panel.state.hover, panel.state.focus);
         let over = panel.pointer(cursor);
         if over != self.over {
             self.over = over;
@@ -159,9 +218,8 @@ impl View {
             } else {
                 CursorIcon::Default
             });
-            return true;
         }
-        over || self.contact.is_some()
+        self.contact.is_some() || before != (panel.state.hover, panel.state.focus)
     }
 
     fn cancel(&mut self, panel: &mut Panel) {
@@ -170,6 +228,7 @@ impl View {
             self.stick = Stick::default();
         }
         self.clock = None;
+        self.clipped_at = None;
         self.retry = None;
         self.contact = None;
         panel.cancel();
@@ -219,7 +278,25 @@ impl View {
         false
     }
 
+    // Keep the exact spring and its velocity for reversals. Probe a copy so
+    // the first positive rebound still advances at the normal frame boundary.
+    fn tick_clipped(&mut self, panel: &mut Panel, now: Instant) {
+        self.clipped_at = None;
+        let Some(last) = self.clock else { return };
+        let dt = (now - last).as_secs_f32().min(0.05);
+        let mut open = panel.state.open;
+        open.step(dt);
+        if !clipped(panel) || open.value > 0. {
+            self.window.request_redraw();
+        } else {
+            self.clock = panel.step(dt).then_some(now);
+            self.clipped_at = self.clock.map(|t| t + CLIPPED_TICK);
+        }
+    }
+
     fn draw(&mut self, panel: &mut Panel, replay: Option<&mut Replay>) -> io::Result<()> {
+        // Never skip an OS redraw (resize, exposure, focus or fresh input).
+        self.clipped_at = None;
         self.retry = None;
         if !self.visible() {
             return Ok(());
@@ -266,10 +343,15 @@ impl View {
         let submitted = replay.as_ref().map(|_| Instant::now());
         self.window.pre_present_notify();
         self.gpu.queue.present(frame);
+        if panel.state.open.value > 0. {
+            self.last_overlay = Some(now);
+        }
         if let (Some(log), Some(begin), Some(submitted)) = (replay, begin, submitted) {
             log.record(self, begin, now, submitted)?;
         }
-        if moving {
+        if moving && clipped(panel) {
+            self.clipped_at = Some(now + CLIPPED_TICK);
+        } else if moving {
             self.window.request_redraw();
         }
         Ok(())
@@ -329,6 +411,7 @@ impl ApplicationHandler for App {
                 if size.width == 0 || size.height == 0 {
                     v.cancel(panel);
                     v.studio.release_targets();
+                    v.last_overlay = None;
                     return;
                 }
                 if v.contact.is_some() {
@@ -431,12 +514,22 @@ impl ApplicationHandler for App {
                 let PhysicalKey::Code(key) = event.physical_key else {
                     return;
                 };
+                // Ignored key repeats must not schedule extra presents.
+                if event.repeat
+                    && !matches!(
+                        key,
+                        KeyCode::ArrowUp
+                            | KeyCode::ArrowDown
+                            | KeyCode::ArrowLeft
+                            | KeyCode::ArrowRight
+                    )
+                {
+                    return;
+                }
                 if key == KeyCode::F11 {
-                    if !event.repeat {
-                        let full = v.window.fullscreen().is_none();
-                        v.window
-                            .set_fullscreen(full.then_some(Fullscreen::Borderless(None)));
-                    }
+                    let full = v.window.fullscreen().is_none();
+                    v.window
+                        .set_fullscreen(full.then_some(Fullscreen::Borderless(None)));
                     return;
                 }
                 if panel.key(key, event.repeat) {
@@ -471,7 +564,31 @@ impl ApplicationHandler for App {
             v.retry = None;
             v.window.request_redraw();
         }
-        let next = v.poll_at.into_iter().chain(v.retry).chain(next).min();
+        if v.clipped_at.is_some_and(|t| t <= now) {
+            v.tick_clipped(&mut self.panel, now);
+        }
+        // Keep the full-size intermediate image through short reversals and
+        // rebounds. Retire it once, without requesting another presentation.
+        let open = &self.panel.state.open;
+        if open.target == 0.
+            && open.value <= 0.
+            && let Some(last) = v.last_overlay
+        {
+            let deadline = last + Duration::from_secs(1);
+            if now >= deadline {
+                v.studio.release_overlay();
+                v.last_overlay = None;
+            } else {
+                next = Some(next.map_or(deadline, |t| t.min(deadline)));
+            }
+        }
+        let next = v
+            .poll_at
+            .into_iter()
+            .chain(v.retry)
+            .chain(v.clipped_at)
+            .chain(next)
+            .min();
         el.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }

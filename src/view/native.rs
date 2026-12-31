@@ -273,6 +273,7 @@ pub(super) enum PassKind<'a> {
         frost: &'a mut Frost,
         tile: Option<(&'a super::stack::Regions, Size)>,
         patch: Option<[u32; 4]>,
+        damage: Option<[u32; 4]>,
     },
 }
 
@@ -463,6 +464,14 @@ impl Renderer {
         self.frost.separate_cache()
     }
 
+    pub(super) fn recycle_frost(&mut self, upper: &mut Frost, single: bool) {
+        if single && !self.batch.opaque && self.max_frost() > 0. {
+            self.frost.recycle_from(upper);
+        } else if !single && self.batch.surfaces.is_empty() {
+            upper.recycle_from(&mut self.frost);
+        }
+    }
+
     fn with_resources(
         device: &Device,
         format: TextureFormat,
@@ -581,12 +590,19 @@ impl Renderer {
     ) -> Option<RenderPass<'a>> {
         let scale = frame.scale.max(0.001);
         let max_frost = self.max_frost();
-        let (retained, tile, patch, overlay, frost) = match kind {
-            PassKind::Base { retained } => (retained, None, None, false, &mut self.frost),
-            PassKind::Upper { frost, tile, patch } => (false, tile, patch, true, frost),
+        let (retained, tile, patch, overlay, frost, damage) = match kind {
+            PassKind::Base { retained } => (retained, None, None, false, &mut self.frost, None),
+            PassKind::Upper {
+                frost,
+                tile,
+                patch,
+                damage,
+            } => (false, tile, patch, true, frost, damage),
         };
         let source = frame.content; // Full-sized even when rendering a tile.
-        let clip = if retained
+        let clip = if damage.is_some() {
+            damage
+        } else if retained
             && !frame.content_changed
             && self.last_viewport.is_some_and(|v| v[2] == scale)
         {

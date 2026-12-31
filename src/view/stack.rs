@@ -42,18 +42,22 @@ impl Bounds {
         self.max = self.max.max(max);
     }
 
-    fn glass(stage: &Stage) -> Self {
-        let mut b = Self {
+    pub(super) fn empty() -> Self {
+        Self {
             min: Vec2::splat(f32::INFINITY),
             max: Vec2::splat(f32::NEG_INFINITY),
-        };
+        }
+    }
+
+    fn glass(stage: &Stage) -> Self {
+        let mut b = Self::empty();
         for [x, y, right, bottom] in stage.renderer.surface_bounds() {
             b.include(Vec2::new(x, y), Vec2::new(right, bottom));
         }
         b
     }
 
-    fn pixels(self, size: Size) -> Option<[u32; 4]> {
+    pub(super) fn pixels(self, size: Size) -> Option<[u32; 4]> {
         // Allow one pixel of rasterisation fringe on both sides.
         let [x, y] = (self.min - 1.).as_uvec2().to_array();
         let [right, bottom] = (self.max.ceil() + 1.).as_uvec2().to_array();
@@ -166,6 +170,7 @@ struct Stage {
     planes: Range<usize>,
     ink: Range<u32>,
     ink_same: bool,
+    ink_damage: Option<PixelRect>,
     area: [u32; 4],
 }
 impl Stage {
@@ -175,6 +180,7 @@ impl Stage {
             planes: 0..0,
             ink: 0..0,
             ink_same: false,
+            ink_damage: None,
             area: [0; 4],
         }
     }
@@ -186,6 +192,9 @@ pub(super) struct Stack {
     upper_frost: Frost,
     canvas: Option<ImageTarget>,
     scratch: Option<ImageTarget>,
+    // The compact tile stores the glass before ink. When it covers every
+    // previous ink pixel we can restore it instead of rebuilding both layers.
+    clean_tile: bool,
     small_frames: u8,
     // Last complete prefix on each image. A local tile never owns one.
     resident: [Option<usize>; 2],
@@ -240,6 +249,7 @@ impl Stack {
             ink,
             canvas: None,
             scratch: None,
+            clean_tile: false,
             small_frames: 0,
             resident: [None, None],
             source: None,
@@ -251,6 +261,7 @@ impl Stack {
         self.stages.truncate(1);
         self.canvas = None;
         self.scratch = None;
+        self.clean_tile = false;
         self.small_frames = 0;
         self.resident = [None, None];
         self.upper_frost.release();
@@ -283,6 +294,11 @@ impl Stack {
                 end += 1;
             }
             stage.ink_same = same && stage.planes == (start..end);
+            stage.ink_damage = if end == start + 1 && stage.planes == (start..end) {
+                self.ink.damage(start)
+            } else {
+                None
+            };
             stage.planes = start..end;
             stage.ink = ink;
             count += 1;
@@ -293,6 +309,11 @@ impl Stack {
         for spare in &mut self.stages[count..] {
             spare.renderer.release_targets();
         }
+        // A dimmer can move the same glass between the base and upper
+        // planes on every open/close. Keep just one pyramid in this case.
+        self.stages[0]
+            .renderer
+            .recycle_frost(&mut self.upper_frost, count == 1);
         // An all-solid stack can let go of its shared pyramid. A single
         // plane retains the short Tab grace period until release_overlay().
         if count >= 2
@@ -365,6 +386,7 @@ impl Stack {
             size
         };
         if last > 1 && tile != current {
+            self.clean_tile = false;
             self.scratch = Some(texture(
                 device,
                 tile,
@@ -385,7 +407,26 @@ impl Stack {
             .iter()
             .take_while(|s| s.ink_same && s.renderer.unchanged())
             .count();
-        let mut start = 0;
+        // Full-size scratch images already contain the previous ink. Redraw
+        // its old and new footprints, including the glass beneath them.
+        let repaint = if !compact
+            && prefix > 0
+            && prefix < last
+            && self.resident[prefix % 2] == Some(prefix)
+            && self.resident[(prefix - 1) % 2] == Some(prefix - 1)
+            && self.stages[prefix].renderer.unchanged()
+        {
+            self.stages[prefix].ink_damage
+        } else {
+            None
+        };
+        let restore = compact
+            && last == 2
+            && self.clean_tile
+            && self.resident[0] == Some(1)
+            && prefix == 1
+            && self.stages[1].renderer.unchanged();
+        let mut start = usize::from(restore);
         for slot in &mut self.resident {
             *slot = slot.filter(|&i| i < prefix);
             if let Some(i) = *slot {
@@ -430,6 +471,7 @@ impl Stack {
                 PassKind::Upper {
                     frost: &mut self.upper_frost,
                     patch,
+                    damage: if i == prefix { repaint } else { None },
                     tile: regions.as_ref().map(|plan| (plan, tile)),
                 }
             };
@@ -441,7 +483,9 @@ impl Stack {
                 content_changed: if i == 0 { changed } else { i > start },
             };
             let stage = &mut self.stages[i];
-            let rendered = if let Some(mut pass) = stage
+            let rendered = if restore && i == 1 {
+                true
+            } else if let Some(mut pass) = stage
                 .renderer
                 .encode(device, queue, encoder, &surface, pass_kind, trace)
             {
@@ -453,10 +497,21 @@ impl Stack {
                 false
             };
             if let Some(plan) = regions {
+                self.clean_tile = last == 2 && plan.len == 0 && {
+                    let mut bounds = Bounds::glass(stage);
+                    self.ink.extend_bounds(stage.ink.clone(), &mut bounds);
+                    bounds.pixels(size) == Some(plan.area)
+                };
+                let dirty = stage.ink_damage.filter(|_| restore && self.clean_tile);
                 // Commit only the freshly shaded regions. Ink keeps its
                 // original projection and may extend well outside this tile.
                 let canvas = self.canvas.as_ref().unwrap();
-                for &[x, y, width, height] in plan.as_slice() {
+                let copies = if dirty.is_some() {
+                    dirty.as_slice()
+                } else {
+                    plan.as_slice()
+                };
+                for &[x, y, width, height] in copies {
                     let mut src = self.scratch.as_ref().unwrap().texture.as_image_copy();
                     src.origin = wgpu::Origin3d {
                         x: x - stage.area[0],
@@ -485,6 +540,9 @@ impl Stack {
                         ))],
                         ..Default::default()
                     });
+                    if let Some([x, y, w, h]) = dirty {
+                        pass.set_scissor_rect(x, y, w, h);
+                    }
                     self.ink.paint(&mut pass, stage.ink.clone());
                 }
             }

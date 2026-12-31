@@ -300,6 +300,7 @@ struct List {
     mask_start: usize,
     range: std::ops::Range<u32>,
     unchanged: bool,
+    damage: Option<[u32; 4]>,
 }
 #[derive(Default)]
 struct Prepared {
@@ -638,6 +639,7 @@ impl Brush {
             let mask_start = self.masks.len();
             self.masks.extend_from_slice(&canvas.masks);
             let reuse_quads = same && list.mask_start == mask_start && list.items == canvas.items;
+            list.damage = None;
             // Moving a lens or clip requires repainting its plane, but neither a
             // second glyph run nor a new upload of stationary instances.
             list.unchanged = reuse_quads
@@ -656,6 +658,15 @@ impl Brush {
             self.instances.clear();
             self.append(queue, k, canvas, mask_start);
             std::mem::swap(&mut self.instances, &mut self.prepared.scratch);
+            // Only a retained middle layer can repaint part of its ink.
+            // Masks move independently of their quads, so fall back for them.
+            if same && i > 0 && i + 1 < count && canvas.masks.is_empty() {
+                self.prepared.lists[i].damage = Self::changed_pixels(
+                    &self.instances[start..end],
+                    &self.prepared.scratch,
+                    layout,
+                );
+            }
             let changed = patch_plane(&mut self.instances, start..end, &self.prepared.scratch);
             if !changed.is_empty() {
                 dirty.start = dirty.start.min(changed.start);
@@ -720,7 +731,31 @@ impl Brush {
 
     // Include rotated lines, bent glyphs and the antialias fringe in ink.wgsl.
     pub fn extend_bounds(&self, range: std::ops::Range<u32>, bounds: &mut super::stack::Bounds) {
-        for q in &self.instances[range.start as usize..range.end as usize] {
+        Self::include_quads(
+            &self.instances[range.start as usize..range.end as usize],
+            bounds,
+        );
+    }
+
+    pub fn damage(&self, index: usize) -> Option<[u32; 4]> {
+        self.prepared.lists[index].damage
+    }
+
+    fn changed_pixels(old: &[Quad], new: &[Quad], size: super::Size) -> Option<[u32; 4]> {
+        if old.len() != new.len() {
+            return None;
+        }
+        let mut bounds = super::stack::Bounds::empty();
+        for (before, after) in old.iter().zip(new) {
+            if bytemuck::bytes_of(before) != bytemuck::bytes_of(after) {
+                Self::include_quads(&[*before, *after], &mut bounds);
+            }
+        }
+        bounds.pixels(size)
+    }
+
+    fn include_quads(quads: &[Quad], bounds: &mut super::stack::Bounds) {
+        for q in quads {
             let [x, y, w, h] = q.rect;
             let fringe = if q.param[3] as u32 & 3 == 1 {
                 q.param[1].max(1.5)

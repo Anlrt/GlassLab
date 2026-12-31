@@ -2,7 +2,13 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.6.11 · Unreleased
+## 0.6.12 · Unreleased
+
+- Paced the Panel, Controls, Home and Study windows with FIFO. GlassPanel now ignores redundant pointer motion and key repeats, preserves the visible rebound without presenting the hidden spring tail, and releases the overlay after a second closed.
+- Reused the blur pyramid when a dimmer moves glass between layers. On small targets the renderer repaints changed ink and the glass beneath it locally. At high resolutions it can restore a clean intermediate tile under a moving lens.
+- Added cold-repaint checks for nested controls and [measured frame timing, memory and image parity on DX12 and Vulkan](docs/panel-performance.md).
+
+## 0.6.11
 
 - Added GlassPanel, an interactive Control Panel study with switchable wallpapers, clear and tinted glass, and lenses that rise on contact.
 - Added a windowed replay of 32 distinct Tab presses and a separate GPU benchmark for opening, closing, repeated taps, dragging and forced redraws. Phase markers and allocator snapshots run separately from frame timing. Added deterministic transition captures for image comparisons.

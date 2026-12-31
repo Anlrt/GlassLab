@@ -119,6 +119,60 @@ fn actual_pixels_and_cache_invalidation() -> io::Result<()> {
 
 #[test]
 #[ignore = "requires a graphics adapter and Windows fonts"]
+fn moving_ink_under_a_lens_matches_a_cold_repaint() -> io::Result<()> {
+    let gpu = Gpu::new(&view::instance(), None)?;
+    let mut cached = Studio::new(&gpu.device, view::RGBA);
+    let mut reference = Studio::new(&gpu.device, view::RGBA);
+    let frost = Material {
+        frost: 6.,
+        ..Material::clear()
+    };
+    // Both sides of the full-image / compact tile threshold, at odd sizes.
+    for size in [(531, 347), (2051, 1281)] {
+        let a = Capture::new(&gpu, size);
+        let b = Capture::new(&gpu, size);
+        for i in 0..14 {
+            let mut frame = Drawing::new(size, 1., u32::from(i >= 10));
+            let tile = Glass::new(Rect::new(54., 63., 318., 175.)).material(frost);
+            if i == 6 || i == 8 {
+                // Removing the dimmer moves the same glass to the base plane.
+                frame.scene.add(tile);
+            } else {
+                let alpha = if i == 11 { 0.6 } else { 0.2 };
+                frame.underlay.fill(
+                    Rect::new(0., 0., size.0 as f32, size.1 as f32),
+                    0.,
+                    Ink(0x020614, alpha),
+                );
+                frame.accents.add(tile);
+                let x = if i == 3 { 480. } else { 95. + 13. * i as f32 };
+                frame.ink.dot(x, 132., 11., Ink(0x33ff99, 0.68));
+                frame.ink.dot(175., 132., 32., Ink(0x8811ff, 0.7));
+                if i == 5 {
+                    frame.ink.dot(415., 124., 20., Ink(0xffffff, 1.));
+                }
+                frame
+                    .push_layer()
+                    .scene
+                    .add(Glass::new(Rect::new(x - 30., 102., 60., 60.)));
+            }
+            if i == 9 {
+                cached.release_overlay();
+            }
+            cached.draw(&gpu, a.target(), &frame);
+            reference.release_targets();
+            reference.draw(&gpu, b.target(), &frame);
+            assert!(
+                a.read(&gpu)? == b.read(&gpu)?,
+                "stale ink at {size:?}, step {i}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and Windows fonts"]
 fn retained_pixels_match_full_repaint_after_edits() -> io::Result<()> {
     let gpu = Gpu::new(&view::instance(), None)?;
     let mut cached = Studio::new(&gpu.device, view::RGBA);

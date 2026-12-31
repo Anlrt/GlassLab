@@ -88,6 +88,7 @@ impl View {
             .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
             .ok_or_else(|| io::Error::other("No compatible display format"))?;
         config.format = config.format.add_srgb_suffix();
+        config.present_mode = glass_lab::wgpu::PresentMode::Fifo;
         surface.configure(&gpu.device, &config);
         let studio = Studio::new(&gpu.device, config.format);
         let mut view = Self {
