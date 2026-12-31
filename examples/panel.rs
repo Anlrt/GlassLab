@@ -8,6 +8,8 @@ use glass_lab::{
 use std::{io, path::PathBuf};
 use winit::keyboard::KeyCode;
 
+#[path = "panel/benchmark.rs"]
+mod benchmark;
 #[path = "panel/icons.rs"]
 mod icons;
 #[path = "panel/input.rs"]
@@ -208,7 +210,13 @@ fn main() -> io::Result<()> {
             args.next()
                 .ok_or_else(|| io::Error::other("Missing argument"))
         };
-        if arg == "--preview" || arg == "--frames" {
+        if arg == "--benchmark" {
+            return benchmark::run(&PathBuf::from(next()?));
+        } else if arg == "--tab-replay" {
+            return window::run_replay(panel, PathBuf::from(next()?));
+        } else if arg == "--samples" {
+            return benchmark::samples(&PathBuf::from(next()?));
+        } else if arg == "--preview" || arg == "--frames" {
             film = arg == "--frames";
             output = Some(PathBuf::from(next()?));
         } else if arg == "--wall" {
@@ -230,7 +238,7 @@ fn main() -> io::Result<()> {
             held = true;
         } else {
             return Err(io::Error::other(
-                "Use --wall 1..5, --photo PATH, --clear, --tint, --preview PNG [--held] or --frames DIRECTORY",
+                "Use --wall 1..5, --photo PATH, --clear, --tint, --preview PNG [--held], --frames DIRECTORY, --samples DIRECTORY, --tab-replay CSV or --benchmark CSV",
             ));
         }
     }

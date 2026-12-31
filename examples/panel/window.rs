@@ -1,6 +1,8 @@
 //! A demand-driven desktop host. Pointer coordinates stay in physical pixels.
 #[path = "../../support/gamepad.rs"]
 mod gamepad;
+#[path = "replay.rs"]
+mod replay;
 
 use super::Panel;
 use gamepad::{Action, Pad};
@@ -9,6 +11,7 @@ use glass_lab::{
     view::{self, Gpu, OpticalModel, Size, Studio},
     wgpu::{CurrentSurfaceTexture, Surface, SurfaceConfiguration},
 };
+use replay::Replay;
 use std::{
     io,
     sync::Arc,
@@ -82,7 +85,7 @@ struct View {
 }
 
 impl View {
-    fn new(el: &ActiveEventLoop, panel: &mut Panel) -> io::Result<Self> {
+    fn new(el: &ActiveEventLoop, panel: &mut Panel, replay: bool) -> io::Result<Self> {
         let monitor = el.primary_monitor();
         let unit = monitor
             .as_ref()
@@ -93,6 +96,7 @@ impl View {
             .max(1);
         let attrs = Window::default_attributes()
             .with_title("Glass Lab · Control Panel")
+            .with_active(!replay)
             .with_inner_size(PhysicalSize::new(unit * 16, unit * 9))
             .with_min_inner_size(PhysicalSize::new(unit.min(40) * 16, unit.min(40) * 9))
             .with_visible(false);
@@ -215,7 +219,7 @@ impl View {
         false
     }
 
-    fn draw(&mut self, panel: &mut Panel) -> io::Result<()> {
+    fn draw(&mut self, panel: &mut Panel, replay: Option<&mut Replay>) -> io::Result<()> {
         self.retry = None;
         if !self.visible() {
             return Ok(());
@@ -225,6 +229,7 @@ impl View {
             self.surface.configure(&self.gpu.device, &self.config);
         }
         panel.prepare(&mut self.studio);
+        let begin = replay.as_ref().map(|_| Instant::now());
         let frame = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(f) | CurrentSurfaceTexture::Suboptimal(f) => f,
             CurrentSurfaceTexture::Validation => {
@@ -251,15 +256,19 @@ impl View {
         let dt = self
             .clock
             .map_or(1. / 120., |t| (now - t).as_secs_f32().min(0.05));
-        let moving = self.focused && panel.step(dt);
+        let moving = (self.focused || replay.is_some()) && panel.step(dt);
         self.clock = moving.then_some(now);
         self.studio.draw(
             &self.gpu,
             &frame.texture.create_view(&Default::default()),
             panel.frame(self.size),
         );
+        let submitted = replay.as_ref().map(|_| Instant::now());
         self.window.pre_present_notify();
         self.gpu.queue.present(frame);
+        if let (Some(log), Some(begin), Some(submitted)) = (replay, begin, submitted) {
+            log.record(self, begin, now, submitted)?;
+        }
         if moving {
             self.window.request_redraw();
         }
@@ -269,6 +278,7 @@ impl View {
 
 struct App {
     panel: Panel,
+    replay: Option<Replay>,
     view: Option<View>,
     error: Option<io::Error>,
 }
@@ -276,8 +286,14 @@ struct App {
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.view.is_none() {
-            match View::new(el, &mut self.panel) {
-                Ok(view) => self.view = Some(view),
+            match View::new(el, &mut self.panel, self.replay.is_some()) {
+                Ok(view) => {
+                    if let Some(log) = self.replay.as_mut() {
+                        log.start = Instant::now();
+                        self.panel.state.show(true);
+                    }
+                    self.view = Some(view);
+                }
                 Err(e) => {
                     self.error = Some(e);
                     el.exit();
@@ -302,7 +318,7 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => return el.exit(),
             WindowEvent::RedrawRequested => {
-                if let Err(e) = v.draw(panel) {
+                if let Err(e) = v.draw(panel, self.replay.as_mut()) {
                     self.error = Some(e);
                     el.exit();
                 }
@@ -327,6 +343,7 @@ impl ApplicationHandler for App {
                     v.cancel(panel);
                 }
             }
+            _ if self.replay.is_some() => return,
             WindowEvent::Focused(focused) => {
                 v.focused = focused;
                 if !focused {
@@ -436,7 +453,13 @@ impl ApplicationHandler for App {
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let Some(v) = &mut self.view else { return };
         let now = Instant::now();
-        if cfg!(windows)
+        let mut next = None;
+        if let Some(log) = self.replay.as_mut() {
+            next = log.tick(now, &mut self.panel, v);
+            if next.is_none() {
+                return el.exit();
+            }
+        } else if cfg!(windows)
             && v.focused
             && v.visible()
             && v.poll_at.is_none_or(|t| t <= now)
@@ -448,18 +471,30 @@ impl ApplicationHandler for App {
             v.retry = None;
             v.window.request_redraw();
         }
-        let next = v.poll_at.into_iter().chain(v.retry).min();
+        let next = v.poll_at.into_iter().chain(v.retry).chain(next).min();
         el.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
 
 pub(super) fn run(panel: Panel) -> io::Result<()> {
+    launch(panel, None)
+}
+
+pub(super) fn run_replay(panel: Panel, path: std::path::PathBuf) -> io::Result<()> {
+    launch(panel, Some(Replay::new(path)?))
+}
+
+fn launch(panel: Panel, replay: Option<Replay>) -> io::Result<()> {
     let events = EventLoop::new().map_err(io::Error::other)?;
     let mut app = App {
         panel,
+        replay,
         view: None,
         error: None,
     };
     events.run_app(&mut app).map_err(io::Error::other)?;
+    if let Some(log) = app.replay.as_mut() {
+        log.flush()?;
+    }
     app.error.map_or(Ok(()), Err)
 }

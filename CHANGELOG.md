@@ -2,7 +2,12 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.6.10 · Unreleased
+## 0.6.11 · Unreleased
+
+- Added GlassPanel, an interactive Control Panel study with switchable wallpapers, clear and tinted glass, and lenses that rise on contact.
+- Added a windowed replay of 32 distinct Tab presses and a separate GPU benchmark for opening, closing, repeated taps, dragging and forced redraws. Phase markers and allocator snapshots run separately from frame timing. Added deterministic transition captures for image comparisons.
+
+## 0.6.10
 
 - Added `Scene::set_reflection_shift` and `Composition::set_reflection_shift` to steer the reflected colour along the rim without moving the underlying artwork. Projected updates retained layers when the shift changes.
 - Removed a shadow seam at the centre of a merging pair, refined the narrow specular edge and tuned the six Optical Study materials. Added GPU checks for opposing rim directions and shadow continuity.
