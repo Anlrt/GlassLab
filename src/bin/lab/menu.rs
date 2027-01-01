@@ -23,6 +23,7 @@ const ITEMS: [(Slot, &str, u32); 3] = [
     (Slot::Grid, "Координатная сетка", 0x7b88ae),
 ];
 const LABELS: [&str; 3] = [ITEMS[0].1, ITEMS[1].1, ITEMS[2].1];
+const SLOTS: [Slot; 4] = [Slot::Heading, ITEMS[0].0, ITEMS[1].0, ITEMS[2].0];
 const ROWS: Rect = Rect::new(0., 0., ROW_SIZE.x, ROW_PITCH * ITEMS.len() as f32);
 
 fn smooth(t: f32) -> f32 {
@@ -159,11 +160,7 @@ impl Lab {
             Vec2::ZERO
         };
         // The palette ID follows its label, independently of display order.
-        let [a, b, c] = ITEMS.map(|(slot, ..)| slot);
-        motion.ui.step(dt)
-            | motion
-                .children
-                .sync([Slot::Heading, a, b, c], dt, &self.menu, v, false)
+        motion.ui.step(dt) | motion.children.sync(SLOTS, dt, &self.menu, v, false)
     }
 
     pub fn draw_menu(&mut self, f: &mut Drawing, parent: &Glass, morph: f32, slide: f32) {
@@ -174,6 +171,7 @@ impl Lab {
         let fit = (body.width / WIDTH).min(body.height / HEIGHT);
         let ink = &mut f.ink;
         let progress = self.menu.progress();
+        let lift = smooth(progress / 0.78);
 
         // Resolve anchors against the same moving surface used for hit testing.
         // Leave a margin for the curved shoulders during the narrowest phase.
@@ -219,7 +217,7 @@ impl Lab {
             let dest = at(-129.);
             let bullet = Vec2::new(
                 dot.x + (dest.x - dot.x) * fan,
-                dot.y + (dest.y - dot.y) * smooth(progress / 0.78),
+                dot.y + (dest.y - dot.y) * lift,
             );
             let radius = 3.3 + (12. * unit - 3.3) * fan;
             let color = Ink(swatch(color, fan), morph);
@@ -314,6 +312,102 @@ mod tests {
 
     fn marker(lab: &mut Lab) -> Rect {
         lab.draw("DX12").accents.layers()[0].parts[0].rect
+    }
+
+    #[test]
+    fn reduced_motion_after_resize_settles_the_menu_and_its_ink_together() {
+        let mut lab = ready();
+        for open in [false, true] {
+            lab.activate(Hit::Menu);
+            assert_eq!(lab.menu.open(), open);
+            for _ in 0..12 {
+                lab.update(1. / 120.);
+            }
+            let poses = |lab: &Lab| lab.menu_motion.children.sample(&lab.menu, -ANCHOR);
+            let before = poses(&lab);
+            assert!(before.iter().any(|p| p.bend != 0. && p.softness > 0.));
+            let shape = lab.menu_shape();
+            lab.resize(if open { (1290, 900) } else { (1920, 1080) });
+            assert_eq!(poses(&lab), before);
+            assert_eq!(lab.menu_shape(), shape);
+
+            lab.menu.settle();
+            lab.menu_motion.ui.settle(Hit::Menu);
+            assert!(
+                !lab.menu_motion
+                    .children
+                    .sync(SLOTS, 0., &lab.menu, Vec2::ZERO, true)
+            );
+            assert!(!lab.advance_menu(1. / 120., 0., Vec2::ZERO));
+            for pose in poses(&lab) {
+                assert_eq!(pose.bend, 0.);
+                assert_eq!(pose.softness, 0.);
+                assert_eq!(pose.offset, Vec2::ZERO);
+                assert_eq!(pose.opacity, if open { 1. } else { 0. });
+            }
+            lab.draw("DX12");
+            let rows = lab
+                .targets
+                .iter()
+                .filter(|(_, h)| matches!(h, Hit::Paper(_)))
+                .count();
+            assert_eq!(rows, if open { ITEMS.len() } else { 0 });
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a graphics adapter and Windows fonts"]
+    fn moving_and_dismissing_the_lens_never_transfers_the_label_tint() -> std::io::Result<()> {
+        use glass_lab::view::{self, Capture, Gpu, Studio};
+        let gpu = Gpu::new(&view::instance(), None)?;
+        let mut stage = Studio::new(&gpu.device, view::RGBA);
+        let mut lab = ready();
+        let out = Capture::new(&gpu, lab.layout.size);
+        let last = row(&lab, 2);
+        let first = row(&lab, 0);
+        lab.move_to(last);
+        lab.update(0.4);
+        lab.move_to(first);
+        for (ticks, leave) in [(4, false), (6, false), (40, false), (4, true), (60, false)] {
+            if leave {
+                lab.pointer_left();
+            }
+            for _ in 0..ticks {
+                lab.update(1. / 120.);
+            }
+            stage.draw(&gpu, out.target(), &lab.draw("GPU"));
+            let pixels = out.read(&gpu)?;
+            // Count fully covered glyph pixels, excluding swatches and checkmarks.
+            for index in 0..ITEMS.len() as u32 {
+                let center = row(&lab, index);
+                let scale = lab.layout.scale;
+                let mut mint = 0;
+                let mut white = 0;
+                for y in ((center.y - 12.) * scale) as u32..((center.y + 12.) * scale) as u32 {
+                    for x in ((center.x - 101.) * scale) as u32..((center.x + 88.) * scale) as u32 {
+                        let [r, g, b, _] = pixels[(x, y)].0;
+                        let near = |rgb: u32| {
+                            let [_, red, green, blue] = rgb.to_be_bytes();
+                            r.abs_diff(red) <= 5 && g.abs_diff(green) <= 5 && b.abs_diff(blue) <= 5
+                        };
+                        mint += usize::from(near(MINT.0));
+                        white += usize::from(near(0xffffff));
+                    }
+                }
+                if index == lab.backdrop {
+                    assert!(
+                        mint > 10 && white == 0,
+                        "active {index} mint={mint}, white={white}"
+                    );
+                } else {
+                    assert!(
+                        white > 10 && mint == 0,
+                        "inactive {index} mint={mint}, white={white}"
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]

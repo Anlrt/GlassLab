@@ -173,9 +173,6 @@ impl Mixer {
             .expect("persistent volume sheet");
         (sheet.rect.height - PILL_HEIGHT).max(0.)
     }
-    fn progress(&self) -> f32 {
-        self.extent() / EXPANSION
-    }
 }
 
 pub struct Quick {
@@ -399,17 +396,16 @@ impl Quick {
     }
 
     fn panel(&self, layout: Layout, hidden: bool) -> Rect {
+        Self::panel_at(layout, hidden, self.mixer.extent())
+    }
+
+    fn panel_at(layout: Layout, hidden: bool, extent: f32) -> Rect {
         let x = if hidden {
             layout.w / 2.
         } else {
             layout.center.x
         };
-        box_at(
-            x,
-            layout.h / 2.,
-            PANEL_WIDTH,
-            PANEL.height + self.mixer.extent(),
-        )
+        box_at(x, layout.h / 2., PANEL_WIDTH, PANEL.height + extent)
     }
 
     pub fn rail(&self, i: usize, layout: Layout, hidden: bool) -> Rect {
@@ -584,10 +580,10 @@ impl Lab {
         self.targets.push((r, Hit::Tile(i)));
     }
 
-    fn mixer(&mut self, panel: Rect, pill: Rect, c: &mut Canvas) {
+    fn mixer(&mut self, panel: Rect, pill: Rect, extent: f32, c: &mut Canvas) {
         let x = pill.x - PANEL.volume.rect.x + PANEL.disclosure.center().x;
         let y = pill.y + PANEL.disclosure.center().y - PANEL.volume.rect.y;
-        let direction = 1. - 2. * self.quick.mixer.progress().clamp(0., 1.);
+        let direction = 1. - 2. * (extent / EXPANSION).clamp(0., 1.);
         for d in [-1., 1.] {
             c.line(
                 [x + d * 8., y - 4. * direction],
@@ -613,7 +609,9 @@ impl Lab {
     }
 
     pub fn quick_draw<'a>(&mut self, f: &'a mut Drawing) -> &'a mut Canvas {
-        let p = self.quick.panel(self.layout, self.hidden);
+        // The panel, volume pill and disclosure arrow share one keyed sample.
+        let extent = self.quick.mixer.extent();
+        let p = Quick::panel_at(self.layout, self.hidden, extent);
         let x = p.x;
         let y = p.y;
         let mut m = self.material();
@@ -652,7 +650,7 @@ impl Lab {
         });
         let brightness = within(p, PANEL.brightness.rect);
         let mut volume = within(p, PANEL.volume.rect);
-        volume.height += p.height - PANEL.height;
+        volume.height += extent;
         plate(f, self.layered, brightness);
         plate(f, self.layered, volume);
 
@@ -694,7 +692,7 @@ impl Lab {
         for i in 0..2 {
             self.level(i, within(p, rail_box(i)), ink, 1.);
         }
-        self.mixer(p, volume, ink);
+        self.mixer(p, volume, extent, ink);
         // A small steady keyboard cue costs no additional optical plane.
         // Only gamepad navigation animates the full lens.
         if self.key_focus && self.focus.is_none() && !self.pad_focus && !self.auto {
@@ -1114,6 +1112,34 @@ mod tests {
     }
 
     #[test]
+    fn reduced_motion_retires_closing_mixer_rows_after_resize() {
+        let mut lab = Lab::new((1600, 900));
+        lab.activate(Hit::Tab(4));
+        lab.activate(Hit::Mixer);
+        settle(&mut lab);
+        let levels = lab.quick.levels;
+        lab.activate(Hit::Mixer);
+        for _ in 0..8 {
+            lab.update(1. / 120.);
+        }
+        let extent = lab.quick.mixer.extent();
+        assert!(extent > 0. && extent < EXPANSION);
+        lab.resize((1240, 900));
+        assert_eq!(extent, lab.quick.mixer.extent());
+        assert!(!lab.quick.mixer.advance(0., true));
+        assert_eq!(lab.quick.mixer.extent(), 0.);
+        assert_eq!(lab.quick.mixer.motion.iter().count(), 1);
+        assert!(!lab.quick.mixer.advance(1. / 120., false));
+        lab.draw("DX12");
+        assert!(
+            !lab.targets
+                .iter()
+                .any(|(_, h)| matches!(h, Hit::Level(2..)))
+        );
+        assert_eq!(lab.quick.levels, levels);
+    }
+
+    #[test]
     fn hidden_inspector_wraps_through_open_scope_and_keyboard_never_adds_a_lens() {
         let mut lab = Lab::new((1500, 1075));
         lab.activate(Hit::Tab(4));
@@ -1158,13 +1184,13 @@ mod tests {
         assert_eq!(lab.quick.selected, Hit::Mixer);
         lab.command(Action::Confirm);
         lab.update(0.08);
-        let mid = lab.quick.mixer.progress();
-        assert!(mid > 0. && mid < 1.);
+        let mid = lab.quick.mixer.extent();
+        assert!(mid > 0. && mid < EXPANSION);
         lab.command(Action::Freeze);
         assert!(!lab.update(0.4));
-        assert_eq!(lab.quick.mixer.progress(), mid);
+        assert_eq!(lab.quick.mixer.extent(), mid);
         lab.command(Action::Back);
-        assert_eq!(lab.quick.mixer.progress(), mid);
+        assert_eq!(lab.quick.mixer.extent(), mid);
         assert!(!lab.quick.open());
         lab.command(Action::Confirm);
         settle(&mut lab);
