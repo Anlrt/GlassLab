@@ -27,12 +27,12 @@ fn no_thumb_until_editing_and_capture_survives_drag_outside() {
         assert!(p.frame(size).layers.is_empty());
         p.press(at);
         settle(&mut p);
-        assert!((p.state.rails[0].value.value - 0.2).abs() < 0.001);
+        assert!((p.state.rails[0].position() - 0.2).abs() < 0.001);
         assert_eq!(p.frame(size).layers.len(), 1);
         for end in [0., 1.] {
             p.pointer(Some(Vec2::new(end * size.0 as f32, 0.)));
             settle(&mut p);
-            assert_eq!(p.state.rails[0].value.value, end);
+            assert_eq!(p.state.rails[0].position(), end);
             let lens = p.frame(size).layers[0].scene.layers()[0].parts[0];
             let rail_end = p.layout().point(Action::Display, end).x / p.layout().scale;
             assert!((lens.rect.x + lens.rect.width * end - rail_end).abs() < 0.001);
@@ -50,11 +50,11 @@ fn rail_label_does_not_jump_to_a_new_value() {
     p.press(label);
     p.release();
     settle(&mut p);
-    assert_eq!(p.state.rails[0].value.value, 0.64);
-    assert_eq!(p.state.rails[0].lift.value, 0.);
+    assert_eq!(p.state.rails[0].position(), 0.64);
+    assert_eq!(p.state.rails[0].lift(), 0.);
     p.wheel(1.);
     p.step(1. / 60.);
-    assert!(p.state.rails[0].lift.value > 0.);
+    assert!(p.state.rails[0].lift() > 0.);
     assert_eq!(p.state.wall, 0);
 }
 
@@ -64,7 +64,7 @@ fn click_between_frames_and_focus_loss() {
     p.press(p.layout().point(Action::Sound, 0.6));
     p.release();
     p.step(1. / 60.);
-    assert!(p.state.rails[1].lift.value > 0.);
+    assert!(p.state.rails[1].lift() > 0.);
     p.press(p.layout().point(Action::Sound, 0.4));
     p.cancel();
     settle(&mut p);
@@ -79,8 +79,8 @@ fn controller_navigation_and_background_switching_do_not_move_unrelated_values()
     assert_eq!(p.state.focus, Some(Action::Sound));
     p.key(ArrowLeft, false);
     p.step(1. / 60.);
-    assert!(p.state.rails[1].lift.value > 0.);
-    assert_eq!(p.state.rails[0].lift.value, 0.);
+    assert!(p.state.rails[1].lift() > 0.);
+    assert_eq!(p.state.rails[0].lift(), 0.);
     p.key(PageUp, false);
     assert_eq!(p.state.wall, WALLS.len() - 2);
     p.key(KeyW, false);
@@ -91,8 +91,8 @@ fn controller_navigation_and_background_switching_do_not_move_unrelated_values()
     assert_eq!(p.state.caption.value, 0.);
     assert_eq!(p.state.tint.value, 1.);
     assert_eq!(p.state.clarity.value, 1.);
-    assert!((p.state.rails[1].value.value - 0.74).abs() < 0.001);
-    assert_eq!(p.state.rails[0].value.value, 0.64);
+    assert!((p.state.rails[1].position() - 0.74).abs() < 0.001);
+    assert_eq!(p.state.rails[0].position(), 0.64);
 }
 
 #[test]

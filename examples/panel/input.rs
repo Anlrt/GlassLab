@@ -71,34 +71,6 @@ impl Action {
     }
 }
 
-pub(super) struct Rail {
-    pub value: Animated,
-    pub lift: Animated,
-    rest: f32,
-}
-impl Rail {
-    pub(super) fn new(value: f32) -> Self {
-        Self {
-            value: Animated::new(value, Spring::INTERACTIVE),
-            lift: Animated::new(0., Spring::SNAPPY),
-            rest: 0.,
-        }
-    }
-    fn set(&mut self, value: f32) {
-        self.value
-            .animate_to(value.clamp(0., 1.), Spring::INTERACTIVE);
-        self.rest = 0.32;
-    }
-    pub(super) fn step(&mut self, dt: f32, held: bool) -> bool {
-        self.rest = (self.rest - dt).max(0.);
-        self.lift.animate_to(
-            if held || self.rest > 0. { 1. } else { 0. },
-            Spring::new(0.28, 0.26),
-        );
-        self.lift.step(dt) | self.value.step(dt) | (self.rest > 0.)
-    }
-}
-
 fn toggle(value: &mut Animated) {
     value.animate_to(1. - value.target, Spring::new(0.34, 0.12));
 }
@@ -118,7 +90,7 @@ impl State {
         self.anchor = None;
         self.hint_time = 0.;
         for r in &mut self.rails {
-            r.rest = 0.;
+            r.dismiss();
         }
     }
     pub(super) fn notice(&mut self, message: &str) {
@@ -173,7 +145,7 @@ impl Panel {
         s.anchor = None;
         s.hover = None;
         for r in &mut s.rails {
-            r.rest = 0.;
+            r.dismiss();
         }
     }
 
@@ -220,9 +192,7 @@ impl Panel {
         self.state.anchor = None;
         if let Some(a) = self.state.held.take() {
             if let Some(i) = a.rail() {
-                // A click can start and end between two refreshes.
-                let r = &mut self.state.rails[i];
-                r.rest = if r.lift.value < 0.35 { 0.09 } else { 0. };
+                self.state.rails[i].release();
             } else if self.state.hover == Some(a) {
                 self.activate(a);
             }
@@ -231,7 +201,7 @@ impl Panel {
 
     fn adjust(&mut self, i: usize, delta: f32) {
         let rail = &mut self.state.rails[i];
-        rail.set(rail.value.target + delta);
+        rail.adjust(delta);
     }
 
     pub(super) fn wheel(&mut self, delta: f32) {

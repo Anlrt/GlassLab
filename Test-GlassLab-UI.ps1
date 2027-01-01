@@ -1,7 +1,7 @@
 # Windows PowerShell 5.1 and PowerShell 7. Run next to the Glass Lab executables.
 [CmdletBinding()]
-param([switch]$Quick, [switch]$Full, [switch]$Appearance)
-if (($Quick -and $Full) -or ($Appearance -and ($Quick -or $Full))) { throw 'Choose one of -Quick, -Full or -Appearance.' }
+param([switch]$Quick, [switch]$Full, [switch]$Appearance, [switch]$Panel)
+if (@($Quick,$Full,$Appearance,$Panel | Where-Object { $_ }).Count -gt 1) { throw 'Choose one of -Quick, -Full, -Appearance or -Panel.' }
 $ErrorActionPreference = 'Stop'
 $name = 'GlassLab-UI-{0}-{1}' -f (Get-Date -Format yyyyMMdd-HHmmss), [guid]::NewGuid().ToString('N').Substring(0,8)
 $folder = Join-Path $PSScriptRoot $name
@@ -25,7 +25,7 @@ function Invoke-GlassTool($Backend, $Tool, $Options) {
         $s.WorkingDirectory = $folder
         $s.Arguments = $Options
         $s.UseShellExecute = $false
-        $s.CreateNoWindow = $Options -notlike '--display-test *'
+        $s.CreateNoWindow = $Options -notmatch '^--(display-test|tab-replay) '
         $s.RedirectStandardOutput = $true
         $s.RedirectStandardError = $true
         $s.StandardOutputEncoding = [Text.Encoding]::UTF8
@@ -40,6 +40,10 @@ function Invoke-GlassTool($Backend, $Tool, $Options) {
             throw 'Timeout'
         }
         if ($p.ExitCode -ne 0) {
+            if ($Tool -eq 'GlassPanel' -and $Options -like '--benchmark *') {
+                if ($stderr.Result -match 'GPU encoder timestamps unavailable') { return 'timestamps-unavailable' }
+                if ($stderr.Result -match 'No suitable graphics adapter|NotFound\s*\{') { return 'no-adapter' }
+            }
             if ($Tool -eq 'GlassControlStress' -and !$Options -and !$stdout.Result -and
                 $stderr.Result -match 'No suitable graphics adapter|NotFound\s*\{') {
                 return $null
@@ -79,6 +83,57 @@ function Save-CheckCsv($File, $Data) {
 function Add-Preview($Relative) {
     if ([IO.FileInfo]::new((Join-Path $folder $Relative)).Length -lt 100) { throw 'Missing image' }
     $files.Add($Relative)
+}
+
+function Invoke-PanelCheck($Backend) {
+    $report = "$Backend-panel.csv"
+    $result = Invoke-GlassTool $Backend 'GlassPanel' "--benchmark $report"
+    if ($result -eq 'no-adapter') {
+        Write-CheckStatus "$Backend SKIPPED unavailable adapter"
+        return $false
+    }
+    if ($result -eq 'timestamps-unavailable') {
+        Write-CheckStatus "$Backend GPU encoder timestamps unavailable. Running the window replay only."
+    } else {
+        $rows = @(Import-Csv -Encoding UTF8 -LiteralPath (Join-Path $folder $report))
+        if ($rows.Count -ne 10) { throw 'Missing panel timings' }
+        if ($rows[0].adapter -match 'Basic Render Driver|llvmpipe|SwiftShader') {
+            Write-CheckStatus "$Backend SKIPPED software adapter"
+            return $false
+        }
+        $cases = 'opening','closing','tab-8hz','volume-drag','forced-static'
+        for ($i = 0; $i -lt $rows.Count; $i++) {
+            $row = $rows[$i]
+            $size = if ($i -lt 5) { '1920x1080' } else { '3840x2160' }
+            $count = if ($row.scene -eq 'opening') { 60 } else { 120 }
+            if ($row.backend -ne $Backend -or !$row.adapter -or $row.adapter -ne $rows[0].adapter -or
+                "$($row.width)x$($row.height)" -ne $size -or $row.scene -ne $cases[$i % 5] -or
+                $row.samples -ne $count -or $row.median_gpu_ms -notmatch '^\d+\.\d+$' -or
+                $row.p95_gpu_ms -notmatch '^\d+\.\d+$') { throw 'Invalid panel timings' }
+        }
+        $files.Add($report)
+        Write-CheckStatus "$Backend offscreen OK. Forced static measures repeated draws, not idle."
+    }
+    $log = "$Backend-tab-replay.csv"
+    $null = Invoke-GlassTool $Backend 'GlassPanel' "--tab-replay $log"
+    $frames = @(Import-Csv -Encoding UTF8 -LiteralPath (Join-Path $folder $log))
+    $taps = 0
+    $rest = 0
+    foreach ($frame in $frames) {
+        if ($frame.backend -ne $Backend -or $frame.phase -notin 'warm','tap','rest' -or
+            $frame.width -notmatch '^[1-9]\d*$' -or $frame.height -notmatch '^[1-9]\d*$' -or
+            $frame.presses -notmatch '^(\d|[12]\d|3[0-2])$') { throw 'Invalid replay frame' }
+        foreach ($field in 'elapsed_ms','acquire_ms','encode_submit_ms','present_ms','interval_ms') {
+            if ($frame.$field -notmatch '^\d+\.\d+$') { throw 'Invalid replay timing' }
+        }
+        if ($frame.phase -eq 'tap') { $taps++ }
+        if ($frame.phase -eq 'rest') { $rest++ }
+    }
+    # A fully settled window may have no frames at all in the rest phase.
+    if (!$taps -or $frames[-1].presses -ne '32') { throw 'Incomplete replay' }
+    $files.Add($log)
+    Write-CheckStatus "$Backend window OK $($frames[0].width)x$($frames[0].height) presses=32 tap_frames=$taps rest_frames=$rest last_frame_ms=$($frames[-1].elapsed_ms)"
+    return $true
 }
 
 # Run only when requested. A new process per preset separates setup, the
@@ -159,19 +214,26 @@ function Invoke-AppearanceCheck($Backend) {
 
 try {
     [void](New-Item -ItemType Directory -Path $folder)
-    $version = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $PSScriptRoot 'GlassLab.exe')).ProductVersion
+    $binary = if ($Panel) { 'GlassPanel.exe' } else { 'GlassLab.exe' }
+    $version = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $PSScriptRoot $binary)).ProductVersion
     if ($version -notmatch '^[0-9.]+$') { $version = 'unknown' }
-    Write-CheckStatus "Glass Lab $version quick=$Quick full=$Full appearance=$Appearance"
+    Write-CheckStatus "Glass Lab $version quick=$Quick full=$Full appearance=$Appearance panel=$Panel"
     if ($Full) { Write-Host 'Keep the display active during each 48-second fullscreen session. Esc ends that session.' }
     $backends = @()
-    if ($Appearance) {
-        Write-CheckStatus 'Offscreen only. Presentation is recorded separately with -Full.'
+    if ($Appearance -or $Panel) {
+        if ($Panel) {
+            Write-CheckStatus 'Keep the panel window visible for each 7-second replay. Do not resize or minimize it.'
+        } else {
+            Write-CheckStatus 'Offscreen only. Presentation is recorded separately with -Full.'
+        }
         foreach ($api in 'dx12','vulkan') {
             try {
-                if (Invoke-AppearanceCheck $api) { $backends += $api }
+                $ok = if ($Panel) { Invoke-PanelCheck $api } else { Invoke-AppearanceCheck $api }
+                if ($ok) { $backends += $api }
             } catch {
                 $failed = $true
-                Write-CheckStatus "$api appearance FAILED at line $($_.InvocationInfo.ScriptLineNumber)"
+                $mode = if ($Panel) { 'panel' } else { 'appearance' }
+                Write-CheckStatus "$api $mode FAILED at line $($_.InvocationInfo.ScriptLineNumber)"
             }
         }
         if (!$backends.Count) { $failed = $true; Write-CheckStatus 'No usable hardware backend' }

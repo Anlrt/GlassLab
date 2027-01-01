@@ -183,6 +183,7 @@ macro_rules! control_input {
 
 mod button;
 mod menu;
+mod panel;
 mod segmented;
 mod slider;
 mod surface;
@@ -190,6 +191,7 @@ mod switch;
 mod tile;
 pub use button::{GlassButton, GlassPanel};
 pub use menu::{GlassMenu, MenuMarker};
+pub use panel::{PanelPart, PanelRail, PanelStyle};
 pub use segmented::{SegmentTrack, SegmentedControl};
 pub use slider::{GlassSlider, Slider, SliderControl};
 pub use surface::Surface;

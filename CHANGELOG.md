@@ -2,7 +2,14 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.6.12 · Unreleased
+## 0.6.13 · Unreleased
+
+- Moved the Control Panel presets and raised slider into [PanelStyle, PanelPart and PanelRail](docs/materials.md#control-panel-presets). GlassPanel now uses them for tiles, header buttons, media and adjustment rows. Optical Study keeps its own defaults.
+- Skip settled UI controls between builds and reuse valid blur levels when a lens shrinks. Repaint clear rims when a neighbouring surface changes the filter for the whole layer.
+- Share the mixer's animated extent and test fusion handoffs, tint boundaries, resize and reduced motion.
+- Added `Test-GlassLab-Panel.cmd` for the short hardware check. [Five paired runs](docs/panel-0613.md) include the slower 4K DX12 opening and Tab tail timings.
+
+## 0.6.12
 
 - Paced the Panel, Controls, Home and Study windows with FIFO. GlassPanel now ignores redundant pointer motion and key repeats, preserves the visible rebound without presenting the hidden spring tail, and releases the overlay after a second closed.
 - Reused the blur pyramid when a dimmer moves glass between layers. On small targets the renderer repaints changed ink and the glass beneath it locally. At high resolutions it can restore a clean intermediate tile under a moving lens.

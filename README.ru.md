@@ -27,7 +27,9 @@ Glass Lab — рендерер стекла в реальном времени �
 
 ## Control Panel
 
-[Замеры DX12 и Vulkan](docs/panel-performance.md) · [Как повторить быстрые нажатия Tab и сравнить кадры](GUIDE.md#control-panel)
+Повторить панель в своём приложении помогут [PanelStyle и PanelRail](docs/materials.ru.md#стили-пункта-управления). В сборке Windows есть короткая [проверка производительности](GUIDE.md#control-panel) через `Test-GlassLab-Panel.cmd`.
+
+[Замеры DX12 и Vulkan для 0.6.13](docs/panel-0613.md) · [Как повторить быстрые нажатия Tab и сравнить кадры](GUIDE.md#control-panel)
 
 Запустите `dist\GlassPanel.exe` или выполните `cargo run --release --example panel`. В [интерактивной сцене](examples/panel.rs) можно сравнить стекло Projected на пяти фонах или перетащить в окно свой файл PNG или JPEG. **Tab** открывает и скрывает панель, **W** меняет обои, **M** переключает матовое и прозрачное стекло, **T** добавляет рубиновый оттенок. Перетащите панель за заголовок и нажмите **R**, чтобы вернуть её на место.
 

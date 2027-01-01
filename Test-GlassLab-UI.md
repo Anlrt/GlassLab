@@ -17,6 +17,14 @@ $run = '.\GlassLab-UI-<run-name>'
 
 The comparison command returns 1 when a metric crosses both tolerance thresholds. A warning here compares two APIs in the same build. Use matching APIs across two build folders for a version comparison.
 
+## Control Panel
+
+Run `Test-GlassLab-Panel.cmd` or `.\Test-GlassLab-UI.ps1 -Panel`. Keep the window visible during each seven-second replay. The test uses simulated actions inside GlassPanel and leaves display settings alone.
+
+- `*-panel.csv` contains GPU timings for five scenarios at 1920 × 1080 and 3840 × 2160. The forced static case deliberately repeats identical frames. Adapters without timestamp support can still run the window replay.
+- `*-tab-replay.csv` records frames submitted by the application at the reported window size. The four-second tap phase reverses the animation 32 times. The final two seconds include settling and idle time. Check the last frame time in `status.txt`. A quiet tail has no rows. The log cannot establish physical scanout times, CPU wakeups or energy use.
+- For a TV check, also try the ordinary Panel window. Use **W**, **M** and **T** over bright and dark artwork. Check the Wi-Fi status, artist, rail labels and controller focus from your normal viewing distance. Record the display mode separately. For the full-screen Lab presentation test use `Test-GlassLab-Full.cmd`.
+
 ## Appearance comparison
 
 Run `Test-GlassLab-Appearance.cmd` or `.\Test-GlassLab-UI.ps1 -Appearance` after extracting the Windows package. This opt-in test runs offline, without opening a fullscreen window or changing the display mode. It is separate from the default, quick and full checks.

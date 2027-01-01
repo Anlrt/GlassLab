@@ -27,7 +27,9 @@ The app prefers hardware DirectX 12. To try Vulkan, set `$env:WGPU_BACKEND = 'vu
 
 ## Control Panel
 
-[GPU timings and the Tab replay](docs/panel-performance.md) cover DX12 and Vulkan, with commands for measuring the window and comparing rendered frames.
+Use [PanelStyle and PanelRail](docs/materials.md#control-panel-presets) to reproduce the panel in your own composition. Run `Test-GlassLab-Panel.cmd` in the Windows build for a short [hardware check](Test-GlassLab-UI.md#control-panel).
+
+[0.6.13 timing and image checks](docs/panel-0613.md) · [Tab replay and capture commands](docs/panel-performance.md)
 
 Open `dist\GlassPanel.exe` or run `cargo run --release --example panel`. This [interactive scene](examples/panel.rs) uses Projected glass over five wallpapers or a local PNG/JPEG dropped into the window. **Tab** reveals or hides the tiles, **W** changes the wallpaper, **M** switches between frosted and clear glass, and **T** toggles a ruby tint. Drag the title to compare backgrounds and press **R** to restore the position.
 

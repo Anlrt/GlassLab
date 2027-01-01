@@ -35,6 +35,44 @@ let action = GlassButton::new("Details")
 - Projected and Enhanced use `material.finish` to shape the transition from the edge to full frost, transfer local colour and control opposing highlights. Set `edge_frost` to a fraction and `transition` to a distance in points. `bleed` mixes in brighter colour from outside over this distance. `key` and `fill` scale the two lights. Positive `adaptation` attenuates bright areas under light ink. Negative values lift dark areas under dark ink. This is a local luminance response. The host still chooses the foreground and verifies contrast. Classic ignores the finish.
 - When migrating exhaustive match arms, include both new shapes. For existing full material literals, add `finish: Default::default()` or inherit `..Material::clear()`. The saved Lab profile format is unchanged.
 
+## Control Panel presets
+
+Use `PanelStyle::default()` for light ink on dimmed artwork. This style is local to the screen. Optical Study and general-purpose controls keep their own materials. [GlassPanel](../examples/panel/scene.rs) uses the same public recipes with custom icons, choreography, navigation and input capture.
+
+| PanelPart | Shape in points | Frost | Specular | Tint opacity at full strength |
+| --- | --- | ---: | ---: | ---: |
+| Header, Tile | Capsule | 8 | 0.42 | 0.17 |
+| Media | Rounded 40 | 11 | 0.30 | 0.43 |
+| Rail | Rounded 32 | 11 | 0.30 | 0.17 |
+
+```rust
+use glass_lab::{
+    controls::{PanelPart, PanelRail, PanelStyle},
+    optics::Rect,
+    view::{Composition, Ink},
+};
+
+let style = PanelStyle::default().clarity(0.25).tint(0xe20632, 0.6);
+let mut volume = PanelRail::new(0.65);
+volume.adjust(0.04);
+volume.step(1. / 60., false);
+
+let mut frame = Composition::new((640, 360), 1.);
+let mut root = frame.root();
+let track = Rect::new(47., 150., 220., 10.);
+root.glass(style.button(PanelPart::Tile, "").surface(Rect::new(24., 16., 82., 82.)));
+root.glass(style.panel(PanelPart::Rail).surface(Rect::new(24., 114., 266., 82.)));
+root.content(|c| volume.paint_track(c, track, Ink(0xffffff, 1.)));
+if let Some(thumb) = volume.lens(track) {
+    root.glass(thumb);
+}
+```
+
+- Choose `clarity` (0 to 1) from frosted to clear and `tint(rgb, amount)` from neutral to coloured. Pass a single fraction to each setting. Use `adaptation(0.72)` on unfamiliar photos. The default is 0.23. The host decides how strongly to dim the wallpaper.
+- Use `style.reveal(progress)` per tile. Skip invisible parts. Use `part.shape(scale)` for the animated contour and `part.shape(1.)` for stable input. To customize a single tile, edit the copy returned by `style.material(part)` and pass it to the returned button or panel through `.material(m)`. The renderer still applies accessibility preferences.
+- Keep the rail across frames. Use `sync` for model changes, `set` for a drag, `adjust` for a relative step, `release` on pointer up and `dismiss` on capture loss. Values update live. Step with elapsed seconds and the capture flag. Draw the final step even if it returns false. Use `revealed_lens(track, progress)` during entry. Override the returned glass with `.material(m)` when needed.
+- Batch backing sheets, then paint all text and tracks, then submit lifted lenses. Only editing requires the extra optical layer. For keyed button interaction, retain the button or use `Node::new`. The short example above only extracts its surface. `PanelRail` is an explicit control with host-owned events. For a slider driven by `Ui`, use `GlassSlider`.
+
 ## Steering the reflection
 
 ```rust

@@ -2,7 +2,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use glass_lab::{
-    optics::{Animated, Color, Glass, Material, Rect, Refraction, Shape, Spring, Vec2},
+    controls::{PanelPart, PanelRail, PanelStyle},
+    optics::{Animated, Glass, Rect, Spring, Vec2},
     view::{self, Canvas, Capture, Composition, Drawing, Gpu, Ink, Size, Studio},
 };
 use std::{io, path::PathBuf};
@@ -22,7 +23,7 @@ mod tests;
 #[path = "panel/window.rs"]
 mod window;
 
-use input::{Action, Rail};
+use input::Action;
 
 const SIZE: Size = (1600, 900);
 const WALLS: &[(u32, &str)] = &[
@@ -68,7 +69,7 @@ struct State {
     focus: Option<Action>,
     held: Option<Action>,
     emphasis: [Animated; Action::ALL.len()],
-    rails: [Rail; 2],
+    rails: [PanelRail; 2],
     wifi: Animated,
     bluetooth: Animated,
     broadcast: Animated,
@@ -96,7 +97,7 @@ impl Default for State {
             focus: None,
             held: None,
             emphasis: [off; Action::ALL.len()],
-            rails: [Rail::new(0.64), Rail::new(0.78)],
+            rails: [PanelRail::new(0.64), PanelRail::new(0.78)],
             wifi: on,
             bluetooth: on,
             broadcast: off,

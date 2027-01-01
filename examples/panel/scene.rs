@@ -88,7 +88,7 @@ impl Layout {
                 return None;
             }
             let r = if a == Wall { wall_rect(s) } else { rest(a) };
-            if !Glass::new(r).shape(shape(a, 1.)).contains(p) {
+            if !Glass::new(r).shape(part(a).shape(1.)).contains(p) {
                 return None;
             }
             if a == Play && p.y > r.y + 119. {
@@ -137,11 +137,12 @@ fn rest(a: Action) -> Rect {
         Sound => Rect::new(0., HEADER + 4. * STEP, WIDTH, TILE),
     }
 }
-fn shape(a: Action, scale: f32) -> Shape {
+fn part(a: Action) -> PanelPart {
     match a {
-        Play => Shape::Rounded(40. * scale),
-        Sound | Display => Shape::Rounded(32. * scale),
-        _ => Shape::Capsule,
+        Wall | Toggle => PanelPart::Header,
+        Play | Previous | Next => PanelPart::Media,
+        Display | Sound => PanelPart::Rail,
+        _ => PanelPart::Tile,
     }
 }
 
@@ -152,38 +153,6 @@ fn mix(a: u32, b: u32, t: f32) -> u32 {
         ((x + (y - x) * t.clamp(0., 1.)).round() as u32) << shift
     };
     ch(16) | ch(8) | ch(0)
-}
-
-// Fading refraction, shadow, tint and blur together gives a neutral sheet at
-// zero without allocating an offscreen group just to change its opacity.
-fn tile(s: &State, a: Action, amount: f32) -> Material {
-    let clear = s.clarity.value.clamp(0., 1.);
-    let tint = s.tint.value.clamp(0., 1.);
-    let large = matches!(a, Play | Display | Sound);
-    let mut m = Material::clear().refractions(
-        Refraction::new((9. + 6. * clear) * amount, 4.6),
-        Refraction::new((20. + 3. * clear) * amount, 4.5),
-    );
-    m.refraction = 0.76 * amount;
-    m.dispersion = 0.046;
-    m.frost = (if large { 11. } else { 8. }) * (1. - clear) * amount;
-    m.specular = (if large { 0.30 } else { 0.42 }) * amount;
-    m.dim = 0.012 * amount;
-    m.finish.transition = 7.5;
-    m.finish.adaptation = (if WALLS[s.wall].0 == 3 { 0.72 } else { 0.23 }) * amount;
-    m.finish.edge_frost = 0.04;
-    m.finish.bleed = 0.034 * amount;
-    m.finish.key = 1.24;
-    m.finish.fill = 0.43;
-    m.shadow.offset_y = 5.;
-    m.shadow.blur = 9.;
-    m.shadow.opacity = 0.044 * amount;
-    let colored = if a == Play { 0.43 } else { 0.17 };
-    let glaze = 0.012 - 0.007 * clear;
-    m.tinted(Color::hex(WHITE).with_alpha(amount * glaze)).mix(
-        m.tinted(Color::hex(0xe20632).with_alpha(amount * colored)),
-        tint,
-    )
 }
 
 struct Tile {
@@ -257,7 +226,11 @@ impl Tile {
         let hot = s.emphasis[a as usize].value.max(0.);
         let fill = selected.max(0.04 * hot).max(self.select);
         if fill > 0. {
-            c.fill_shape(self.rect, shape(a, k), Ink(WHITE, opacity * fill.min(1.)));
+            c.fill_shape(
+                self.rect,
+                part(a).shape(k),
+                Ink(WHITE, opacity * fill.min(1.)),
+            );
         }
         let fg = mix(WHITE, INK, self.select);
         let ink = Ink(fg, opacity);
@@ -333,7 +306,6 @@ impl Tile {
             Display | Sound => {
                 let sound = a == Sound;
                 let rail = &s.rails[usize::from(sound)];
-                let v = rail.value.value.clamp(0., 1.);
                 self.label(
                     c,
                     if sound { "Звук" } else { "Яркость" },
@@ -348,20 +320,7 @@ impl Tile {
                 } {
                     icon(c, glyph, self.at(x, 54.), size * k, ink);
                 }
-                let pos = self.at(PAD, 54.);
-                let h = 10. * k;
-                c.fill(
-                    Rect::new(pos.x, pos.y - h * 0.5, TRACK * k, h),
-                    h * 0.5,
-                    Ink(fg, opacity * 0.126),
-                );
-                if v > 0. {
-                    c.fill(
-                        Rect::new(pos.x, pos.y - h * 0.5, TRACK * k * v, h),
-                        h * 0.5,
-                        Ink(fg, opacity * 0.94),
-                    );
-                }
+                rail.paint_track(c, self.track(), ink);
             }
             _ => {
                 let (glyph, accent) = match a {
@@ -400,33 +359,10 @@ impl Tile {
         }
     }
 
-    fn lens(&self, rail: &Rail) -> Option<Glass> {
-        let rise = rail.lift.value * self.alpha;
-        if rise < 0.01 {
-            return None;
-        }
-        let v = rail.value.value.clamp(0., 1.);
-        let span = Vec2::new(10. + 39. * rise, 10. + 19. * rise);
-        let center = self.at(PAD + span.x * 0.5 + (TRACK - span.x) * v, 54.);
-        let mut m = Material::clear().refractions(
-            Refraction::new(12. * rise, 3.),
-            Refraction::new(1.2 * rise, 2.4),
-        );
-        m.refraction = 0.96 * rise;
-        m.dispersion = 0.075;
-        m.specular = rise;
-        m.finish.key = 1.8;
-        m.finish.fill = 1.65;
-        m.shadow.offset_y = 4.;
-        m.shadow.blur = 5.;
-        m.shadow.opacity = 0.24 * rise;
-        let speed = rail.value.velocity.clamp(-4., 4.);
-        Some(
-            Glass::new(Rect::centered(center, span * self.scale))
-                .material(m)
-                .deform(Vec2::new(0.018 * speed.abs(), 0.))
-                .flow(Vec2::new(-0.034 * speed, 0.)),
-        )
+    fn track(&self) -> Rect {
+        let start = self.at(PAD, 54.);
+        let h = 10. * self.scale;
+        Rect::new(start.x, start.y - h * 0.5, TRACK * self.scale, h)
     }
 }
 
@@ -480,7 +416,7 @@ fn cover(c: &mut Canvas, t: &Tile, index: usize) {
 pub(super) fn draw(frame: &mut Composition, s: &State, l: Layout) {
     let mut root = frame.root();
     let open = s.open.value.clamp(0., 1.);
-    let shade = (0.26 + 0.39 * (1. - s.rails[0].value.value) + 0.18 * s.quiet.value) * open;
+    let shade = (0.26 + 0.39 * (1. - s.rails[0].position()) + 0.18 * s.quiet.value) * open;
     if shade > 0. {
         root.content(|c| {
             c.fill(
@@ -491,14 +427,20 @@ pub(super) fn draw(frame: &mut Composition, s: &State, l: Layout) {
         });
     }
     root.group(l.origin, |ui| {
+        let style = PanelStyle::default()
+            .clarity(s.clarity.value)
+            .tint(0xe20632, s.tint.value)
+            .adaptation(if WALLS[s.wall].0 == 3 { 0.72 } else { 0.23 });
         let tiles = TILES.map(|a| Tile::new(a, s));
         for t in &tiles {
             if t.alpha > 0.001 {
-                ui.glass(
-                    Glass::new(t.rect)
-                        .shape(shape(t.action, t.scale))
-                        .material(tile(s, t.action, t.alpha)),
-                );
+                let part = part(t.action);
+                let style = style.reveal(t.alpha);
+                let surface = match part {
+                    PanelPart::Header | PanelPart::Tile => style.button(part, "").surface(t.rect),
+                    _ => style.panel(part).shape(part.shape(t.scale)).surface(t.rect),
+                };
+                ui.glass(surface);
             }
         }
         ui.content(|c| {
@@ -556,7 +498,7 @@ pub(super) fn draw(frame: &mut Composition, s: &State, l: Layout) {
         });
         for t in &tiles {
             if let Some(i) = t.action.rail()
-                && let Some(lens) = t.lens(&s.rails[i])
+                && let Some(lens) = s.rails[i].revealed_lens(t.track(), t.alpha)
             {
                 ui.glass(lens);
             }
