@@ -173,6 +173,41 @@ fn moving_ink_under_a_lens_matches_a_cold_repaint() -> io::Result<()> {
 
 #[test]
 #[ignore = "requires a graphics adapter and Windows fonts"]
+fn retained_clear_rim_tracks_the_last_frosted_peer() -> io::Result<()> {
+    let gpu = Gpu::new(&view::instance(), None)?;
+    let mut cached = Studio::new(&gpu.device, view::RGBA);
+    let mut reference = Studio::new(&gpu.device, view::RGBA);
+    let size = (613, 375);
+    let a = Capture::new(&gpu, size);
+    let b = Capture::new(&gpu, size);
+    for frost in [0., 8., 0.] {
+        let mut frame = Drawing::new(size, 1., 2);
+        // The distant peer changes the filter used by the entire base pass.
+        // The unchanged left lens sits outside its damage rectangle.
+        frame.scene.add(Glass::new(Rect::new(72., 64., 156., 156.)));
+        frame.scene.add(
+            Glass::new(Rect::new(440., 74., 98., 98.)).material(Material {
+                frost,
+                ..Material::clear()
+            }),
+        );
+        // Force a retained base image under a separate overlay.
+        frame
+            .accents
+            .add(Glass::new(Rect::new(340., 288., 50., 50.)));
+        cached.draw(&gpu, a.target(), &frame);
+        reference.release_targets();
+        reference.draw(&gpu, b.target(), &frame);
+        assert!(
+            a.read(&gpu)? == b.read(&gpu)?,
+            "stale clear rim when peer frost changed to {frost}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and Windows fonts"]
 fn retained_pixels_match_full_repaint_after_edits() -> io::Result<()> {
     let gpu = Gpu::new(&view::instance(), None)?;
     let mut cached = Studio::new(&gpu.device, view::RGBA);

@@ -4,6 +4,8 @@
 mod form;
 pub use form::{Fields, Form, Slot};
 #[cfg(test)]
+mod idle_tests;
+#[cfg(test)]
 mod tests;
 mod widget;
 use crate::{
@@ -47,6 +49,7 @@ pub struct Node<'a, K = Key> {
     widget: Widget<'a>,
     enabled: bool,
     input: bool,
+    queued: bool,
     scope: Option<K>,
     neighbors: [Option<K>; 6],
     z: i32,
@@ -60,6 +63,7 @@ impl<'a, K: Copy> Node<'a, K> {
             enabled: widget.enabled(),
             widget,
             input: true,
+            queued: true,
             scope: None,
             neighbors: [None; 6],
             z: 0,
@@ -125,6 +129,8 @@ pub struct Ui<'a, K = Key> {
     index: HashMap<K, usize>,
     router: Router<K>,
     changes: Vec<Change<K>>,
+    // Rebuilt on declaration, then compacted in place as springs settle.
+    active: Vec<usize>,
     routed: bool,
     dirty: bool,
 }
@@ -135,6 +141,7 @@ impl<K> Default for Ui<'_, K> {
             index: HashMap::new(),
             router: Router::default(),
             changes: Vec::new(),
+            active: Vec::new(),
             routed: false,
             dirty: false,
         }
@@ -181,6 +188,7 @@ impl<'a, K: Copy + Eq + Hash> Ui<'a, K> {
         }
         self.cancel_at(i);
         self.nodes[i].widget.set_value(value);
+        self.wake(i);
         self.dirty = true;
         if matches!(self.nodes[i].widget, Widget::Menu(_)) {
             if self.router.focused() == Some(key) {
@@ -231,6 +239,7 @@ impl<'a, K: Copy + Eq + Hash> Ui<'a, K> {
         prev.neighbors = node.neighbors;
         prev.enabled = node.enabled;
         prev.input = node.input;
+        prev.queued = true;
         prev.z = node.z;
         prev.widget.configure(prev.enabled, reduced);
         if reset_input && self.router.focused() == Some(key) && prev.available() {
@@ -250,6 +259,10 @@ impl<'a, K: Copy + Eq + Hash> Ui<'a, K> {
             self.index.remove(&self.nodes[i].key);
         }
         self.nodes.truncate(count);
+        // A reflow can move retained nodes to different indices or change
+        // the size of a held thumb. Check every declaration once.
+        self.active.clear();
+        self.active.extend(0..count);
         self.dirty = true;
         if self.routed {
             self.refresh();
@@ -269,7 +282,15 @@ impl<'a, K: Copy + Eq + Hash> Ui<'a, K> {
         let events = self.router.update(targets);
         self.deliver(events);
     }
+    fn wake(&mut self, i: usize) {
+        if !self.nodes[i].queued {
+            self.nodes[i].queued = true;
+            self.active.push(i);
+        }
+    }
     fn dispatch(&mut self, i: usize, e: Event) {
+        // Press, hover and focus can start motion without emitting a change.
+        self.wake(i);
         let node = &mut self.nodes[i];
         if let Some((phase, value)) = node.widget.event(node.rect, e) {
             self.changes.push(Change {
@@ -292,6 +313,7 @@ impl<'a, K: Copy + Eq + Hash> Ui<'a, K> {
     pub fn settle(&mut self, key: K) {
         if let Some(&i) = self.index.get(&key) {
             self.nodes[i].widget.settle();
+            self.wake(i);
             self.dirty = true;
         }
     }
@@ -362,14 +384,30 @@ impl<'a, K: Copy + Eq + Hash> Ui<'a, K> {
         self.changes.drain(..)
     }
     /// Advance once and paint the final frame even when this returns false.
-    /// Only rebuild moving hit geometry when a host actually uses routing.
+    /// With positive elapsed time only controls touched since the last frame
+    /// or still in motion are visited after the first step of a build.
     pub fn step(&mut self, dt: f32) -> bool {
-        let mut moving = false;
-        for n in &mut self.nodes {
-            moving |= n.widget.step(n.rect, dt);
+        if !dt.is_finite() || dt <= 0. {
+            // A probe may report a held, settled lens as active or miss
+            // a new focus response. Never use it to retire queued work.
+            let mut moving = false;
+            for n in &mut self.nodes {
+                moving |= n.widget.step(n.rect, dt);
+            }
+            self.dirty |= !self.active.is_empty();
+            return moving;
         }
-        self.dirty = true;
-        moving
+        self.active.retain(|&i| {
+            let n = &mut self.nodes[i];
+            // Even the last step can move an overhanging hit target.
+            self.dirty |= matches!(
+                n.widget,
+                Widget::Switch(_) | Widget::Slider(_) | Widget::Lens(_) | Widget::Segments(_)
+            );
+            n.queued = n.widget.step(n.rect, dt);
+            n.queued
+        });
+        !self.active.is_empty()
     }
 }
 

@@ -25,6 +25,8 @@ pub(super) struct Frost {
     scale: BackdropScale,
 }
 
+type Region = Option<[u32; 4]>;
+
 struct Chain {
     source: TextureView,
     size: Size,
@@ -32,7 +34,19 @@ struct Chain {
     steps: Vec<(BindGroup, TextureView)>,
     // Consecutive levels built for the current pixels of the source.
     valid: usize,
-    regions: [Option<[u32; 4]>; 8],
+    regions: [Region; 8],
+}
+
+// None denotes a full mip. Keep the *drawn* footprint on cache hits, so a
+// shrink followed by a small expansion does not discard still-valid texels.
+fn covers(have: Region, want: Region) -> bool {
+    match (have, want) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some([x, y, w, h]), Some([u, v, a, b])) => {
+            x <= u && y <= v && u + a <= x + w && v + b <= y + h
+        }
+    }
 }
 
 pub(super) struct Filter {
@@ -45,12 +59,7 @@ pub(super) struct Filter {
 // Work backwards. The cubic reconstruction can touch two neighbours and
 // the downsample can touch three. Each finer level must cover the entire
 // requested rectangle of the coarser one, even across odd-sized reductions.
-fn regions(
-    size: Size,
-    scale: BackdropScale,
-    levels: usize,
-    rays: Option<[f32; 4]>,
-) -> [Option<[u32; 4]>; 8] {
+fn regions(size: Size, scale: BackdropScale, levels: usize, rays: Option<[f32; 4]>) -> [Region; 8] {
     let mut result = [None; 8];
     let Some([x, y, right, bottom]) = rays else {
         return result;
@@ -273,12 +282,17 @@ impl Frost {
         let chain = self.cache.as_mut().expect("frost chain allocated");
         let needed = levels_needed(filter.max_frost, self.scale).min(chain.steps.len());
         let bounds = regions(size, self.scale, needed, filter.rays);
-        if bounds != chain.regions {
-            chain.regions = bounds;
-            chain.valid = 0;
+        // regions() includes the finer taps of each coarser level. A valid
+        // prefix can feed the first missing pass. Its clear invalidates any
+        // remaining levels outside the new request.
+        if let Some(first) =
+            (0..chain.valid.min(needed)).find(|&level| !covers(chain.regions[level], bounds[level]))
+        {
+            chain.valid = first;
         }
         let generated = chain.valid < needed;
         if generated {
+            chain.regions[chain.valid..needed].copy_from_slice(&bounds[chain.valid..needed]);
             for (level, (group, output)) in chain
                 .steps
                 .iter()
@@ -330,6 +344,45 @@ fn levels_needed(frost: f32, scale: BackdropScale) -> usize {
 mod tests {
     use super::*;
     use BackdropScale::{Half, Quarter};
+
+    #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn a_shrinking_lens_reuses_frost_until_a_ray_or_source_changes() -> std::io::Result<()> {
+        use crate::view::{Gpu, instance, texture};
+        let gpu = Gpu::new(&instance(), None)?;
+        let size = (1279, 719);
+        let src = texture(&gpu.device, size, RGBA, TextureUsages::TEXTURE_BINDING);
+        let mut frost = Frost::new(&gpu.device);
+        for scale in [Half, Quarter] {
+            frost.set_scale(scale);
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            let wide = Some([310., 180., 860., 540.]);
+            let small = Some([433., 220., 710., 425.]);
+            let shift = Some([100., 160., 890., 580.]);
+            let mut rebuild = |rays, max_frost, dirty| {
+                frost
+                    .prepare(
+                        &gpu.device,
+                        &mut encoder,
+                        &src.view,
+                        size,
+                        dirty,
+                        Filter { max_frost, rays },
+                    )
+                    .1
+            };
+            assert!(rebuild(wide, 11., true));
+            assert!(!rebuild(small, 4., false));
+            assert!(!rebuild(wide, 11., false));
+            assert!(rebuild(shift, 11., false));
+            assert!(rebuild(None, 11., false));
+            assert!(!rebuild(small, 11., false));
+            assert!(rebuild(small, 11., true));
+            assert!(rebuild(wide, 11., false));
+            gpu.queue.submit([encoder.finish()]);
+        }
+        Ok(())
+    }
 
     #[test]
     fn cropped_mips_cover_finer_taps_even_at_odd_sizes() {

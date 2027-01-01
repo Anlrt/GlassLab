@@ -600,20 +600,6 @@ impl Renderer {
             } => (false, tile, patch, true, frost, damage),
         };
         let source = frame.content; // Full-sized even when rendering a tile.
-        let clip = if damage.is_some() {
-            damage
-        } else if retained
-            && !frame.content_changed
-            && self.last_viewport.is_some_and(|v| v[2] == scale)
-        {
-            let area = self.batch.damage(&self.previous, frame.size)?;
-            // A full pass avoids the load when most of the layer changed.
-            (u64::from(area[2]) * u64::from(area[3]) * 4
-                < u64::from(frame.size.0) * u64::from(frame.size.1) * 3)
-                .then_some(area)
-        } else {
-            None
-        };
         // Even a clear lens normally needs the downsampled backdrop at its
         // rim. Solid sheets and outline-only overlays never sample it.
         let sharp = self.batch.opaque
@@ -624,6 +610,24 @@ impl Renderer {
             (true, _) => 1.,
             (_, super::BackdropScale::Half) => 0.,
             (_, super::BackdropScale::Quarter) => -1.,
+        };
+        // The last frosted peer switches the rim filter for the whole pass,
+        // including clear lenses outside that peer's damage rectangle.
+        let clip = if damage.is_some() {
+            damage
+        } else if retained
+            && !frame.content_changed
+            && self
+                .last_viewport
+                .is_some_and(|v| v[2] == scale && v[3] == backdrop)
+        {
+            let area = self.batch.damage(&self.previous, frame.size)?;
+            // A full pass avoids the load when most of the layer changed.
+            (u64::from(area[2]) * u64::from(area[3]) * 4
+                < u64::from(frame.size.0) * u64::from(frame.size.1) * 3)
+                .then_some(area)
+        } else {
+            None
         };
         let blurred = if sharp {
             if !overlay {
