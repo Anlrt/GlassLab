@@ -15,6 +15,7 @@ mod cells;
 pub use cells::Cells;
 
 use crate::{
+    layout::{DuplicateKey, checked_index},
     optics::{Animated, Rect, Spring, Vec2},
     routing::Direction,
 };
@@ -114,16 +115,28 @@ fn inside(rect: Rect, p: Vec2) -> bool {
 }
 
 impl<K: Copy + Eq + Hash> Collection<K> {
+    /// Validate model IDs before replacing the data. A duplicate reports both
+    /// input indices and leaves selection, scroll and pending gestures intact.
+    pub fn try_set_items(
+        &mut self,
+        keys: impl IntoIterator<Item = K>,
+    ) -> Result<(), DuplicateKey<K>> {
+        let keys: Vec<_> = keys.into_iter().collect();
+        let indices = checked_index(keys.iter().copied(), |i| vec![i])?;
+        let old_index = self.focus_index();
+        self.keys = keys;
+        self.indices = indices;
+        self.reconcile_items(old_index);
+        Ok(())
+    }
+
     /// Rebuild the index on data changes, not on animation frames. The first
-    /// occurrence of a duplicate wins. A filtered selection temporarily falls
+    /// occurrence of a duplicate wins. For diagnostics use [Self::try_set_items].
+    /// A filtered selection temporarily falls
     /// back to the nearest surviving index until the original key returns or
     /// the user makes a new selection.
     pub fn set_items(&mut self, keys: impl IntoIterator<Item = K>) {
-        let old_index = self
-            .focus
-            .and_then(|k| self.indices.get(&k))
-            .copied()
-            .unwrap_or(0);
+        let old_index = self.focus_index();
         self.keys.clear();
         self.indices.clear();
         for key in keys {
@@ -132,6 +145,17 @@ impl<K: Copy + Eq + Hash> Collection<K> {
                 self.keys.push(key);
             }
         }
+        self.reconcile_items(old_index);
+    }
+
+    fn focus_index(&self) -> usize {
+        self.focus
+            .and_then(|k| self.indices.get(&k))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn reconcile_items(&mut self, old_index: usize) {
         let keep = |key: &K| self.indices.contains_key(key);
         self.focus = self
             .preferred
@@ -225,6 +249,14 @@ impl<K: Copy + Eq + Hash> Collection<K> {
             self.offset.snap(target);
         } else {
             self.offset.animate_to(target, SCROLL);
+        }
+    }
+
+    /// Bring the current focus back after a wheel scroll or modal dismissal.
+    /// Keep the preferred key of a temporarily filtered selection.
+    pub fn reveal_focused(&mut self) {
+        if let Some(key) = self.focus {
+            self.scroll_to(self.reveal(self.indices[&key], self.offset()));
         }
     }
 

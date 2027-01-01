@@ -1,6 +1,8 @@
 //! Allocation-free layout in logical points. Hosts choose the font source
 //! explicitly and apply the device scale only when measuring or painting.
 use crate::optics::{Rect, Vec2};
+use std::collections::HashMap;
+use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// Supply a host measurer or use view::TextMetrics with the drawing feature.
@@ -14,6 +16,8 @@ pub trait MeasureText {
 pub struct Key(u64);
 impl Key {
     pub const ROOT: Self = Self(0);
+    /// Scope a stable model ID to a presentation. Use the same ID under a
+    /// different parent for another simultaneous view of the same model.
     pub fn child(self, id: impl Hash) -> Self {
         self.join(Self::local(id))
     }
@@ -28,6 +32,46 @@ impl Key {
         id.hash(&mut h);
         Self(h.finish())
     }
+}
+
+/// Collision in a checked declaration. Each path is a series of zero-based
+/// sibling positions from the root, e.g. `[2, 0]` for the first child of the
+/// third group. Flat lists have single-position paths. These positions are
+/// diagnostic only; keep model IDs independent of order and translated labels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DuplicateKey<K = Key> {
+    pub key: K,
+    pub first: Vec<usize>,
+    pub second: Vec<usize>,
+}
+
+impl<K: fmt::Debug> fmt::Display for DuplicateKey<K> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "duplicate key {:?} at {:?} and {:?}",
+            self.key, self.first, self.second
+        )
+    }
+}
+impl<K: fmt::Debug> std::error::Error for DuplicateKey<K> {}
+
+/// Build paths only on failure. Collections can reuse the resulting index.
+pub(crate) fn checked_index<K: Copy + Eq + Hash>(
+    keys: impl Iterator<Item = K>,
+    path: impl Fn(usize) -> Vec<usize>,
+) -> Result<HashMap<K, usize>, DuplicateKey<K>> {
+    let mut index = HashMap::with_capacity(keys.size_hint().0);
+    for (second, key) in keys.enumerate() {
+        if let Some(first) = index.insert(key, second) {
+            return Err(DuplicateKey {
+                key,
+                first: path(first),
+                second: path(second),
+            });
+        }
+    }
+    Ok(index)
 }
 
 #[derive(Clone, Copy, Debug)]

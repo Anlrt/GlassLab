@@ -1,6 +1,6 @@
 //! A short Rust syntax for forms. Building is synchronous. Only labels and
 //! control state live across frames, never a borrow of an application value.
-use super::{Node, Phase, Ui, Value, Widget};
+use super::{DuplicateKey, Node, Phase, Ui, Value, Widget, check_tree};
 use crate::{
     controls::{
         GlassButton, GlassMenu, GlassSlider, GlassSwitch, GlassTile, SegmentedControl, Slider,
@@ -268,6 +268,19 @@ impl<'a> Form<'a> {
         self.declare(bounds, reduced, None, f)
     }
 
+    /// Validate every group and control before replacing the retained form.
+    /// A duplicate leaves the old layout, UI and queued commits available
+    /// for retry. The callback runs once and can mutate host values before
+    /// validation. Bind a draft and publish it only on success when needed.
+    pub fn try_build<R>(
+        &mut self,
+        bounds: Rect,
+        reduced: bool,
+        f: impl FnOnce(&mut Fields<'_, 'a>) -> R,
+    ) -> Result<R, DuplicateKey> {
+        self.try_declare(bounds, reduced, None, f)
+    }
+
     /// As in [Self::build], using host text metrics for intrinsic label sizes.
     pub fn measured<R>(
         &mut self,
@@ -280,6 +293,40 @@ impl<'a> Form<'a> {
         self.declare(bounds, reduced, Some((metrics, scale)), f)
     }
 
+    /// Checked counterpart to [Self::measured]. See [Self::try_build] for
+    /// the boundary between retained state and host bindings.
+    pub fn try_measured<R>(
+        &mut self,
+        bounds: Rect,
+        reduced: bool,
+        metrics: &dyn MeasureText,
+        scale: f32,
+        f: impl FnOnce(&mut Fields<'_, 'a>) -> R,
+    ) -> Result<R, DuplicateKey> {
+        self.try_declare(bounds, reduced, Some((metrics, scale)), f)
+    }
+
+    fn try_declare<R>(
+        &mut self,
+        bounds: Rect,
+        reduced: bool,
+        metrics: Option<(&dyn MeasureText, f32)>,
+        f: impl FnOnce(&mut Fields<'_, 'a>) -> R,
+    ) -> Result<R, DuplicateKey> {
+        self.collect_pending();
+        let previous = std::mem::take(&mut self.cells);
+        let result = self.fields(bounds, metrics, f);
+        // Skip the synthetic column. Its children are top-level declarations.
+        let cells = &self.cells[1..];
+        if let Err(error) = check_tree(cells.iter().map(|c| c.spec.key), |i| cells[i].spec.end - 1)
+        {
+            self.cells = previous;
+            return Err(error);
+        }
+        self.apply(reduced);
+        Ok(result)
+    }
+
     fn declare<R>(
         &mut self,
         bounds: Rect,
@@ -287,8 +334,16 @@ impl<'a> Form<'a> {
         metrics: Option<(&dyn MeasureText, f32)>,
         f: impl FnOnce(&mut Fields<'_, 'a>) -> R,
     ) -> R {
+        self.collect_pending();
+        let result = self.fields(bounds, metrics, f);
+        self.apply(reduced);
+        result
+    }
+
+    fn collect_pending(&mut self) {
         self.pending.clear();
-        for change in self.ui.drain().filter(|c| c.phase == Phase::Commit) {
+        // Retire events only once the declaration has been accepted.
+        for change in self.ui.changes.iter().filter(|c| c.phase == Phase::Commit) {
             let item = self.pending.entry(change.key).or_insert(Pending {
                 submitted: None,
                 value: change.value,
@@ -304,6 +359,14 @@ impl<'a> Form<'a> {
                 }
             }
         }
+    }
+
+    fn fields<R>(
+        &mut self,
+        bounds: Rect,
+        metrics: Option<(&dyn MeasureText, f32)>,
+        f: impl FnOnce(&mut Fields<'_, 'a>) -> R,
+    ) -> R {
         self.cells.clear();
         self.cells.push(Cell {
             spec: Spec::default(),
@@ -323,6 +386,10 @@ impl<'a> Form<'a> {
             enabled: true,
         });
         self.cells[0].spec.end = self.cells.len();
+        result
+    }
+
+    fn apply(&mut self, reduced: bool) {
         self.arrange();
         let mut count = 0;
         for cell in &mut self.cells {
@@ -348,7 +415,6 @@ impl<'a> Form<'a> {
         // Reconciliation can emit cancellation or hover events, never actions.
         // Previews remain available through the typed control accessors.
         self.ui.changes.clear();
-        result
     }
 
     fn arrange(&mut self) {

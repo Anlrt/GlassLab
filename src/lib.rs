@@ -11,8 +11,10 @@ pub mod optics;
 pub mod routing;
 mod segment;
 pub use segment::SegmentedMotion;
+pub mod semantics;
 pub mod transition;
 pub mod ui;
+mod viewport;
 #[cfg(test)]
 use optics::Rect;
 use optics::{Color, Material};
@@ -23,6 +25,7 @@ pub use transition::Transition as Reveal;
 pub use transition::{
     ContentMotion, KeyedContent, Morph, MotionGroup, Transition, TransitionProfile,
 };
+pub use viewport::Viewport;
 pub use wgpu;
 
 #[cfg(feature = "drawing")]

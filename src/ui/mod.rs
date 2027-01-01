@@ -10,7 +10,7 @@ mod tests;
 mod widget;
 use crate::{
     controls::Event,
-    layout::{Item, Key, Layout, Placed},
+    layout::{DuplicateKey, Item, Key, Layout, Placed, checked_index},
     optics::Rect,
     routing::{Direction, Router, Source, Target},
 };
@@ -149,10 +149,25 @@ impl<K> Default for Ui<'_, K> {
 }
 
 impl<'a, K: Copy + Eq + Hash> Ui<'a, K> {
+    /// Stage a new declaration and validate the keys before reconciling.
+    /// On a duplicate, the previous controls, capture, focus and queued
+    /// changes remain intact. Paths refer to the order in `nodes`.
+    pub fn try_sync(
+        &mut self,
+        nodes: impl IntoIterator<Item = Node<'a, K>>,
+        reduced: bool,
+    ) -> Result<(), DuplicateKey<K>> {
+        let nodes: Vec<_> = nodes.into_iter().collect();
+        checked_index(nodes.iter().map(|n| n.key), |i| vec![i])?;
+        self.sync(nodes, reduced);
+        Ok(())
+    }
+
     /// Apply a complete set of declarations. Existing values preserve their
     /// gesture. Changing a model value, range, choices or widget kind cancels
     /// that gesture. Missing controls are discarded at the end of the build.
-    /// A duplicate key is a programming error.
+    /// A duplicate key is a programming error. Use [Self::try_sync] to
+    /// check dynamic declarations before applying them.
     pub fn sync(&mut self, nodes: impl IntoIterator<Item = Node<'a, K>>, reduced: bool) {
         let nodes = nodes.into_iter();
         self.nodes
@@ -206,7 +221,7 @@ impl<'a, K: Copy + Eq + Hash> Ui<'a, K> {
         // is needed to reconcile those nodes, including large grids.
         if self.nodes.get(i).is_none_or(|old| old.key != key) {
             let at = if let Some(&j) = self.index.get(&key) {
-                assert!(j >= i, "duplicate UI key");
+                assert!(j >= i, "duplicate UI key at [{j}] and [{i}]");
                 j
             } else {
                 node.widget.configure(node.enabled, reduced);
@@ -411,19 +426,76 @@ impl<'a, K: Copy + Eq + Hash> Ui<'a, K> {
     }
 }
 
-/// A scoped layout container used by [Ui::build].
+// The two nested builders record subtrees in preorder. Skip completed
+// subtrees and descend into ancestors only when reporting a collision.
+fn check_tree(
+    keys: impl Iterator<Item = Key>,
+    end: impl Fn(usize) -> usize,
+) -> Result<(), DuplicateKey> {
+    checked_index(keys, |target| {
+        let mut path = vec![0];
+        let mut i = 0;
+        while i < target {
+            let next = end(i);
+            if target < next {
+                path.push(0);
+                i += 1;
+            } else {
+                *path.last_mut().unwrap() += 1;
+                i = next;
+            }
+        }
+        path
+    })?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct Staged<'a> {
+    nodes: Vec<Node<'a>>,
+    // Key and exclusive end of each declaration, including layout groups.
+    tree: Vec<(Key, usize)>,
+}
+
+/// A scoped layout container used by [Ui::build] and [Ui::try_build].
 pub struct Group<'b, 'a> {
     ui: &'b mut Ui<'a>,
+    staged: Option<&'b mut Staged<'a>>,
     parent: Placed,
     count: usize,
     reduced: bool,
 }
 impl<'a> Ui<'a> {
+    /// Like [Self::build], but reject duplicate keys across groups and
+    /// controls before mutating the retained UI. Both paths count declarations
+    /// (`group`, `node`, `add`), excluding unused layout slots.
+    pub fn try_build(
+        &mut self,
+        bounds: Rect,
+        reduced: bool,
+        declare: impl FnOnce(&mut Group<'_, 'a>),
+    ) -> Result<(), DuplicateKey> {
+        let mut staged = Staged::default();
+        declare(&mut Group {
+            ui: self,
+            staged: Some(&mut staged),
+            parent: Placed::root(bounds),
+            count: 0,
+            reduced,
+        });
+        check_tree(staged.tree.iter().map(|entry| entry.0), |i| {
+            staged.tree[i].1
+        })?;
+        self.sync(staged.nodes, reduced);
+        Ok(())
+    }
+
     /// Declare a screen from nested layout groups. All positions are relative
     /// to the same drawing root. Descendant keys are scoped to their parents.
     pub fn build(&mut self, bounds: Rect, reduced: bool, declare: impl FnOnce(&mut Group<'_, 'a>)) {
         let mut group = Group {
             ui: self,
+            staged: None,
             parent: Placed::root(bounds),
             count: 0,
             reduced,
@@ -439,7 +511,15 @@ impl<'a> Group<'_, 'a> {
     }
     pub fn group(&mut self, parent: Placed, declare: impl FnOnce(&mut Self)) {
         let prev = std::mem::replace(&mut self.parent, parent);
+        let at = self.staged.as_mut().map(|s| {
+            let i = s.tree.len();
+            s.tree.push((parent.key, 0));
+            i
+        });
         declare(self);
+        if let (Some(i), Some(s)) = (at, self.staged.as_mut()) {
+            s.tree[i].1 = s.tree.len();
+        }
         self.parent = prev;
     }
     pub fn add(&mut self, slot: Placed, widget: impl Into<Widget<'a>>) -> Key {
@@ -447,7 +527,12 @@ impl<'a> Group<'_, 'a> {
     }
     pub fn node(&mut self, node: Node<'a>) -> Key {
         let key = node.key;
-        self.ui.declare(self.count, node, self.reduced);
+        if let Some(s) = &mut self.staged {
+            s.tree.push((key, s.tree.len() + 1));
+            s.nodes.push(node);
+        } else {
+            self.ui.declare(self.count, node, self.reduced);
+        }
         self.count += 1;
         key
     }

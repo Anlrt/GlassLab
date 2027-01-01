@@ -3,6 +3,8 @@
 //! [Router::update] and deliver **all** returned pairs in order to the keyed
 //! controls, including cancellations before discarding a removed control.
 //! Bounds and delivered pointer events share a local coordinate system.
+//! Use [ModalStack] above per-layer routers to keep input and focus in the
+//! topmost dialog, including during interrupted opening and closing motion.
 //!
 //! ```
 //! use glass_lab::{controls::{Event, GlassButton}, optics::{Rect, Shape, Vec2},
@@ -28,6 +30,9 @@ use crate::{
     controls::Event,
     optics::{Glass, Rect, Shape, Vec2},
 };
+
+mod modal;
+pub use modal::{CloseToken, FocusRestore, InputLayer, ModalStack};
 
 fn valid(r: Rect) -> bool {
     r.width > 0. && r.height > 0. && r.center().is_finite()
