@@ -46,6 +46,10 @@ The separate `<backend>-study.csv` records 48 paired full-redraw GPU samples per
 
 ## Glass Home
 
+The UI and Full runs include `GlassHome.exe --host-report host-check` on each working backend. This independent offscreen check records cold and warm frames, scroll, seeks, delayed delivery across reorder and filtering, one updated image, a discarded frame, device replacement and a resize round trip. It uses deterministic reduced motion. The example exits with an error on unexpected uploads, mismatched restored pixels or lost selection.
+
+In `host.csv`, `working_set` includes overscan, `painted` counts clipped-in cards, and `fallback` counts missing images in the working set. `uploads` counts individual image writes during the step. `resident_bytes` counts cache payload only. Both clocks start before stepping Home. `cpu_to_submit_ms` ends at queue submission and `wall_through_wait_ms` includes the device wait. These are individual offscreen samples without readback or PNG export. They cannot establish display FPS.
+
 For a separate appearance check, use `GlassHome.exe --increase-contrast --reduce-transparency --report home-solid` or `GlassLab.exe --preview lab-solid --increase-contrast --reduce-transparency`. Use a different directory for each run. The two flags also work separately. The Home CSV records `increase_contrast` and `reduce_transparency`. The lab writes the preferences to `results.txt`.
 
 While dragging the page selector or mixer slider, press **C** and **T** independently. Check that the selected item, capture and preview value remain stable. Release to commit. In Home, click the left stick four times to return to the same appearance. Keep the **R** motion preference unchanged during this check.

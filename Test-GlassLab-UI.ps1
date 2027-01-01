@@ -295,6 +295,19 @@ try {
                     foreach ($image in 'home','library','dialog','audio','audio-drag','navigation-drag') { Add-Preview "$dest/$image.png" }
                     Write-CheckStatus "$api home OK"
                 } catch { $failed = $true; Write-CheckStatus "$api home FAILED" }
+                try {
+                    $dest = "$api-host"
+                    $null = Invoke-GlassTool $api 'GlassHome' "--host-report $dest"
+                    $rows = @(Import-Csv -LiteralPath (Join-Path $folder "$dest/host.csv"))
+                    $restored = @($rows | Where-Object { $_.phase -eq 'new_device' })
+                    if (($restored.cards -join ',') -ne '100,1000' -or
+                        @($rows | Where-Object { $_.backend -ne $api -or [int]$_.painted -le 0 }).Count) {
+                        throw 'Invalid host report'
+                    }
+                    $files.Add("$dest/host.csv")
+                    foreach ($image in 'host-home','host-library','host-pending','host-restored') { Add-Preview "$dest/$image.png" }
+                    Write-CheckStatus "$api host OK"
+                } catch { $failed = $true; Write-CheckStatus "$api host FAILED" }
             }
             if (!$preview) { $failed = $true; Write-CheckStatus 'No usable hardware backend' }
         }

@@ -2,7 +2,14 @@
 
 [Русская версия](CHANGELOG.ru.md) · [Back to the README](README.md)
 
-## 0.6.13 · Unreleased
+## 0.7.0 · Unreleased
+
+- Embed Glass Home with [an application-owned wgpu loop](docs/host.md). Share a `Viewport` between layout and pointer input. Preserve the active card when the device is recreated.
+- Draw [versioned cover textures](docs/covers.md) in clipped collections. The demo retains up to 64 images and shows vector artwork while an update is pending.
+- Route inputs through [ModalStack](docs/modal.md) and restore focus after interrupted transitions, filtering or scrolling. [Semantic nodes](docs/semantics.md) expose visible cards and dialog actions to a host.
+- Detect [duplicate keys](docs/identity.md) before committing a checked collection, UI or form update. Added `--host-report` for 100 and 1,000 cards on DX12 and Vulkan.
+
+## 0.6.13
 
 - Moved the Control Panel presets and raised slider into [PanelStyle, PanelPart and PanelRail](docs/materials.md#control-panel-presets). GlassPanel now uses them for tiles, header buttons, media and adjustment rows. Optical Study keeps its own defaults.
 - Skip settled UI controls between builds and reuse valid blur levels when a lens shrinks. Repaint clear rims when a neighbouring surface changes the filter for the whole layer.

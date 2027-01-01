@@ -55,6 +55,10 @@ Drag the top selector between pages to see it refract the labels. In the mixer, 
 
 [Collection API and input guide](docs/collections.md) · [Home screen](docs/home.png) · [Timing results](docs/home-performance.md)
 
+Run `dist\GlassHome.exe --host` to see the same UI composited over an application-rendered sky. **W** changes the wallpaper, **F5** replaces the selected cover, and **F9** recreates the device while preserving selection. The example uses local procedural images and a bounded texture cache.
+
+[Embedding and frame lifetime](docs/host.md) · [Cover textures](docs/covers.md) · [Modal focus](docs/modal.md) · [Stable keys](docs/identity.md) · [Semantic actions](docs/semantics.md)
+
 ## Try the controls
 
 Open `dist\GlassControls.exe` to try the [standalone settings panel](examples/controls.rs). Change its depth, blur, wallpaper, light angle and dispersion. The controls affect the example only. Use the pointer, arrow keys or a gamepad D-pad. Enter or the south button confirms a choice. Escape or the east button cancels a drag. **Reduce motion** removes interpolation without changing the other values.

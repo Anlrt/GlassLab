@@ -8,7 +8,7 @@ use glass_lab::{
     collection::{Cells, Collection, Layout},
     controls::{Event, GlassButton, GlassSlider, SegmentedControl},
     optics::{Animated, Appearance, Color, Glass, Material, Rect, Shape, Spring, Vec2},
-    routing::{Direction, Source},
+    routing::{Direction, InputLayer, ModalStack, Source},
     ui::{Node, Phase, Ui, Value},
     view::{BackdropScale, Canvas, Composition, Drawing, Gpu, Ink, Size, Studio},
 };
@@ -16,8 +16,15 @@ use std::io;
 
 #[path = "home/art.rs"]
 mod art;
+#[path = "home/host.rs"]
+mod host;
 #[path = "home/report.rs"]
 mod report;
+#[path = "home/semantics.rs"]
+mod semantics;
+#[cfg(test)]
+#[path = "home/semantics_tests.rs"]
+mod semantics_tests;
 #[cfg(test)]
 #[path = "home/tests.rs"]
 mod tests;
@@ -42,7 +49,13 @@ fn main() -> io::Result<()> {
             home.graphics.scale = BackdropScale::Quarter;
         } else if arg == "--half-color" {
             home.graphics.half_color = true;
-        } else if (arg == "--report" || arg == "--appearance-report") && report.is_none() {
+        } else if arg == "--host" && report.is_none() {
+            home.graphics.host = true;
+        } else if (arg == "--report" || arg == "--appearance-report" || arg == "--host-report")
+            && report.is_none()
+            && !home.graphics.host
+        {
+            home.graphics.host = arg == "--host-report";
             compare = arg == "--appearance-report";
             report = Some(
                 args.next()
@@ -51,11 +64,14 @@ fn main() -> io::Result<()> {
             );
         } else {
             return Err(io::Error::other(
-                "Use --reduced-motion, --increase-contrast, --reduce-transparency, --quarter-backdrop, --half-color, --report FOLDER or --appearance-report FOLDER",
+                "Use --reduced-motion, --increase-contrast, --reduce-transparency, --quarter-backdrop, --half-color and one of --host, --report FOLDER, --host-report FOLDER or --appearance-report FOLDER",
             ));
         }
     }
     if let Some(folder) = report {
+        if home.graphics.host {
+            return host::report(home.graphics, std::path::Path::new(&folder));
+        }
         if compare {
             return report::appearance(&mut home, std::path::Path::new(&folder), launch);
         }
@@ -69,6 +85,7 @@ fn main() -> io::Result<()> {
 
 #[derive(Clone, Copy, Default)]
 struct Graphics {
+    host: bool,
     scale: BackdropScale,
     half_color: bool,
     appearance: Appearance,
@@ -130,7 +147,7 @@ enum Action {
     Accept,
     Channel(usize),
 }
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Overlay {
     Details(usize),
     Quit,
@@ -167,6 +184,7 @@ impl Shelf {
     }
 }
 struct Home {
+    artwork: host::Artwork,
     graphics: Graphics,
     canvas: Composition,
     size: Size,
@@ -177,7 +195,7 @@ struct Home {
     reduced: bool,
     header: Ui<'static, Action>,
     popup: Ui<'static, Action>,
-    overlay: Option<Overlay>,
+    modals: ModalStack<Overlay, usize>,
     slide: Transition,
     page: Transition,
     channels: [f32; 4],
@@ -216,6 +234,7 @@ impl Home {
     fn new(count: usize) -> Self {
         let size = (1440, 810);
         let mut h = Self {
+            artwork: host::Artwork::default(),
             graphics: Graphics::default(),
             canvas: Composition::new(size, 1.),
             size,
@@ -226,7 +245,7 @@ impl Home {
             reduced: false,
             header: Ui::default(),
             popup: Ui::default(),
-            overlay: None,
+            modals: ModalStack::default(),
             slide: Transition::default(),
             page: Transition::default(),
             channels: [0.70, 0.55, 0.80, 0.40],
@@ -242,19 +261,14 @@ impl Home {
         h.resize(size);
         h
     }
+    fn viewport(&self) -> glass_lab::Viewport {
+        glass_lab::Viewport::fit(self.size, Vec2::new(1136., 810.)).expect("nonempty home")
+    }
     fn scale(&self) -> f32 {
-        (self.size.0 as f32 / 1136.)
-            .min(self.size.1 as f32 / 810.)
-            .max(0.001)
+        self.viewport().scale()
     }
     fn screen(&self) -> Rect {
-        let scale = self.scale();
-        Rect::new(
-            0.,
-            0.,
-            self.size.0 as f32 / scale,
-            self.size.1 as f32 / scale,
-        )
+        self.viewport().bounds()
     }
     fn frame(&self) -> Rect {
         let s = self.screen();
@@ -337,16 +351,19 @@ impl Home {
                     Audio,
                     Rect::new(right - 165., y - 3., 159., 56.),
                     "Звук",
-                    self.overlay == Some(Overlay::Audio) && self.slide.open(),
+                    self.modals.owner() == InputLayer::Modal(Overlay::Audio),
                 ),
                 side,
             ],
             self.reduced,
         );
     }
+    fn overlay(&self) -> Option<Overlay> {
+        self.modals.top()
+    }
     fn overlay_target(&self) -> Rect {
         let r = self.frame();
-        if self.overlay == Some(Overlay::Audio) {
+        if self.overlay() == Some(Overlay::Audio) {
             Rect::new(r.x + r.width - 480., r.y + 105., 474., 425.)
         } else {
             Rect::centered(r.center(), Vec2::new(562., 292.))
@@ -354,7 +371,7 @@ impl Home {
     }
     fn overlay_bounds(&self) -> Rect {
         let end = self.overlay_target();
-        let from = if self.overlay == Some(Overlay::Audio) {
+        let from = if self.overlay() == Some(Overlay::Audio) {
             self.header.bounds(Action::Audio).unwrap()
         } else {
             Rect::centered(end.center(), Vec2::new(68., 42.))
@@ -363,7 +380,9 @@ impl Home {
     }
     fn sync_popup(&mut self) {
         use Action::*;
-        let Some(overlay) = self.overlay else { return };
+        let Some(overlay) = self.overlay() else {
+            return;
+        };
         // Keep controls in panel coordinates. Painting and picking share the
         // animated origin, even when the host changes scale mid-gesture.
         match overlay {
@@ -418,6 +437,11 @@ impl Home {
         }
     }
     fn cancel(&mut self) {
+        self.modals.route(Event::Cancel);
+        self.cancel_controls();
+    }
+    fn cancel_controls(&mut self) {
+        self.scroll_point = None;
         self.dragging_shelf = false;
         self.active_mut().list.cancel();
         self.popup.input(Event::Cancel);
@@ -426,11 +450,16 @@ impl Home {
         self.popup.drain().for_each(drop);
     }
     fn show(&mut self, overlay: Overlay) {
-        self.cancel();
+        // Home owns a single popup plane. It can reverse an exit in place.
+        if self.overlay().is_some_and(|visible| visible != overlay)
+            || !self.modals.open(overlay, self.selected())
+        {
+            return;
+        }
+        self.cancel_controls();
         if let Overlay::Details(id) = overlay {
             self.was_favorite = self.favorites.get(id) == Some(&true);
         }
-        self.overlay = Some(overlay);
         self.slide.set(true);
         self.sync_header();
         self.sync_popup();
@@ -443,13 +472,36 @@ impl Home {
         }
     }
     fn dismiss(&mut self) {
-        self.cancel();
+        if self.modals.begin_close().is_none() {
+            return;
+        }
+        self.cancel_controls();
         self.slide.set(false);
         if self.reduced {
             self.slide.settle();
-            self.overlay = None;
+            self.finish_dismissal();
         }
         self.sync_header();
+    }
+    fn finish_dismissal(&mut self) {
+        let Some(token) = self.modals.closing() else {
+            return;
+        };
+        let shelf = &mut self.shelves[usize::from(self.library)].list;
+        let fallback = shelf.focused();
+        if let Some(restore) =
+            self.modals
+                .finish_close(token, |key| shelf.bounds(key).is_some(), fallback)
+        {
+            self.popup.focus(None);
+            if let Some(key) = restore.key {
+                if Some(key) == fallback {
+                    shelf.reveal_focused();
+                } else {
+                    shelf.focus(key);
+                }
+            }
+        }
     }
     fn switch(&mut self, library: bool) {
         self.cancel();
@@ -471,9 +523,9 @@ impl Home {
                 }
             }
             Dismiss => self.dismiss(),
-            Accept if self.overlay == Some(Overlay::Quit) => self.exit = true,
+            Accept if self.overlay() == Some(Overlay::Quit) => self.exit = true,
             Accept => {
-                if let Some(Overlay::Details(id)) = self.overlay {
+                if let Some(Overlay::Details(id)) = self.overlay() {
                     if let Some(flag) = self.favorites.get_mut(id) {
                         *flag = !*flag;
                         self.refresh_filter();
@@ -491,7 +543,7 @@ impl Home {
         }
     }
     fn flush(&mut self) {
-        let ui = if self.overlay.is_some() {
+        let ui = if self.overlay().is_some() {
             &mut self.popup
         } else {
             &mut self.header
@@ -516,17 +568,9 @@ impl Home {
         let target = self.overlay_target();
         r.width >= target.width - 36. && r.height >= target.height - 32.
     }
-    fn popup_input(&mut self, input: Input) {
+    fn popup_input(&mut self, input: Input, overlay: Overlay) {
         use Input::*;
-        let audio = self.overlay == Some(Overlay::Audio);
-        if !self.slide.open() {
-            // Swallow releases on the outgoing layer. Reversing via its shortcut
-            // is allowed without retargeting the previous click.
-            if audio && input == Audio {
-                self.show(Overlay::Audio)
-            }
-            return;
-        }
+        let audio = overlay == Overlay::Audio;
         let source = if self.controller {
             Source::Controller
         } else {
@@ -641,9 +685,25 @@ impl Home {
             self.step(0.);
             return false;
         }
-        if self.overlay.is_some() {
-            self.popup_input(input);
-            return self.exit;
+        let owner = match input {
+            PointerDown(p) => self.modals.route(Event::Press(p)),
+            PointerMove(p) => self.modals.route(Event::Move(p)),
+            PointerUp(p) => self.modals.route(Event::Release(p)),
+            _ => self.modals.owner(),
+        };
+        match owner {
+            InputLayer::Blocked => {
+                // Only the outgoing panel's shortcut can reverse its exit.
+                if input == Audio && self.overlay() == Some(Overlay::Audio) {
+                    self.show(Overlay::Audio);
+                }
+                return false;
+            }
+            InputLayer::Modal(overlay) => {
+                self.popup_input(input, overlay);
+                return self.exit;
+            }
+            InputLayer::Base => {}
         }
         match input {
             Back if self.library => self.switch(false),
@@ -718,10 +778,10 @@ impl Home {
             self.page.settle();
         }
         let mut moving = self.header.step(dt) | self.page.advance(dt);
-        if self.overlay.is_some() {
+        if self.overlay().is_some() {
             let active = self.slide.advance(dt);
             if !active && !self.slide.open() {
-                self.overlay = None
+                self.finish_dismissal();
             } else {
                 moving |= active | self.popup.step(dt);
             }

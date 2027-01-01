@@ -2,7 +2,7 @@
 #[path = "../../support/gamepad.rs"]
 mod gamepad;
 
-use super::{Home, Input};
+use super::{Home, Input, host::Host};
 use gamepad::{Action, Pad};
 use glass_lab::{
     optics::Vec2,
@@ -11,7 +11,10 @@ use glass_lab::{
 };
 use std::{
     io,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use winit::{
@@ -111,12 +114,18 @@ fn scroll(delta: MouseScrollDelta, scale: f32) -> f32 {
     if y.abs() >= x.abs() { -y } else { -x }
 }
 
+enum Renderer {
+    Studio(Box<Studio>),
+    Application(Box<Host>),
+}
+
 struct Desktop {
     window: Arc<Window>,
     surface: Surface<'static>,
     config: SurfaceConfiguration,
     gpu: Gpu,
-    studio: Studio,
+    renderer: Renderer,
+    lost: Arc<AtomicBool>,
     size: Size,
     cursor: Option<Vec2>,
     modifiers: ModifiersState,
@@ -137,6 +146,10 @@ impl Desktop {
             .with_inner_size(LogicalSize::new(1152., 720.))
             .with_min_inner_size(LogicalSize::new(640., 400.));
         let window = Arc::new(el.create_window(attr).map_err(io::Error::other)?);
+        Self::attach(window, home)
+    }
+
+    fn attach(window: Arc<Window>, home: &mut Home) -> io::Result<Self> {
         let instance = view::instance();
         let surface = instance
             .create_surface(window.clone())
@@ -149,8 +162,23 @@ impl Desktop {
         config.format = config.format.add_srgb_suffix();
         config.present_mode = glass_lab::wgpu::PresentMode::Fifo;
         surface.configure(&gpu.device, &config);
-        let studio = home.graphics.studio(&gpu, config.format);
-        home.resize((config.width, config.height));
+        let renderer = if home.graphics.host {
+            Renderer::Application(Box::new(Host::new(&gpu, config.format, home.graphics)?))
+        } else {
+            Renderer::Studio(Box::new(home.graphics.studio(&gpu, config.format)))
+        };
+        let lost = Arc::new(AtomicBool::new(false));
+        let signal = lost.clone();
+        let wake = Arc::downgrade(&window);
+        gpu.device.set_device_lost_callback(move |reason, _| {
+            if reason == glass_lab::wgpu::DeviceLostReason::Unknown {
+                signal.store(true, Ordering::Release);
+                if let Some(window) = wake.upgrade() {
+                    window.request_redraw();
+                }
+            }
+        });
+        home.resize((size.width, size.height));
         let mut desktop = Self {
             focused: window.has_focus(),
             occluded: false,
@@ -159,7 +187,8 @@ impl Desktop {
             surface,
             config,
             gpu,
-            studio,
+            renderer,
+            lost,
             cursor: None,
             modifiers: ModifiersState::empty(),
             pad: Pad::new(),
@@ -174,6 +203,15 @@ impl Desktop {
 
     fn visible(&self) -> bool {
         !self.occluded && self.size.0 > 0 && self.size.1 > 0
+    }
+
+    fn resize(&mut self, home: &mut Home, size: Size) {
+        // A release from the old coordinate space must never confirm a new hit.
+        self.cursor = None;
+        home.input(Input::Cancel);
+        self.size = size;
+        home.resize(size);
+        self.sync_input(home);
     }
 
     fn poll_deadline(&self, now: Instant) -> Instant {
@@ -232,11 +270,11 @@ impl Desktop {
         let dt = self.clock.map_or(0., |prev| (now - prev).as_secs_f32());
         let moving = home.step(dt);
         self.clock = moving.then_some(now);
-        self.studio.draw(
-            &self.gpu,
-            &texture.texture.create_view(&Default::default()),
-            home.draw(),
-        );
+        let target = texture.texture.create_view(&Default::default());
+        match &mut self.renderer {
+            Renderer::Studio(studio) => studio.draw(&self.gpu, &target, home.draw()),
+            Renderer::Application(host) => host.render(&self.gpu, home, &target)?,
+        }
         self.gpu.queue.present(texture);
         if moving {
             self.window.request_redraw();
@@ -296,6 +334,31 @@ struct App {
     home: Home,
     desktop: Option<Desktop>,
     error: Option<io::Error>,
+    recovering: bool,
+}
+
+impl App {
+    fn detach(&mut self) {
+        self.home.input(Input::Cancel);
+        self.home.canvas.reset(self.home.size, self.home.scale());
+        self.desktop = None;
+    }
+
+    fn recreate(&mut self) -> io::Result<()> {
+        if self.recovering {
+            return Err(io::Error::other(
+                "Replacement device lost before first present",
+            ));
+        }
+        let window = self.desktop.as_ref().unwrap().window.clone();
+        // Retire the old swapchain before binding another one to this HWND.
+        self.detach();
+        self.recovering = true;
+        let desktop = Desktop::attach(window, &mut self.home)?;
+        desktop.window.request_redraw();
+        self.desktop = Some(desktop);
+        Ok(())
+    }
 }
 
 impl ApplicationHandler for App {
@@ -315,14 +378,24 @@ impl ApplicationHandler for App {
     }
 
     fn suspended(&mut self, el: &ActiveEventLoop) {
-        self.home.input(Input::Cancel);
-        self.desktop = None;
+        self.detach();
+        self.recovering = false;
         el.set_control_flow(ControlFlow::Wait);
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(d) = &mut self.desktop else { return };
         if d.window.id() != id {
+            return;
+        }
+        if matches!(event, WindowEvent::RedrawRequested)
+            && d.visible()
+            && d.lost.load(Ordering::Acquire)
+        {
+            if let Err(e) = self.recreate() {
+                self.error = Some(e);
+                el.exit();
+            }
             return;
         }
         let home = &mut self.home;
@@ -342,17 +415,22 @@ impl ApplicationHandler for App {
                 None
             }
             WindowEvent::Resized(size) => {
-                d.size = (size.width, size.height);
-                if size.width > 0 && size.height > 0 {
-                    home.resize(d.size);
-                }
-                d.sync_input(home);
+                d.resize(home, (size.width, size.height));
+                None
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                // Layout fits the physical target. The following Resized
+                // event supplies the final extent when DPI changes it.
+                let size = d.window.inner_size();
+                d.resize(home, (size.width, size.height));
                 None
             }
             WindowEvent::RedrawRequested => {
                 if let Err(e) = d.redraw(home) {
                     self.error = Some(e);
                     el.exit();
+                } else if d.visible() && d.retry.is_none() {
+                    self.recovering = false;
                 }
                 return;
             }
@@ -373,6 +451,24 @@ impl ApplicationHandler for App {
                     d.toggle_fullscreen();
                     return;
                 }
+                if home.graphics.host
+                    && !event.repeat
+                    && d.modifiers.is_empty()
+                    && matches!(key, KeyCode::F5 | KeyCode::F9 | KeyCode::KeyW)
+                {
+                    match key {
+                        KeyCode::F9 => d.lost.store(true, Ordering::Release),
+                        KeyCode::KeyW => home.artwork.wallpaper += 1,
+                        KeyCode::F5 if home.modals.owner() == super::InputLayer::Base => {
+                            if let Some(id) = home.selected() {
+                                home.artwork.replace(id);
+                            }
+                        }
+                        _ => return,
+                    }
+                    d.window.request_redraw();
+                    return;
+                }
                 let Some(input) = keyboard(key, event.repeat, d.modifiers) else {
                     return;
                 };
@@ -384,7 +480,7 @@ impl ApplicationHandler for App {
                     return;
                 }
                 d.cursor = Some(p);
-                Some(Input::PointerMove(p / home.scale()))
+                Some(Input::PointerMove(home.viewport().logical(p)))
             }
             WindowEvent::CursorLeft { .. } => {
                 d.cursor = None;
@@ -396,7 +492,7 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 let Some(point) = d.cursor else { return };
-                let p = point / home.scale();
+                let p = home.viewport().logical(point);
                 Some(if state.is_pressed() {
                     Input::PointerDown(p)
                 } else {
@@ -447,6 +543,7 @@ pub(super) fn run(home: Home) -> io::Result<()> {
         home,
         desktop: None,
         error: None,
+        recovering: false,
     };
     events.run_app(&mut app).map_err(io::Error::other)?;
     app.error.map_or(Ok(()), Err)
@@ -490,7 +587,7 @@ mod tests {
                         break;
                     }
                 }
-                (home.library, home.selected(), home.overlay)
+                (home.library, home.selected(), home.overlay())
             };
             assert_eq!(
                 dispatch(KeyCode::KeyL, Action::North),
@@ -539,6 +636,67 @@ mod tests {
                     }
                 }
                 host.gpu.wait();
+                drop(host);
+                home.graphics.host = true;
+                let mut app = App {
+                    home,
+                    desktop: None,
+                    error: None,
+                    recovering: false,
+                };
+                app.resumed(el);
+                let id = app.desktop.as_ref().unwrap().window.id();
+                let send = |app: &mut App, event| {
+                    app.window_event(el, id, event);
+                    assert!(app.error.is_none(), "{:?}", app.error);
+                };
+                send(&mut app, WindowEvent::Focused(true));
+                send(&mut app, WindowEvent::RedrawRequested);
+                let key = app.home.selected().unwrap();
+                let h = &mut app.home;
+                let point = h.active().list.bounds(key).unwrap().center();
+                h.input(Input::PointerDown(point));
+                assert_eq!(h.active().list.pressed(), Some(key));
+                send(&mut app, WindowEvent::Focused(false));
+                assert!(app.home.active().list.pressed().is_none());
+                send(&mut app, WindowEvent::Occluded(true));
+                send(&mut app, WindowEvent::Resized((0, 0).into()));
+                send(&mut app, WindowEvent::RedrawRequested);
+                assert!(!app.desktop.as_ref().unwrap().visible());
+                let size = app.desktop.as_ref().unwrap().window.inner_size();
+                send(&mut app, WindowEvent::Resized(size));
+                send(&mut app, WindowEvent::Occluded(false));
+                send(&mut app, WindowEvent::Focused(true));
+                app.desktop
+                    .as_ref()
+                    .unwrap()
+                    .lost
+                    .store(true, Ordering::Release);
+                send(&mut app, WindowEvent::RedrawRequested);
+                assert!(app.recovering);
+                send(&mut app, WindowEvent::RedrawRequested);
+                assert!(!app.recovering);
+                assert_eq!(app.home.selected(), Some(key));
+                let desktop = app.desktop.as_mut().unwrap();
+                desktop.gpu.wait();
+                let start = Instant::now();
+                for _ in 0..8 {
+                    desktop.redraw(&mut app.home).unwrap();
+                    assert!(desktop.retry.is_none());
+                }
+                let ms = start.elapsed().as_secs_f64() * 1000. / 8.;
+                desktop.gpu.wait();
+                eprintln!(
+                    "{} hidden {}x{} FIFO acquire through present, 8 warm frames, {ms:.3} ms/frame (CPU wall)",
+                    desktop.gpu.name, size.width, size.height
+                );
+                app.suspended(el);
+                assert!(app.desktop.is_none());
+                app.resumed(el);
+                let desktop = app.desktop.as_mut().unwrap();
+                desktop.redraw(&mut app.home).unwrap();
+                desktop.gpu.wait();
+                assert_eq!(app.home.selected(), Some(key));
                 el.exit();
             }
             fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}

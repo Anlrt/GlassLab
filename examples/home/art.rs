@@ -1,11 +1,11 @@
-//! Original cover illustrations drawn entirely with Glass Lab ink.
+//! Vector fallback art and optional host-supplied textures share the same layout.
 use super::*;
 use std::borrow::Cow;
 use std::f32::consts::{PI, TAU};
 
 const WHITE: u32 = 0xf5faff;
 const MUTE: u32 = 0xb9cbe3;
-const COVERS: [(&str, &str, u32, u32, u32); 10] = [
+pub(super) const COVERS: [(&str, &str, u32, u32, u32); 10] = [
     (
         "Orbital",
         "Космическое путешествие",
@@ -23,7 +23,7 @@ const COVERS: [(&str, &str, u32, u32, u32); 10] = [
     ("Archipelago", "Симулятор", 0x153961, 0x236fb8, 0x98f6fc),
     ("Undertow", "Саундтрек", 0x283265, 0x8859c0, 0xfdc7ff),
 ];
-fn title(id: usize) -> Cow<'static, str> {
+pub(super) fn title(id: usize) -> Cow<'static, str> {
     let s = COVERS[id % COVERS.len()].0;
     if id < COVERS.len() {
         Cow::Borrowed(s)
@@ -119,7 +119,7 @@ fn planet(c: &mut Canvas, pos: Vec2, r: f32, palette: [u32; 3], large: bool) {
 fn cover(
     c: &mut Canvas,
     rect: Rect,
-    id: usize,
+    (id, texture): (usize, Option<&glass_lab::view::Cover>),
     focus: f32,
     favorite: bool,
     hover: bool,
@@ -134,91 +134,100 @@ fn cover(
     let radius = 36.;
     c.fill_shape(r, Shape::Continuous(radius), Ink(base, 1.));
     let h = r.height - 46.;
-    let center = Vec2::new(r.center().x, r.y + h * 0.5 + 3.);
-    let size = (h * 0.32).min(r.width * 0.195);
-    // Keep every cover within the same rounded allocation at every zoom.
-    for i in 0..9 {
-        let k = i as f32 / 9.;
-        let pad = 0.5 + k * 5.;
-        c.fill_shape(
-            Rect::new(
-                r.x + pad,
-                r.y + pad,
-                r.width - 2. * pad,
-                r.height - pad * (2. + k * 3.),
-            ),
-            Shape::Continuous(radius - pad),
-            Ink(mid, if contrast { 0.022 } else { 0.052 }),
+    if let Some(texture) = texture {
+        c.cover(
+            Rect::new(r.x + 5., r.y + 5., r.width - 10., h - 4.),
+            radius - 5.,
+            texture,
+            1.,
         );
-    }
-    for i in 0..11 {
-        let p = ((459 * i + 233 * id) % 991) as f32 / 991.;
-        let q = ((373 * i + 241 * id) % 311) as f32 / 311.;
-        c.dot(
-            r.x + 14. + (r.width - 28.) * p,
-            r.y + 18. + (h - 34.) * q,
-            if i % 3 == 0 { 1.45 } else { 0.88 },
-            Ink(high, 0.7),
-        );
-    }
-    let at = |x: f32, y: f32| (center + Vec2::new(x, y) * size).to_array();
-    match id % 5 {
-        0 => planet(c, center, size, [base, mid, high], false),
-        1 => {
-            c.dot(center.x, center.y, size * 1.11, Ink(high, 1.));
-            for i in 0..7 {
-                let y = -0.02 + i as f32 * 0.17;
-                c.line(
-                    at(-1.15, y),
-                    at(1.15, y),
-                    size * (0.035 + 0.016 * i as f32),
-                    Ink(mid, 1.),
-                );
-            }
-            for i in 0..3 {
-                let x = i as f32 * 0.18;
-                c.line(
-                    at(-1.55 + x, 0.86),
-                    at(-0.74 + x, 0.17),
-                    size * 0.19,
-                    Ink(base, 1.),
-                );
-                c.line(
-                    at(-0.74 + x, 0.17),
-                    at(-0.05 + x, 0.86),
-                    size * 0.19,
-                    Ink(base, 1.),
-                );
-            }
-        }
-        2 => {
-            for i in 0..7 {
-                let t = i as f32 / 6.;
-                let a = at(-0.9 + t * 1.8 - 0.48, 0.96);
-                let b = at(-0.9 + t * 1.8 + 0.48, -0.96);
-                c.line(a, b, size * 0.16, Ink(mix(mid, high, t), 1.));
-            }
-        }
-        3 => {
-            for i in 0..4 {
-                let f = i as f32 * 0.22;
-                let k = Ink(mix(high, mid, f), 0.97);
-                c.line(at(-1.16 + f, 0.9), at(0., -1.11 + f * 1.7), size * 0.11, k);
-                c.line(at(0., -1.11 + f * 1.7), at(1.16 - f, 0.9), size * 0.11, k);
-            }
-            c.dot(
-                center.x + size * 0.87,
-                center.y - size * 0.83,
-                size * 0.33,
-                Ink(high, 1.),
+    } else {
+        let center = Vec2::new(r.center().x, r.y + h * 0.5 + 3.);
+        let size = (h * 0.32).min(r.width * 0.195);
+        // Keep every cover within the same rounded allocation at every zoom.
+        for i in 0..9 {
+            let k = i as f32 / 9.;
+            let pad = 0.5 + k * 5.;
+            c.fill_shape(
+                Rect::new(
+                    r.x + pad,
+                    r.y + pad,
+                    r.width - 2. * pad,
+                    r.height - pad * (2. + k * 3.),
+                ),
+                Shape::Continuous(radius - pad),
+                Ink(mid, if contrast { 0.022 } else { 0.052 }),
             );
         }
-        _ => {
-            for i in 0..15 {
-                let t = i as f32;
-                let h = 0.10 + ((t * 0.81).sin() * 0.32 + 0.76) * (t / 14. * PI).sin();
-                let x = (t - 7.) * 0.19;
-                c.line(at(x, -h), at(x, h), size * 0.105, Ink(high, 1.));
+        for i in 0..11 {
+            let p = ((459 * i + 233 * id) % 991) as f32 / 991.;
+            let q = ((373 * i + 241 * id) % 311) as f32 / 311.;
+            c.dot(
+                r.x + 14. + (r.width - 28.) * p,
+                r.y + 18. + (h - 34.) * q,
+                if i % 3 == 0 { 1.45 } else { 0.88 },
+                Ink(high, 0.7),
+            );
+        }
+        let at = |x: f32, y: f32| (center + Vec2::new(x, y) * size).to_array();
+        match id % 5 {
+            0 => planet(c, center, size, [base, mid, high], false),
+            1 => {
+                c.dot(center.x, center.y, size * 1.11, Ink(high, 1.));
+                for i in 0..7 {
+                    let y = -0.02 + i as f32 * 0.17;
+                    c.line(
+                        at(-1.15, y),
+                        at(1.15, y),
+                        size * (0.035 + 0.016 * i as f32),
+                        Ink(mid, 1.),
+                    );
+                }
+                for i in 0..3 {
+                    let x = i as f32 * 0.18;
+                    c.line(
+                        at(-1.55 + x, 0.86),
+                        at(-0.74 + x, 0.17),
+                        size * 0.19,
+                        Ink(base, 1.),
+                    );
+                    c.line(
+                        at(-0.74 + x, 0.17),
+                        at(-0.05 + x, 0.86),
+                        size * 0.19,
+                        Ink(base, 1.),
+                    );
+                }
+            }
+            2 => {
+                for i in 0..7 {
+                    let t = i as f32 / 6.;
+                    let a = at(-0.9 + t * 1.8 - 0.48, 0.96);
+                    let b = at(-0.9 + t * 1.8 + 0.48, -0.96);
+                    c.line(a, b, size * 0.16, Ink(mix(mid, high, t), 1.));
+                }
+            }
+            3 => {
+                for i in 0..4 {
+                    let f = i as f32 * 0.22;
+                    let k = Ink(mix(high, mid, f), 0.97);
+                    c.line(at(-1.16 + f, 0.9), at(0., -1.11 + f * 1.7), size * 0.11, k);
+                    c.line(at(0., -1.11 + f * 1.7), at(1.16 - f, 0.9), size * 0.11, k);
+                }
+                c.dot(
+                    center.x + size * 0.87,
+                    center.y - size * 0.83,
+                    size * 0.33,
+                    Ink(high, 1.),
+                );
+            }
+            _ => {
+                for i in 0..15 {
+                    let t = i as f32;
+                    let h = 0.10 + ((t * 0.81).sin() * 0.32 + 0.76) * (t / 14. * PI).sin();
+                    let x = (t - 7.) * 0.19;
+                    c.line(at(x, -h), at(x, h), size * 0.105, Ink(high, 1.));
+                }
             }
         }
     }
@@ -494,6 +503,10 @@ fn scene(c: &mut Canvas, home: &Info, frame: Rect, screen: Rect) {
 
 impl Home {
     pub(super) fn draw(&mut self) -> &Drawing {
+        self.draw_with(None)
+    }
+    pub(super) fn draw_with(&mut self, covers: Option<&glass_lab::view::CoverCache>) -> &Drawing {
+        let artwork = &self.artwork;
         let frame = self.frame();
         let screen = self.screen();
         let info = Info {
@@ -507,12 +520,13 @@ impl Home {
             controller: self.controller,
         };
         let panel = self
-            .overlay
+            .overlay()
             .map(|o| (o, self.overlay_bounds(), self.overlay_target()));
         let hovered = self.scroll_point.and_then(|p| self.active().list.hit(p));
         let shelf = &self.shelves[usize::from(self.library)];
         let favorites = &self.favorites;
-        self.canvas.reset(self.size, self.scale());
+        let viewport = self.viewport();
+        self.canvas.reset(viewport.pixels(), viewport.scale());
         self.canvas.set_appearance(info.appearance);
         self.canvas.set_backdrop(4);
         let controls_visible = self.controls_visible();
@@ -529,7 +543,10 @@ impl Home {
                 cover(
                     c,
                     r,
-                    id,
+                    (
+                        id,
+                        covers.and_then(|cache| cache.get(id as u64, artwork.revision(id))),
+                    ),
                     motion.value,
                     favorites[id],
                     hovered == Some(id) && panel.is_none(),

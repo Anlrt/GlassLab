@@ -111,7 +111,7 @@ fn settle(home: &mut Home) {
     }
 }
 
-fn field(text: &str) -> String {
+pub(super) fn field(text: &str) -> String {
     format!(
         "\"{}\"",
         text.trim().replace('"', "\"\"").replace(['\r', '\n'], " ")
