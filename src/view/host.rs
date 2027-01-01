@@ -71,7 +71,9 @@ impl fmt::Display for ComposeError {
         match self {
             Self::EmptyFrame => out.write_str("the drawing has a zero dimension"),
             Self::InvalidScale => out.write_str("scale must be finite and at least 0.001"),
-            Self::AliasedTextures => out.write_str("source and target must be separate textures"),
+            Self::AliasedTextures => {
+                out.write_str("source and cover textures must be separate from the target")
+            }
             Self::SourceShape => out.write_str("source must be 2D with one layer, mip and sample"),
             Self::TargetShape => out.write_str("target must be 2D with one layer, mip and sample"),
             Self::SourceSize { expected, actual } => {
@@ -163,6 +165,7 @@ impl Compositor {
     /// support filterable float sampling and the destination must be a
     /// persistent render attachment in the constructor's format. All
     /// resources, the encoder and queue must belong to the same device.
+    /// Covers must not sample the destination texture.
     ///
     /// [ComposeError] covers the drawing dimensions, scale and parent texture
     /// descriptors. wgpu does not expose a view's descriptor here. The host
@@ -210,7 +213,7 @@ impl Compositor {
         }
         let src = source.texture();
         let dst = target.texture();
-        if src == dst {
+        if src == dst || drawing.planes().any(|(_, ink)| ink.aliases(dst)) {
             return Err(AliasedTextures);
         }
         for (tex, shape_error) in [(src, SourceShape), (dst, TargetShape)] {

@@ -1,4 +1,4 @@
-use super::{ImageTarget, TextMetrics, native::Part, texture};
+use super::{Cover, ImageTarget, TextMetrics, native::Part, texture};
 use crate::optics::{Appearance, Glass, Rect, Shape, Vec2};
 use ab_glyph::{Font, ScaleFont, point};
 use std::collections::HashMap;
@@ -86,6 +86,7 @@ impl LabelMotion {
 #[derive(Clone, PartialEq)]
 enum Item {
     Mask(u32),
+    Cover(Rect, f32, [f32; 4], f32),
     Thumb(Rect, [f32; 4]),
     Stroke(Rect, Shape, f32, f32, [f32; 4]),
     Label(Arc<str>, Vec2, f32, [f32; 4], bool, f32, LabelMotion),
@@ -95,6 +96,9 @@ enum Item {
 pub struct Canvas {
     appearance: Appearance,
     items: Vec<Item>,
+    // Keep view identity out of the geometry comparison. A new revision
+    // with the same crop never invalidates the glyphs in this list.
+    covers: Vec<Cover>,
     masks: Vec<Mask>,
     current_mask: u32,
 }
@@ -110,6 +114,7 @@ impl Canvas {
 
     pub(super) fn reset(&mut self) {
         self.items.clear();
+        self.covers.clear();
         self.masks.clear();
         self.current_mask = 0;
     }
@@ -196,7 +201,7 @@ impl Canvas {
             for item in self.items.iter_mut().skip(start) {
                 match item {
                     Item::Mask(_) => {}
-                    Item::Stroke(r, ..) | Item::Thumb(r, ..) => {
+                    Item::Stroke(r, ..) | Item::Thumb(r, ..) | Item::Cover(r, ..) => {
                         r.x += origin.x;
                         r.y += origin.y;
                     }
@@ -209,6 +214,33 @@ impl Canvas {
 
     pub fn fill(&mut self, rect: Rect, r: f32, c: Ink) {
         self.fill_shape(rect, Shape::Rounded(r), c);
+    }
+
+    /// Center-crop a [Cover] to fill a rounded rectangle. Clipping and
+    /// tinting follow the same rules as [Self::fill]. Radius is in logical
+    /// points and opacity in 0..=1. Retains the view until this canvas resets.
+    pub fn cover(&mut self, rect: Rect, radius: f32, cover: &Cover, opacity: f32) {
+        if !rect.center().is_finite()
+            || rect.width <= 0.
+            || rect.height <= 0.
+            || !opacity.is_finite()
+            || opacity <= 0.
+            || !radius.is_finite()
+        {
+            return;
+        }
+        let (w, h) = cover.size();
+        let ratio = (rect.width / rect.height) * (h as f32 / w as f32);
+        let u = ratio.min(1.);
+        let v = ratio.recip().min(1.);
+        let crop = [(1. - u) * 0.5, (1. - v) * 0.5, u, v];
+        let r = radius.clamp(0., rect.width.min(rect.height) * 0.5);
+        self.items.push(Item::Cover(rect, r, crop, opacity.min(1.)));
+        self.covers.push(cover.clone());
+    }
+
+    pub(super) fn aliases(&self, texture: &Texture) -> bool {
+        self.covers.iter().any(|c| c.view.texture() == texture)
     }
     /// Flat ink with the same rest contour as a glass surface.
     pub fn fill_shape(&mut self, rect: Rect, shape: Shape, c: Ink) {
@@ -297,6 +329,8 @@ impl Canvas {
 #[derive(Default)]
 struct List {
     items: Vec<Item>,
+    covers: Vec<Cover>,
+    cover_slots: Vec<usize>,
     mask_start: usize,
     range: std::ops::Range<u32>,
     unchanged: bool,
@@ -351,9 +385,39 @@ pub(super) struct Brush {
     viewport: Buffer,
     pipeline: RenderPipeline,
     group: BindGroup,
+    sampler: Sampler,
+    bindings: HashMap<TextureView, (BindGroup, bool)>,
+    cover_draws: Vec<(u32, BindGroup)>,
     masks: Vec<Mask>,
     mask_buffer: Buffer,
     mask_group: BindGroup,
+}
+
+fn image_group(
+    device: &Device,
+    pipeline: &RenderPipeline,
+    view: &TextureView,
+    sampler: &Sampler,
+    viewport: &Buffer,
+) -> BindGroup {
+    device.create_bind_group(&BindGroupDescriptor {
+        label: Some("Ink image"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::TextureView(view),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::Sampler(sampler),
+            },
+            BindGroupEntry {
+                binding: 2,
+                resource: viewport.as_entire_binding(),
+            },
+        ],
+    })
 }
 
 fn mask_storage(device: &Device, pipeline: &RenderPipeline, capacity: u64) -> (Buffer, BindGroup) {
@@ -419,29 +483,15 @@ impl Brush {
         let buffer = alloc(64 * 1024, BufferUsages::VERTEX);
         let viewport = alloc(16, BufferUsages::UNIFORM);
         let (mask_buffer, mask_group) = mask_storage(device, &pipeline, 1024);
-        let group = device.create_bind_group(&BindGroupDescriptor {
-            label: None,
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::TextureView(&atlas.view),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::Sampler(&sampler),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: viewport.as_entire_binding(),
-                },
-            ],
-        });
+        let group = image_group(device, &pipeline, &atlas.view, &sampler, &viewport);
         Ok(Self {
             fonts,
             pipeline,
             atlas,
             group,
+            sampler,
+            bindings: HashMap::new(),
+            cover_draws: Vec::new(),
             masks: Vec::new(),
             mask_buffer,
             mask_group,
@@ -569,20 +619,31 @@ impl Brush {
             });
         }
     }
-    fn append(&mut self, queue: &Queue, k: f32, canvas: &Canvas, mask_start: usize) {
+    fn append(&mut self, queue: &Queue, k: f32, canvas: &Canvas, mask_start: usize, plane: usize) {
         let mut tag = 0.;
+        self.prepared.lists[plane].cover_slots.clear();
         for item in &canvas.items {
             let first = self.instances.len();
             match item {
                 Item::Mask(id) => {
                     // The low two bits of the instance kind select stroke,
-                    // glyph or thumb. No extra vertex data for unmasked ink.
+                    // glyph, thumb or cover. No extra vertex data for unmasked ink.
                     tag = if *id == 0 {
                         0.
                     } else {
                         4. * (mask_start as u32 + id) as f32
                     };
                     continue;
+                }
+                Item::Cover(r, radius, crop, opacity) => {
+                    self.prepared.lists[plane].cover_slots.push(first);
+                    let p = r.center() * k;
+                    self.instances.push(Quad {
+                        rect: [p.x, p.y, r.width * k, r.height * k],
+                        tint: [1., 1., 1., *opacity],
+                        atlas: *crop,
+                        param: [radius * k, 0., 0., 3.],
+                    });
                 }
                 Item::Thumb(r, color) => {
                     let p = r.center() * k;
@@ -600,7 +661,7 @@ impl Brush {
                     self.instances.push(Quad {
                         rect: [p.x, p.y, r.width * k, r.height * k],
                         tint: *color,
-                        // Only glyphs need atlas UVs. Reuse these lanes for
+                        // Only glyphs and covers need UVs. Reuse these lanes for
                         // the curve without changing the vertex stride.
                         atlas: curve,
                         param: [radius, k * w, *angle, 0.],
@@ -615,6 +676,45 @@ impl Brush {
             }
         }
     }
+    // Keep exactly the visible views. Bindings survive a reorder or an
+    // in-place update, but scrolling away releases the renderer's handles.
+    fn bind_covers(&mut self, device: &Device) {
+        self.cover_draws.clear();
+        for list in &self.prepared.lists {
+            debug_assert_eq!(list.covers.len(), list.cover_slots.len());
+            for (cover, &slot) in list.covers.iter().zip(&list.cover_slots) {
+                let (group, used) = self.bindings.entry(cover.view.clone()).or_insert_with(|| {
+                    (
+                        image_group(
+                            device,
+                            &self.pipeline,
+                            &cover.view,
+                            &self.sampler,
+                            &self.viewport,
+                        ),
+                        false,
+                    )
+                });
+                *used = true;
+                self.cover_draws
+                    .push((list.range.start + slot as u32, group.clone()));
+            }
+        }
+        self.bindings.retain(|_, (_, used)| std::mem::take(used));
+    }
+
+    pub(super) fn release_covers(&mut self) {
+        if !self.cover_draws.is_empty() {
+            self.cover_draws.clear();
+            self.bindings.clear();
+            for list in &mut self.prepared.lists {
+                list.covers.clear();
+                list.cover_slots.clear();
+            }
+            self.prepared.layout = None;
+        }
+    }
+
     pub fn prepare(&mut self, device: &Device, queue: &Queue, frame: &super::Drawing) {
         let layout = frame.size;
         let k = frame.scale;
@@ -625,6 +725,7 @@ impl Brush {
         }
         let count = 2 + frame.layers.len();
         let same = self.prepared.layout == Some(layout) && self.prepared.scale == k;
+        let mut rebind = count < self.prepared.lists.len() && !self.cover_draws.is_empty();
         if count < self.prepared.lists.len() {
             self.instances
                 .truncate(self.prepared.lists[count].range.start as usize);
@@ -639,12 +740,37 @@ impl Brush {
             let mask_start = self.masks.len();
             self.masks.extend_from_slice(&canvas.masks);
             let reuse_quads = same && list.mask_start == mask_start && list.items == canvas.items;
+            let covers_changed = list.covers != canvas.covers;
+            rebind |= covers_changed
+                || (!canvas.covers.is_empty()
+                    && (!reuse_quads || list.range.start != start as u32));
             list.damage = None;
             // Moving a lens or clip requires repainting its plane, but neither a
             // second glyph run nor a new upload of stationary instances.
-            list.unchanged = reuse_quads
-                && self.prepared.masks.get(mask_start..self.masks.len())
-                    == Some(canvas.masks.as_slice());
+            let same_masks = self.prepared.masks.get(mask_start..self.masks.len())
+                == Some(canvas.masks.as_slice());
+            let retained = same && i > 0 && i + 1 < count;
+            list.unchanged = reuse_quads && same_masks && !covers_changed;
+            if covers_changed {
+                if retained && reuse_quads && same_masks {
+                    let mut bounds = super::stack::Bounds::empty();
+                    for ((old, new), &slot) in list
+                        .covers
+                        .iter()
+                        .zip(&canvas.covers)
+                        .zip(&list.cover_slots)
+                    {
+                        if old != new {
+                            Self::include_quads(
+                                std::slice::from_ref(&self.instances[start + slot]),
+                                &mut bounds,
+                            );
+                        }
+                    }
+                    list.damage = bounds.pixels(layout);
+                }
+                list.covers.clone_from(&canvas.covers);
+            }
             if reuse_quads {
                 list.range = start as u32..end as u32;
                 start = end;
@@ -656,11 +782,11 @@ impl Brush {
             // planes and frames without copying stationary glyphs.
             std::mem::swap(&mut self.instances, &mut self.prepared.scratch);
             self.instances.clear();
-            self.append(queue, k, canvas, mask_start);
+            self.append(queue, k, canvas, mask_start, i);
             std::mem::swap(&mut self.instances, &mut self.prepared.scratch);
             // Only a retained middle layer can repaint part of its ink.
             // Masks move independently of their quads, so fall back for them.
-            if same && i > 0 && i + 1 < count && canvas.masks.is_empty() {
+            if retained && !covers_changed && canvas.masks.is_empty() {
                 self.prepared.lists[i].damage = Self::changed_pixels(
                     &self.instances[start..end],
                     &self.prepared.scratch,
@@ -675,6 +801,9 @@ impl Brush {
             let next = start + self.prepared.scratch.len();
             self.prepared.lists[i].range = start as u32..next as u32;
             start = next;
+        }
+        if rebind {
+            self.bind_covers(device);
         }
         // A later splice may have shortened the dirty tail. Removed quads
         // need no write because they are outside every draw range.
@@ -778,10 +907,28 @@ impl Brush {
             return;
         }
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.group, &[]);
         pass.set_bind_group(1, &self.mask_group, &[]);
         pass.set_vertex_buffer(0, self.buffer.slice(..));
-        pass.draw(0..4, range);
+        // Preserve painter order even when adjacent ink planes were batched.
+        // Ordinary ink still submits a single draw with the glyph atlas.
+        let mut start = range.start;
+        let first = self.cover_draws.partition_point(|(slot, _)| *slot < start);
+        for (slot, group) in &self.cover_draws[first..] {
+            if *slot >= range.end {
+                break;
+            }
+            if start < *slot {
+                pass.set_bind_group(0, &self.group, &[]);
+                pass.draw(0..4, start..*slot);
+            }
+            pass.set_bind_group(0, group, &[]);
+            pass.draw(0..4, *slot..*slot + 1);
+            start = *slot + 1;
+        }
+        if start < range.end {
+            pass.set_bind_group(0, &self.group, &[]);
+            pass.draw(0..4, start..range.end);
+        }
     }
 }
 

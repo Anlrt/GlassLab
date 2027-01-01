@@ -269,6 +269,7 @@ impl Stack {
 
     pub fn release_targets(&mut self) {
         self.release_overlay();
+        self.ink.release_covers();
         self.stages[0].renderer.release_targets();
         self.source = None;
     }

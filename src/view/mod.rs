@@ -1,6 +1,7 @@
 //! Small renderer shared by the standalone lab and offscreen integration tests.
 //! No window, controller or event loop is created here.
 mod composition;
+mod cover;
 mod frost;
 mod grouping;
 mod host;
@@ -11,6 +12,7 @@ mod profiling;
 mod stack;
 use crate::optics::{Appearance, Scene};
 pub use composition::{Composition, Group};
+pub use cover::{Cover, CoverCache};
 pub use frost::BackdropScale;
 pub use grouping::GlassGrouping;
 pub use host::{Backdrop, ComposeError, Compositor};
